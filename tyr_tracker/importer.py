@@ -1,0 +1,96 @@
+"""Find finished replays, keep a copy, then read them into the database.
+
+Tyr reuses about ten file names, so copying comes first: a decoder problem must
+never cost us the original. Nothing in the game's folder is ever changed.
+"""
+import hashlib
+import os
+import re
+import struct
+import time
+from pathlib import Path
+
+from .extract import EXTRACTOR_VERSION, extract
+
+MAGIC = 0x1CA2E27F
+SETTLE_SECONDS = 15
+
+
+def saved_dir():
+    return Path(os.environ["LOCALAPPDATA"]) / "Tyr" / "Saved"
+
+
+def replay_count_setting(saved=None):
+    """Tyr's "replays to keep" setting, or None if it can't be read."""
+    path = (saved or saved_dir()) / "SaveGames" / "SharedGameSettings.sav"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    # name, type, 4 bytes, value size (4), 1 flag byte, then the value
+    hit = re.search(rb"ReplayCount\0.{4}IntProperty\0.{4}\x04\0\0\0.(.{4})", data, re.S)
+    return struct.unpack("<i", hit.group(1))[0] if hit else None
+
+
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+def archive(source, archive_dir, settle=SETTLE_SECONDS):
+    """Copy a finished replay. Returns (sha256, path), or None if it is still
+    being written, changed while we read it, or isn't a replay."""
+    before = _stamp(source)
+    if time.time() - before[1] / 1e9 < settle:
+        return None
+    data = source.read_bytes()
+    if _stamp(source) != before or len(data) < 4 or struct.unpack("<I", data[:4])[0] != MAGIC:
+        return None
+    sha = hashlib.sha256(data).hexdigest()
+    target = archive_dir / f"{sha}.replay"
+    if not target.exists():
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        partial = target.with_suffix(".partial")
+        partial.write_bytes(data)
+        os.replace(partial, target)
+    return sha, target
+
+
+def process(store, sha, path, read=extract):
+    try:
+        match = read(path)
+    except Exception as error:  # an unreadable replay must not stop the rest
+        message = f"{type(error).__name__}: {error}"
+        store.save_failure(sha, path, EXTRACTOR_VERSION, message)
+        return {"status": "failed", "error": message}
+    match["stored"] = store.save_match(sha, path, EXTRACTOR_VERSION, match)
+    return match
+
+
+def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None):
+    """Import new replays, yielding (file name, result). Pass the same `seen`
+    dict on every call to skip files that haven't changed."""
+    seen = {} if seen is None else seen
+    waiting = []
+    for source in sorted(demos.glob("*.replay"), key=lambda p: p.stat().st_mtime):
+        try:
+            stamp = _stamp(source)
+            if seen.get(source.name) == stamp:
+                continue
+            copied = archive(source, archive_dir, settle)
+        except OSError:  # locked or replaced by the game; try again next time
+            continue
+        if copied is None:
+            continue
+        seen[source.name] = stamp
+        if not store.has_replay(copied[0]):
+            waiting.append((source.name, *copied))
+    # Every copy is safe before any slow decoding starts.
+    for name, sha, path in waiting:
+        yield name, process(store, sha, path, read)
+
+
+def reprocess(store, everything=False, read=extract):
+    for row in store.outdated(EXTRACTOR_VERSION, everything):
+        yield Path(row["archive_path"]).name[:12], process(
+            store, row["sha256"], Path(row["archive_path"]), read)

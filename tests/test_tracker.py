@@ -1,0 +1,131 @@
+import os
+import struct
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from tyr_tracker import importer, tags, tanks
+from tyr_tracker.extract import build_match, map_name
+from tyr_tracker.store import Store
+
+TABLE = {1830: "Gameplay.Vehicle.Slow", 1823: "Gameplay.Vehicle.Drone",
+         1622: "Gameplay.TalentTree.Slow.Talent026", 5: "Gameplay.Mode.Standard"}
+
+
+def fake_replay(table=TABLE, scoreboard=True, deaths=1, level="/X/Maps/Map_WindValley"):
+    rows = [{"name": "Me", "team": 1, "partyId": None, "kills": 1, "damage": 900, "blocked": 0,
+             "assist": 5, "tankIdx": 6},
+            {"name": "Foe", "team": 0, "partyId": None, "kills": 0, "damage": 10, "blocked": 20,
+             "assist": 0, "tankIdx": 31}]
+    state = SimpleNamespace(
+        groups_by_path={tags.TAG_TABLE: {"fields": table}}, endgame_stats=rows if scoreboard else [],
+        match_meta={"matchDetailsId": "m1"}, death_events=[{}] * deaths)
+    roster = [{"name": "Me", "team_id": 1, "steam_id": 7, "vehicle_tag": 14491, "keystone_tag": 12635},
+              {"name": "Foe", "team_id": 0, "steam_id": 8, "keystone_tag": tags.NO_TAG}]
+    res = {"info": {"timestampIso": "2026-11-26T10:24:07", "lengthInMs": 195103, "changelist": 40016},
+           "header": {"guid": "g", "levels": [{"name": level}]}}
+    return build_match(res, state, roster, 1)
+
+
+class Names(unittest.TestCase):
+    def test_raw_tags_seen_in_real_replays(self):
+        self.assertEqual(tags.tag_index(14491), 1830)
+        self.assertEqual(tags.tag_index(12635), 1622)
+        self.assertIsNone(tags.tag_index(tags.NO_TAG))
+        self.assertIsNone(tags.tag_index(None))
+
+    def test_scoreboard_tank_must_be_unambiguous(self):
+        self.assertEqual(tanks.codename_from_scoreboard(TABLE, 31), "Drone")
+        self.assertIsNone(tanks.codename_from_scoreboard({**TABLE, 1855: "Gameplay.Vehicle.New"}, 31))
+
+    def test_map_name(self):
+        self.assertEqual(map_name("/TyrMapWindValley/Maps/Map_WindValley"), "Wind Valley")
+
+
+class Extraction(unittest.TestCase):
+    def test_complete_match(self):
+        match = fake_replay()
+        me, foe = match["players"]
+        self.assertEqual((match["status"], match["warnings"]), ("complete", []))
+        self.assertEqual((me["tank"], me["main_talent"]), ("Slow", "Gameplay.TalentTree.Slow.Talent026"))
+        self.assertEqual((foe["tank"], foe["main_talent"]), ("Drone", None))
+        self.assertEqual(me["blocked"], 0)
+
+    def test_missing_scoreboard_is_unknown_not_zero(self):
+        match = fake_replay(scoreboard=False)
+        self.assertEqual(match["status"], "no_scoreboard")
+        self.assertIsNone(match["players"][0]["blocked"])
+
+    def test_suspicious_data_is_flagged(self):
+        self.assertIn("1 kills but 3 deaths", fake_replay(deaths=3)["warnings"][0])
+
+    def test_different_game_version_never_guesses_a_tank(self):
+        match = fake_replay(table={})
+        self.assertEqual([p["tank"] for p in match["players"]], [None, None])
+        self.assertTrue(match["warnings"])
+
+
+class Importing(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.demos = self.root / "Demos"
+        self.demos.mkdir()
+        self.store = Store(self.root / "data" / "t.db")
+        self.addCleanup(self.store.close)
+
+    def write(self, name, body=b"x", age=60, magic=importer.MAGIC):
+        path = self.demos / name
+        path.write_bytes(struct.pack("<I", magic) + body)
+        os.utime(path, (time.time() - age,) * 2)
+
+    def run_import(self, read=lambda p: fake_replay(), **kw):
+        return list(importer.import_folder(self.store, self.demos, self.root / "a", read=read, **kw))
+
+    def test_import_once_even_if_renamed(self):
+        self.write("TyrReplay1.replay")
+        self.assertEqual(len(self.run_import()), 1)
+        (self.demos / "TyrReplay1.replay").rename(self.demos / "TyrReplay2.replay")
+        self.assertEqual(self.run_import(), [])
+
+    def test_reused_file_name_is_imported_again(self):
+        seen = {}
+        self.write("TyrReplay1.replay", b"one")
+        self.run_import(seen=seen)
+        self.write("TyrReplay1.replay", b"two", age=30)
+        self.assertEqual(len(self.run_import(seen=seen)), 1)
+
+    def test_unfinished_and_foreign_files_are_skipped(self):
+        self.write("a.replay", age=0)
+        self.write("b.replay", magic=1)
+        self.assertEqual(self.run_import(), [])
+
+    def test_failure_keeps_original_and_can_be_retried(self):
+        def broken(path):
+            raise ValueError("new format")
+        self.write("a.replay")
+        self.write("b.replay", b"y")
+        self.assertEqual([r["status"] for _, r in self.run_import(read=broken)], ["failed"] * 2)
+        self.assertEqual(len(list((self.root / "a").glob("*.replay"))), 2)
+        fixed = list(importer.reprocess(self.store, read=lambda p: fake_replay()))
+        self.assertEqual({r["status"] for _, r in fixed}, {"complete"})
+
+    def test_worse_replay_does_not_replace_better_one(self):
+        self.store.save_match("s1", "p1", 1, fake_replay())
+        self.assertFalse(self.store.save_match("s2", "p2", 1, fake_replay(scoreboard=False)))
+        self.assertEqual(self.store.my_matches("7")[0]["damage"], 900)
+
+    def test_replay_count_setting(self):
+        games = self.root / "SaveGames"
+        games.mkdir()
+        (games / "SharedGameSettings.sav").write_bytes(
+            b"..\x0c\0\0\0ReplayCount\0\x0c\0\0\0IntProperty\0" + bytes(4) + b"\x04\0\0\0\0" + bytes(4) + b"\x11\0\0\0")
+        self.assertEqual(importer.replay_count_setting(self.root), 0)
+        self.assertIsNone(importer.replay_count_setting(self.root / "nowhere"))
+
+
+if __name__ == "__main__":
+    unittest.main()

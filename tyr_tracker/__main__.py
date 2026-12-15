@@ -1,0 +1,97 @@
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from . import importer, tanks
+from .store import Store
+
+DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
+
+
+def show(name, result):
+    if result["status"] == "failed":
+        print(f"{name}: could not be read ({result['error']}). The original is archived.")
+        return
+    note = "" if result["stored"] else " (a fuller replay of this match is already saved)"
+    print(f"{name}: {result['map']}, {result['status']}{note}")
+    for warning in result["warnings"]:
+        print(f"    check: {warning}")
+
+
+def check_saving(saved):
+    if importer.replay_count_setting(saved) == 0:
+        print("WARNING: Tyr is set to keep 0 replays, so new matches may not be saved. "
+              "Check the replay setting in the game.")
+
+
+def history(store):
+    me = store.me()
+    if not me:
+        sys.exit('I can\'t tell which player you are yet. Run: python -m tyr_tracker me "YourName"')
+    print(f"{'Started':16} {'Map':16} {'Tank':9} {'Result':7} {'K':>2} {'Damage':>6} {'Block':>6} {'Assist':>6}  Version")
+    for m in store.my_matches(me):
+        if m["status"] == "sandbox":
+            continue
+        known = m["winning_team"] is not None and m["team"] is not None
+        result = ("Win" if m["winning_team"] == m["team"] else "Loss") if known else "?"
+        stat = lambda key: "-" if m[key] is None else m[key]
+        print(f"{(m['started_at'] or '?')[:16].replace('T', ' '):16} {m['map'] or '?':16} "
+              f"{tanks.display_name(m['tank']) or '?':9} {result:7} {stat('kills'):>2} {stat('damage'):>6} "
+              f"{stat('blocked'):>6} {stat('assist'):>6}  {m['game_version']}"
+              f"{'  (has warnings)' if json.loads(m['warnings']) else ''}")
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="tyr_tracker", description="Local stat tracker for Tyr")
+    parser.add_argument("--data", type=Path, default=Path(os.environ.get("TYR_TRACKER_DATA", DEFAULT_DATA)))
+    parser.add_argument("--saved", type=Path, default=None, help="Tyr's Saved folder")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("import", help="import finished replays once")
+    commands.add_parser("watch", help="keep importing as you play")
+    commands.add_parser("history", help="list your matches")
+    commands.add_parser("me", help="set which player is you").add_argument("name")
+    commands.add_parser("reprocess", help="re-read archived replays").add_argument("--all", action="store_true")
+    args = parser.parse_args()
+
+    store = Store(args.data / "tyr.db")
+    saved = args.saved or importer.saved_dir()
+    demos, archive_dir = saved / "Demos", args.data / "replays"
+    try:
+        if args.command == "import":
+            check_saving(saved)
+            count = 0
+            for count, item in enumerate(importer.import_folder(store, demos, archive_dir), 1):
+                show(*item)
+            print(f"{count} new replay(s) imported.")
+        elif args.command == "watch":
+            check_saving(saved)
+            print(f"Watching {demos}. Press Ctrl+C to stop.")
+            seen = {}
+            while True:
+                for item in importer.import_folder(store, demos, archive_dir, seen=seen):
+                    show(*item)
+                time.sleep(10)
+        elif args.command == "history":
+            history(store)
+        elif args.command == "me":
+            found = store.find_player(args.name)
+            if len(found) != 1:
+                sys.exit(f"Found {len(found)} players called {args.name!r}; need exactly one.")
+            store.set_setting("me", found[0])
+            print(f"Tracking {args.name}.")
+        elif args.command == "reprocess":
+            for item in importer.reprocess(store, args.all):
+                show(*item)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    main()

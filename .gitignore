@@ -1,0 +1,20 @@
+# Personal data: replays hold other players' names and Steam IDs
+data/
+*.replay
+*.db
+*.db-*
+*.sqlite*
+screenshots/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Build output and caches
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+node_modules/
