@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import importer, tanks
+from . import importer, server, tanks
 from .store import Store
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
@@ -51,6 +51,9 @@ def main():
     parser.add_argument("--data", type=Path, default=Path(os.environ.get("TYR_TRACKER_DATA", DEFAULT_DATA)))
     parser.add_argument("--saved", type=Path, default=None, help="Tyr's Saved folder")
     commands = parser.add_subparsers(dest="command", required=True)
+    app = commands.add_parser("app", help="open the dashboard and import while it is open")
+    app.add_argument("--no-window", action="store_true", help="only serve it; open the address yourself")
+    app.add_argument("--no-watch", action="store_true", help="don't import new replays")
     commands.add_parser("import", help="import finished replays once")
     commands.add_parser("watch", help="keep importing as you play")
     commands.add_parser("history", help="list your matches")
@@ -62,7 +65,9 @@ def main():
     saved = args.saved or importer.saved_dir()
     demos, archive_dir = saved / "Demos", args.data / "replays"
     try:
-        if args.command == "import":
+        if args.command == "app":
+            server.run(args.data, saved, window=not args.no_window, watch=not args.no_watch)
+        elif args.command == "import":
             check_saving(saved)
             count = 0
             for count, item in enumerate(importer.import_folder(store, demos, archive_dir), 1):

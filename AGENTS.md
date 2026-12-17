@@ -12,6 +12,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - `tyr_tracker/tags.py`, `tanks.py`: tag numbers -> names
 - `tyr_tracker/importer.py`: finds, archives and imports replays
 - `tyr_tracker/store.py`: SQLite
+- `tyr_tracker/analytics.py`: every statistic the dashboard shows
+- `tyr_tracker/server.py`, `web/`: local dashboard, no dependencies or build step
 - `vendor/tyr_replay/`: third-party decoder (MIT). Don't edit it.
 
 ## Rules

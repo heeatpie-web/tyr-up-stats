@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tyr Up Stats</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">TYR UP <b>STATS</b></div>
+  <nav aria-label="Sections">
+    <button data-view="record">Record</button>
+    <button data-view="deaths">Death map</button>
+    <button data-view="builds">Builds</button>
+    <button data-view="people">Teammates</button>
+    <button data-view="matches">Matches</button>
+  </nav>
+  <div id="who"></div>
+</header>
+<div id="notice" role="status" hidden></div>
+<main id="view" tabindex="-1"></main>
+<div id="tip" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
