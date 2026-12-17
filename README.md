@@ -39,17 +39,30 @@ same dashboard without Electron. It only answers to this PC.
 | `me "Name"` | Sets which player is you, if it can't work it out |
 | `reprocess` | Re-reads replays that failed or are out of date (`--all` for every one) |
 
-**Replay saving must be on in Tyr.** The game keeps about ten replays and then
-overwrites them, so leave `watch` running or run `import` often.
+**Replay saving must be on in Tyr's settings.** Unless it's set to Unlimited, the
+game overwrites old replays, so leave the app running or run `import` often.
 
 Your data is in `data/`: the database and a copy of every replay. Git ignores
 it because replays contain other players' names and Steam IDs. Back it up yourself.
 
 ## Matches without a replay
 
-Tyr's log files also list recent matches: map, your tank, length and wins. They
-don't record losses, so the app only calls a loss when every ally died and
+Tyr's log files also list recent matches: map, your tank, length and most wins.
+They don't record losses, so the app only calls a loss when every ally died and
 shows the rest as unknown. The game deletes old logs, so import regularly.
+
+## Heatmaps
+
+The Heatmaps page shows where you, your team and enemies died or spent time, and
+counts your deaths and time per square of Tyr's own minimap. Maps without a measured
+minimap position say so. Few matches make a weak pattern, and the page says that too.
+
+## Your builds
+
+Tyr keeps your builds online, so there's no file to import. Press Export in Tyr and
+paste the code on the Builds page, or turn on "Save builds I export" in Settings to
+have exported codes saved for you. That option is off at first because it checks the
+clipboard; it ignores everything except Tyr build codes.
 
 ## Good to know
 
