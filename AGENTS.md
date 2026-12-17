@@ -15,7 +15,15 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - `tyr_tracker/gamelog.py`: matches from Tyr's log files, for when no replay exists
 - `tyr_tracker/analytics.py`: every statistic the dashboard shows
 - `tyr_tracker/server.py`, `web/`: local dashboard, no dependencies or build step
+- `tyr_tracker/buildcode.py`: reads and writes Tyr's `TYR01_` codes
+- `tyr_tracker/builds.py`: saved builds, and which one was in use for a match
+- `tyr_tracker/gamedata.py`: official names, talent trees and images
+- `electron/`: desktop shell only (window, tray, startup, updates). It starts the
+  Python backend, reads its port from stdout, and ends it by closing stdin.
+- `backend.py`, `tyr-backend.spec`: how PyInstaller packages that backend
 - `vendor/tyr_replay/`: third-party decoder (MIT). Don't edit it.
+- `vendor/GameData/`: submodule, own licence. Keep it unmodified with its LICENSE.
+- `vendor/community/`: CC0 win rates from other players' matches
 
 ## Rules
 
@@ -33,5 +41,7 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Raise `EXTRACTOR_VERSION` when `extract.py` output changes.
 - Never commit `data/`, replays, databases, screenshots or secrets.
 - No GitHub remote exists. Ask the user before creating one or pushing.
-- Run `python -m unittest` before committing. After a Tyr patch, also import a
+- Keep the version the same in `package.json` and `tyr_tracker/__init__.py`.
+- `MAP_FIT` in `server.py` is estimated from routes, not checked in the game yet.
+- Run `python -m unittest` and `node tests/e2e.cjs` before committing. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.

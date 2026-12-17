@@ -4,17 +4,31 @@ A private, local stat tracker for [Tyr](https://store.steampowered.com/app/24452
 It reads the replay files the game saves, so there's no screen capture, and it
 never touches the running game. Nothing is uploaded.
 
-**Status:** the replay importer and dashboard work. There's a dashboard, but no screen reading, build codes or full talent names yet.
+**Status:** the desktop app, importers, dashboard and build codes work. Not done:
+screen reading (OCR), a TyrStats connection, and a public place to get updates.
 
-## Use
+## Desktop app
 
-Needs Python 3.10 or newer, nothing else. Run these from this folder:
+Get the code with its game data: `git clone --recurse-submodules` (or run
+`git submodule update --init` afterwards; images need Git LFS). Then:
 
 ```powershell
-python -m tyr_tracker app
+npm install
+npm start
 ```
 
-Or double-click `Tyr Up Stats.cmd`. The dashboard only answers to this PC.
+Closing the window leaves it importing in the tray. Settings has the active
+player, color themes, starting with Windows, the data folder and updates.
+
+`npm run dist` builds the installer into `dist/`. It needs a `.venv` with
+PyInstaller. The installer isn't signed, so Windows may warn about it.
+An installed copy keeps its data in its own folder. To use this folder's `data/`,
+choose "Use another data folder" in Settings.
+
+## Command line
+
+Needs Python 3.10 or newer, nothing else. `python -m tyr_tracker app` opens the
+same dashboard without Electron. It only answers to this PC.
 
 | Command | What it does |
 |---|---|
@@ -42,8 +56,8 @@ shows the rest as unknown. The game deletes old logs, so import regularly.
 - A dash in `history` means the replay didn't record that stat. It isn't zero.
 - A full match takes roughly 10-30 seconds to read.
 - Talents and components are read for other players, but the game doesn't store
-  the recording player's own build the same way, so yours is blank for now.
-  Talent points are never shown.
+  the recording player's own build the same way. Save your build on the Builds
+  page and mark it as in use; later matches on that tank count toward it.
 - Health over time, movement and death positions are read for everyone the
   replay covers. Enemy movement can have gaps.
 
@@ -51,4 +65,14 @@ shows the rest as unknown. The game deletes old logs, so import regularly.
 
 ```powershell
 python -m unittest
+node tests/e2e.cjs
 ```
+
+The second drives the real desktop app on a copy of your database. Give it the
+path of a packaged exe to test that. `tests/update.cjs` explains how to test updating.
+
+## Credits
+
+Game data and images: [Stoke Games' GameData](https://github.com/StokeGames/GameData),
+under its own licence. Stoke Games doesn't make or endorse this app. Replay decoder
+and community data: see `vendor/`.
