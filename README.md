@@ -5,11 +5,16 @@ It reads the replay files the game saves, so there's no screen capture, and it
 never touches the running game. Nothing is uploaded.
 
 **Status:** the desktop app, importers, dashboard and build codes work. Not done:
-screen reading (OCR), a TyrStats connection, and a public place to get updates.
+screen reading (OCR) and a TyrStats connection.
 
 ## Desktop app
 
-Get the code with its game data: `git clone --recurse-submodules` (or run
+Download the newest `Tyr-Up-Stats-Setup` file from
+[Releases](https://github.com/heeatpie-web/tyr-up-stats/releases/latest) and run it.
+It isn't signed, so Windows may warn about it. Later versions install through
+Settings, under updates.
+
+To run it from the code instead, get the code with its game data: `git clone --recurse-submodules` (or run
 `git submodule update --init` afterwards; images need Git LFS). Then:
 
 ```powershell
@@ -21,7 +26,7 @@ Closing the window leaves it importing in the tray. Settings has the active
 player, color themes, starting with Windows, the data folder and updates.
 
 `npm run dist` builds the installer into `dist/`. It needs a `.venv` with
-PyInstaller. The installer isn't signed, so Windows may warn about it.
+PyInstaller.
 An installed copy keeps its data in its own folder. To use this folder's `data/`,
 choose "Use another data folder" in Settings.
 
