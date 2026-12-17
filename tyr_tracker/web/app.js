@@ -196,7 +196,7 @@ const views = {
     const mine = d.deaths.filter(x => x.side === 'me'), option = list => list.map(([key, name]) => ({ key, name }));
     return [el('section', {}, el('h2', {}, 'Where you die'),
       el('p', {}, `From ${games(d.matches)} on this map with a replay. ${mine.length < 10 ? 'That\'s too few to call a pattern yet, so treat bright spots as hints. ' : ''}`,
-        !image ? 'This map isn\'t lined up with the in-game minimap yet, so it may be turned. Pale trails are routes tanks drove.' : d.fit.checked ? '' : 'The minimap position is estimated here, so spots may sit slightly off.'),
+        !image ? 'This map isn\'t lined up with the in-game minimap yet, so it may be turned. Pale trails are routes tanks drove.' : ''),
       el('div', { class: 'tools' }, picker('Map', data.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)),
         picker('Show', option([['deaths', 'Deaths'], ['time', 'Time spent']]), heat.show, set('show')), picker('Whose', option(Object.entries(who)), heat.who, set('who')),
         picker('Your tank', option([['', 'Any tank'], ...data.played_tanks]), heat.tank, set('tank')), inTime ? `${clock(seconds)} recorded` : `${deaths.length} ${deaths.length === 1 ? 'death' : 'deaths'}`),

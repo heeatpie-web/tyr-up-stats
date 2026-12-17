@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from tyr_tracker import analytics, detail
+from tyr_tracker.extract import map_name
 from tyr_tracker.server import MAP_FIT
 from tyr_tracker.store import Store
 
@@ -15,6 +16,10 @@ class MapTests(unittest.TestCase):
         # Measured in game on Divide: the spawn marker sits in square B2.
         self.assertEqual(analytics.square(62476, -123378, MAP_FIT["Divide"]), "B2")
         self.assertIsNone(analytics.square(0, 0, MAP_FIT["Divide"]))
+
+    def test_a_reworked_map_keeps_its_name(self):
+        self.assertEqual(map_name("/TyrMapCore/Maps/Map_Core_V2"), "Core")
+        self.assertEqual(map_name("/TyrMapWindValley/Maps/Map_WindValley"), "Wind Valley")
 
     def test_time_is_capped_when_a_tank_goes_unseen(self):
         self.assertEqual(analytics.time_spent([[0, 1, 2], [1, 3, 4], [61, 5, 6]]), [(1, 2, 1), (3, 4, 5)])

@@ -20,8 +20,10 @@ def _decoder():
 
 
 def map_name(level):
-    """'/TyrMapWindValley/Maps/Map_WindValley' -> 'Wind Valley'"""
+    """'/TyrMapWindValley/Maps/Map_WindValley' -> 'Wind Valley'. A reworked map
+    keeps its name in the game, so 'Map_Core_V2' is still 'Core'."""
     name = re.sub(r"^Map_", "", (level or "").rsplit("/", 1)[-1])
+    name = re.sub(r"_V\d+$", "", name)
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name) or None
 
 

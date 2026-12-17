@@ -1,7 +1,7 @@
 """Internal tank codenames -> the names players see (from tyrstats.com/vehicles)."""
 
 DISPLAY = {
-    "Blink": "Alecto", "CanOpener": "Arbalest", "Bush": "Ark", "Sonar": "Atlas",
+    "Blink": "Alecto", "CanOpener": "Arbalest", "Burn": "Pyre", "Bush": "Ark", "Sonar": "Atlas",
     "Deadeye": "Deadeye", "Brawler": "Fortis", "Vanguard": "Fuse", "Slow": "Helio",
     "Vtol": "Ikarus", "Drone": "Kestrel", "Ram": "Maul", "Stealth": "Phantom",
     "Ranger": "Ranger", "Wall": "Rook", "Seeker": "Seeker", "Recall": "Tempest",

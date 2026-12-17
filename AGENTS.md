@@ -43,7 +43,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Never commit `data/`, replays, databases, screenshots or secrets.
 - No GitHub remote exists. Ask the user before creating one or pushing.
 - Keep the version the same in `package.json` and `tyr_tracker/__init__.py`.
-- `MAP_FIT` in `server.py`: `checked` maps were measured in the game. To measure one,
+- `MAP_FIT` in `server.py` was measured in the game. To measure a new map (Expanse
+  can't be picked in Custom Games yet),
   open it in a private Custom Game, screenshot the minimap, and fit the zone icons to
   the `BP_*Zone_C` `ReplicatedMovement` positions in that match's replay (in metres).
 - A replay does hold your own route (since always) but never your own build.

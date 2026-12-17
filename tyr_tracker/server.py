@@ -19,13 +19,16 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 PORT = 47610
 
 # Where each minimap picture sits in the game world: width in world units, and the
-# picture position (0 to 1) of the world's origin. "Checked" maps were measured: the
-# healing, energy and ammo zones have exact positions in replays and icons on the
-# in-game minimap. The others were estimated by sliding the routes tanks drove over
-# the picture until they stopped crossing rocks.
+# picture position (0 to 1) of the world's origin. All measured in the game: healing,
+# energy and ammo zones have exact positions in replays and icons on the minimap, and
+# so does your own tank. Every point fits within about 1 of the minimap's 276 pixels.
 MAP_FIT = {
-    "Divide": {"image": "divide", "size": 90100, "x": -0.5254, "y": 1.4775, "checked": True},
-    "Wind Valley": {"image": "wind-valley", "size": 101000, "x": 0.558, "y": 0.128, "checked": False},
+    "Core": {"image": "core", "size": 70367, "x": 0.4950, "y": 0.4979},
+    "Divide": {"image": "divide", "size": 90100, "x": -0.5254, "y": 1.4775},
+    "Fields": {"image": "fields", "size": 89040, "x": 0.4952, "y": 0.0058},
+    "Ravine": {"image": "ravine", "size": 99390, "x": 0.5581, "y": 0.1167},
+    "Scorch": {"image": "scorch", "size": 79732, "x": 0.3999, "y": 0.5565},
+    "Wind Valley": {"image": "wind-valley", "size": 100635, "x": 0.5601, "y": 0.1262},
 }
 
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
