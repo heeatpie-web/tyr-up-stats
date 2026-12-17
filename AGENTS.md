@@ -42,7 +42,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Raise `EXTRACTOR_VERSION` when `extract.py` output changes.
 - Never commit `data/`, replays, databases, screenshots or secrets.
 - The public remote is https://github.com/heeatpie-web/tyr-up-stats. The installed
-  app updates from its releases. Ask the user before publishing a release.
+  app updates from its releases. Pushing a tag like `v0.3.1` builds and publishes
+  one (`.github/workflows/release.yml`). Ask the user before doing that.
 - Keep the version the same in `package.json` and `tyr_tracker/__init__.py`.
 - `MAP_FIT` in `server.py` was measured in the game. To measure a new map (Expanse
   can't be picked in Custom Games yet),

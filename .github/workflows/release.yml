@@ -1,0 +1,60 @@
+name: Release
+
+# Pushing a version tag such as v0.3.1 tests, builds and publishes the installer.
+# The installed app then finds it through "Check for updates".
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check the tag matches both version numbers
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME.TrimStart("v")
+          $app = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $backend = python -c "import tyr_tracker; print(tyr_tracker.__version__)"
+          if ($tag -ne $app -or $tag -ne $backend) { throw "Tag $tag, package.json $app, backend $backend" }
+      - name: Fetch the game's pictures
+        shell: pwsh
+        run: |
+          git -C vendor/GameData lfs install --local
+          git -C vendor/GameData lfs pull --include="assets/images/**"
+          if ($LASTEXITCODE) { throw "Picture download failed" }
+          $missing = Get-ChildItem vendor/GameData/assets/images -Recurse -Filter *.png | Where-Object Length -lt 200
+          if ($missing) { throw "$($missing.Count) pictures were not downloaded" }
+      - name: Test
+        run: python -m unittest
+      - name: Build
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install pyinstaller==6.22.3
+          if ($LASTEXITCODE) { throw "PyInstaller install failed" }
+          npm ci
+          if ($LASTEXITCODE) { throw "npm ci failed" }
+          npm run dist
+          if ($LASTEXITCODE) { throw "Build failed" }
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = (Get-Item dist/*.exe, dist/*.exe.blockmap, dist/latest.yml).FullName
+          gh release create $env:GITHUB_REF_NAME $files --verify-tag --title $env:GITHUB_REF_NAME --generate-notes
+          if ($LASTEXITCODE) { throw "Publishing failed" }
