@@ -66,6 +66,17 @@ class Builds(unittest.TestCase):
             return builds.used_in(uses, {"tank": tank, "started_at": f"2026-12-10T{time}"})
         self.assertEqual([at("09:00:00"), at("11:00:00"), at("13:00:00"), at("11:00:00", "Ram")], [None, 1, None, None])
 
+    def test_a_different_keystone_in_the_replay_keeps_a_match_off_the_build(self):
+        mains = [n["talent"] for n in gamedata.catalog()["trees"]["Slow"]["nodes"] if n["main"]]
+        builds.add(self.store, sample(points={mains[0]: 1}))
+        build_id = self.store.db.execute("SELECT id FROM builds").fetchone()[0]
+        builds.use(self.store, "9", build_id)
+        game = {"tank": "Slow", "started_at": "2099-01-01T00:00:00"}
+        games = [{**game, "main_talent": "Gameplay.TalentTree." + mains[0]},
+                 {**game, "main_talent": "Gameplay.TalentTree." + mains[1]}, {**game, "main_talent": None}]
+        build, = builds.saved(self.store, "9", games, len)
+        self.assertEqual((build["detail"]["keystone"], build["record"], build["skipped"]), (mains[0], 2, 1))
+
     def test_every_action_through_the_server(self):
         self.store.save_log_matches([{"match_id": "m", "started_at": "2099-01-01T00:00:00", "duration_s": 60, "map": "Core",
                                       "tank": "Slow", "result": "win", "steam_id": "9", "player": "Me"}])

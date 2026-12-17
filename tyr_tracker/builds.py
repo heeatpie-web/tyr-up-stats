@@ -37,8 +37,10 @@ def describe(code):
         problems.append(f"Tank {tank} isn't in the current game data")
     elif tree["version"] != build["tree_version"]:
         problems.append("This build was made for a different version of the talent tree")
+    mains = {n["talent"] for n in tree["nodes"] if n["main"]} if tree else set()
     return {"tank": tank, "name": build["name"], "components": [last(c) for c in build["components"] if c],
             "ammo": [last(a) for a in build["ammo"] if a], "talents": talents,
+            "keystone": next((t["key"] for t in talents if t["key"] in mains), None),
             "points": sum(t["points"] for t in talents), "problems": problems}
 
 
@@ -115,15 +117,25 @@ def used_in(uses, game):
     return found
 
 
+def played_keystone(game):
+    """The main talent a replay saw you take, as a talent key, or None when unknown."""
+    tag = game.get("main_talent")
+    return tag.split("TalentTree.", 1)[-1] if tag else None
+
+
 def saved(store, me, games, summarise):
+    """Saved builds with their record. A match counts toward the build in use unless its
+    replay shows a different main talent, which means another build was actually played."""
     uses = store.db.execute("SELECT * FROM build_use WHERE steam_id=? ORDER BY id", (me,)).fetchall()
     current = {u["tank"]: u["build_id"] for u in uses}
-    groups = {}
+    rows = [{**dict(row), "detail": describe(row["code"])} for row in store.db.execute("SELECT * FROM builds ORDER BY tank, id DESC")]
+    keystone = {row["id"]: row["detail"]["keystone"] for row in rows}
+    groups, skipped = {}, {}
     for game in games:
-        groups.setdefault(used_in(uses, game), []).append(game)
-    out = []
-    for row in store.db.execute("SELECT * FROM builds ORDER BY tank, id DESC"):
-        mine = groups.get(row["id"], [])
-        out.append({**dict(row), **{"detail": describe(row["code"])}, "in_use": current.get(row["tank"]) == row["id"],
-                    "record": summarise(mine) if mine else None})
-    return out
+        build_id, played = used_in(uses, game), played_keystone(game)
+        if build_id is not None and played and keystone.get(build_id) and played != keystone[build_id]:
+            skipped[build_id] = skipped.get(build_id, 0) + 1
+            continue
+        groups.setdefault(build_id, []).append(game)
+    return [{**row, "in_use": current.get(row["tank"]) == row["id"], "skipped": skipped.get(row["id"], 0),
+             "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]

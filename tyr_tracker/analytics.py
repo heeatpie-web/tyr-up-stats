@@ -48,7 +48,7 @@ def my_games(db, me):
     """Finished matches with a known result, newest first."""
     rows = db.execute(
         "SELECT m.match_id, m.started_at, m.duration_s, m.map, m.game_version, m.warnings, p.name, p.team, p.tank,"
-        " p.kills, p.damage, p.blocked, p.assist, m.winning_team = p.team AS won,"
+        " p.kills, p.damage, p.blocked, p.assist, p.main_talent, m.winning_team = p.team AS won,"
         " (SELECT MIN(t) FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name) AS died_at"
         " FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
         " WHERE m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL"
@@ -60,7 +60,7 @@ def my_games(db, me):
 def log_games(db, me, known):
     """Matches with no replay: from the game's log, plus its Battles page where that
     was read. `won` is None when neither says."""
-    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "detail": False,
+    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "detail": False, "main_talent": None,
              "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
             for r in db.execute(
                 "SELECT l.match_id, l.started_at, l.duration_s, l.map, l.tank, l.steam_id, COALESCE(b.result, l.result) AS result,"

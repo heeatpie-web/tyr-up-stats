@@ -416,7 +416,8 @@ function savedBuild(x, again) {
   const known = (kind, key) => catalog[kind][key] ?? { name: key };
   return el('div', { class: 'build' },
     el('div', {}, el('h3', {}, d.name || 'Unnamed build'),
-      el('p', {}, r ? `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.` : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '')),
+      el('p', {}, r ? `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.` : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '',
+        x.skipped ? ` ${x.skipped} ${x.skipped === 1 ? 'match' : 'matches'} not counted: the replay shows a different main talent, so another build was in use.` : '')),
     el('div', { class: 'tools' },
       x.in_use ? act('In use (stop)', async () => { await post('/api/builds/stop', { tank: x.tank }); await again(); }, true)
         : act('I\'m using this', async () => { await post('/api/builds/use', { id: x.id }); await again(); }),
