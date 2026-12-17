@@ -12,8 +12,11 @@ PREFIX = "Gameplay.Vehicle."
 
 
 def display_name(codename):
-    """New tanks show their codename until DISPLAY is updated."""
-    return DISPLAY.get(codename, codename)
+    """The official name first, because tanks get renamed. New tanks show their
+    codename until the game data is updated."""
+    from .gamedata import catalog
+    known = catalog()["tanks"].get(codename)
+    return known["name"] if known else DISPLAY.get(codename, codename)
 
 
 def codename_from_tag(tag):

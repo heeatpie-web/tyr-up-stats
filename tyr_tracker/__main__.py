@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import gamelog, importer, server, tanks
@@ -46,7 +47,8 @@ def history(store):
 
 def main():
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8")
+        if stream:  # None under pythonw
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="tyr_tracker", description="Local stat tracker for Tyr")
     parser.add_argument("--data", type=Path, default=Path(os.environ.get("TYR_TRACKER_DATA", DEFAULT_DATA)))
     parser.add_argument("--saved", type=Path, default=None, help="Tyr's Saved folder")
@@ -54,8 +56,12 @@ def main():
     app = commands.add_parser("app", help="open the dashboard and import while it is open")
     app.add_argument("--no-window", action="store_true", help="only serve it; open the address yourself")
     app.add_argument("--no-watch", action="store_true", help="don't import new replays")
+    serve = commands.add_parser("serve", help="used by the desktop app")
+    serve.add_argument("--port", type=int, default=0)
+    serve.add_argument("--no-watch", action="store_true")
     commands.add_parser("import", help="import finished replays once")
-    commands.add_parser("watch", help="keep importing as you play")
+    commands.add_parser("watch", help="keep importing as you play").add_argument(
+        "--tied", action="store_true", help="stop when the program that started this one stops")
     commands.add_parser("history", help="list your matches")
     commands.add_parser("me", help="set which player is you").add_argument("name")
     commands.add_parser("reprocess", help="re-read archived replays").add_argument("--all", action="store_true")
@@ -67,6 +73,9 @@ def main():
     try:
         if args.command == "app":
             server.run(args.data, saved, window=not args.no_window, watch=not args.no_watch)
+        elif args.command == "serve":
+            server.exit_with_parent()
+            server.serve(args.data, saved, args.port, watch=not args.no_watch)
         elif args.command == "import":
             check_saving(saved)
             count = 0
@@ -75,6 +84,8 @@ def main():
             print(f"{count} new replay(s) imported.")
             print(f"{gamelog.import_logs(store, logs)} new match(es) found in the game's logs.")
         elif args.command == "watch":
+            if args.tied:
+                server.exit_with_parent()
             check_saving(saved)
             print(f"Watching {demos}. Press Ctrl+C to stop.")
             seen, seen_logs = {}, {}
@@ -82,6 +93,7 @@ def main():
                 gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
                 for item in importer.import_folder(store, demos, archive_dir, seen=seen):
                     show(*item)
+                store.set_setting("last_check", datetime.now().isoformat(timespec="seconds"))
                 time.sleep(10)
         elif args.command == "history":
             history(store)

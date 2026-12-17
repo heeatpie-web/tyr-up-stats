@@ -13,14 +13,16 @@
     <button data-view="record">Record</button>
     <button data-view="deaths">Death map</button>
     <button data-view="builds">Builds</button>
-    <button data-view="people">Teammates</button>
+    <button data-view="people">Matchups</button>
     <button data-view="matches">Matches</button>
+    <button data-view="settings">Settings</button>
   </nav>
-  <div id="who"></div>
+  <button id="who" title="Change active player"></button>
 </header>
 <div id="notice" role="status" hidden></div>
 <main id="view" tabindex="-1"></main>
 <div id="tip" hidden></div>
+<div id="toast" role="status" hidden></div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,89 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from tyr_tracker import analytics, buildcode, builds, gamedata, server
+from tyr_tracker.store import Store
+
+KIT = ["VulnBreaker", "ShellCharger"]
+
+
+def sample(name="Test", points=None):
+    first = gamedata.catalog()["trees"]["Slow"]["nodes"][0]
+    return builds.make_code("Slow", name, KIT, ["Standard", "HighExplosive"], points or {first["talent"]: 1})
+
+
+@unittest.skipUnless(gamedata.catalog()["tanks"], "game data submodule is missing")
+class Builds(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / "t.db")
+        self.addCleanup(self.store.close)
+
+    def test_code_round_trip_keeps_everything(self):
+        for name in ("Plain", "Größe 战车"):
+            code = sample(name)
+            build = builds.describe(code)
+            self.assertEqual((build["tank"], build["name"], build["components"], build["points"], build["problems"]),
+                             ("Slow", name, KIT, 1, []))
+            self.assertEqual(buildcode.decode(buildcode.encode(buildcode.decode(code))), buildcode.decode(code))
+
+    def test_damaged_codes_are_refused(self):
+        code = sample()
+        for bad in ("", "hello", code[:-8], code[:40] + "AAAA" + code[44:], "TYR01_" + "A" * 60):
+            with self.assertRaises(buildcode.BadCode):
+                buildcode.decode(bad)
+
+    def test_dashes_mangled_by_websites_are_repaired(self):
+        self.assertEqual(buildcode.repair("a–b—c"), "a--b---c")
+
+    def test_pasted_message_adds_each_code_once(self):
+        text = f"try this: {sample('One')} or\n{sample('Two')} and {sample('One')}"
+        self.assertEqual(builds.add(self.store, text), (2, 0, []))
+        self.assertEqual(builds.add(self.store, text)[:2], (0, 2))
+        self.assertEqual(builds.add(self.store, "nothing here")[0], 0)
+
+    def test_too_many_points_are_refused(self):
+        talent = gamedata.catalog()["trees"]["Slow"]["nodes"][0]
+        with self.assertRaises(buildcode.BadCode):
+            sample(points={talent["talent"]: talent["max"] + 1})
+
+    def test_matches_count_only_while_a_build_is_in_use(self):
+        uses = [{"tank": "Slow", "build_id": 1, "since": "2026-12-10T10:00:00"},
+                {"tank": "Slow", "build_id": None, "since": "2026-12-10T12:00:00"}]
+
+        def at(time, tank="Slow"):
+            return builds.used_in(uses, {"tank": tank, "started_at": f"2026-12-10T{time}"})
+        self.assertEqual([at("09:00:00"), at("11:00:00"), at("13:00:00"), at("11:00:00", "Ram")], [None, 1, None, None])
+
+    def test_every_action_through_the_server(self):
+        self.store.save_log_matches([{"match_id": "m", "started_at": "2099-01-01T00:00:00", "duration_s": 60, "map": "Core",
+                                      "tank": "Slow", "result": "win", "steam_id": "9", "player": "Me"}])
+
+        def do(path, **body):
+            return server.act(self.store, path, body)
+        self.assertEqual(do("/api/settings", theme="paper", min_games=3), {"theme": "paper", "min_games": 3})
+        self.assertEqual(do("/api/settings", theme="nope", min_games=0), {"theme": "paper", "min_games": 3})
+        with self.assertRaises(ValueError):
+            do("/api/me", steam_id="unknown")
+        do("/api/me", steam_id="9")
+        do("/api/builds/add", text=sample())
+        build, = analytics.my_builds(self.store, "9")
+        self.assertIsNone(build["record"])
+        do("/api/builds/use", id=build["id"])
+        build, = analytics.my_builds(self.store, "9")
+        self.assertEqual((build["in_use"], build["record"]["wins"]), (True, 1))
+        do("/api/builds/stop", tank="Slow")
+        self.assertFalse(analytics.my_builds(self.store, "9")[0]["in_use"])
+        do("/api/builds/remove", id=build["id"])
+        self.assertEqual(analytics.my_builds(self.store, "9"), [])
+
+    def test_images_cannot_leave_their_folders(self):
+        self.assertIsNotNone(gamedata.image("components", "vulnbreaker"))
+        for kind, name in (("components", "../ammo/standard"), ("..", "LICENSE"), ("components", "nope")):
+            self.assertIsNone(gamedata.image(kind, name))
+
+
+if __name__ == "__main__":
+    unittest.main()

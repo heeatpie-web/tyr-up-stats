@@ -1,0 +1,60 @@
+{
+  "name": "tyr-up-stats",
+  "productName": "Tyr Up Stats",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Local stat tracker for Tyr",
+  "author": "Alixer",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "python -m unittest",
+    "backend": ".venv\\Scripts\\pyinstaller --noconfirm --clean --distpath build/backend --workpath build/work tyr-backend.spec",
+    "dist": "npm run backend && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.0"
+  },
+  "build": {
+    "appId": "com.alixer.tyrupstats",
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend/tyr-backend",
+        "to": "backend"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Tyr-Up-Stats-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "heeatpie-web",
+      "repo": "tyr-up-stats"
+    }
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  }
+}

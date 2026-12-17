@@ -1,0 +1,115 @@
+// Drives the real desktop app: node tests/e2e.cjs [path to a packaged exe]
+// Works on a copy of data/tyr.db in a temporary folder. Set E2E_SHOTS to save screenshots.
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { _electron } = require('playwright-core');
+
+const ROOT = path.join(__dirname, '..'), packaged = process.argv[2];
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tyr-e2e-')), data = path.join(home, 'data'), shots = process.env.E2E_SHOTS;
+const python = code => execFileSync('python', ['-c', code], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } }).trim();
+
+async function main() {
+  fs.mkdirSync(data);
+  if (fs.existsSync(path.join(ROOT, 'data/tyr.db'))) python(`import sqlite3; sqlite3.connect('data/tyr.db').backup(sqlite3.connect(r'${path.join(data, 'tyr.db')}'))`);
+  fs.writeFileSync(path.join(home, 'desktop.json'), JSON.stringify({ dataDir: data, autoUpdate: false, trayNoticeShown: true }));
+  const codes = python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','E2E build',['VulnBreaker','CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))");
+
+  const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT });
+  let app = await launch(), page = await app.firstWindow();
+  const problems = [], step = text => console.log('ok', text);
+  const watch = () => { page.on('pageerror', e => problems.push(e.message)); page.on('console', m => m.type() === 'error' && problems.push(m.text())); page.on('dialog', d => d.accept()); };
+  watch();
+  const open = async (view, text) => { await page.click(`nav [data-view=${view}]`); await page.waitForSelector(`main:has-text("${text}")`); };
+  const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
+
+  await page.waitForSelector('main section');
+  await shot('record');
+  for (const [view, text] of [['deaths', 'Where tanks die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Matches'], ['settings', 'Active player']]) {
+    await open(view, text);
+    await page.waitForTimeout(300);
+    await shot(view);
+  }
+  step('every page opens');
+
+  const all = +(await page.evaluate(async () => (await (await fetch('/api/overview')).json()).every));
+  if (all) {
+    await page.click('nav [data-view=record]');
+    await page.waitForSelector('select[aria-label=Map]');
+    await page.selectOption('select[aria-label=Map]', { index: 1 });
+    await page.waitForFunction(n => !document.querySelector('main .tools')?.textContent.includes(`${n} of ${n} `), all);
+    step('filters narrow the record');
+    await page.click('nav [data-view=matches]');
+    await page.waitForFunction(n => document.querySelectorAll('tbody tr').length === n, all);
+    step('filters stay off the matches page');
+    const replay = page.locator('tr.link').first();
+    if (await replay.count()) { await replay.click(); await page.waitForSelector('canvas'); await page.click('button:has-text("Play")'); await page.waitForTimeout(1000); await page.click('button:has-text("Pause")'); assert.notEqual(await page.inputValue('input[type=range]'), '0'); await shot('match'); step('match playback moves'); }
+  }
+
+  await open('builds', 'Add builds from codes');
+  await page.fill('textarea', 'not a code'); await page.click('button:has-text("Add builds")');
+  await page.waitForSelector('#toast:has-text("No build code found")');
+  await page.fill('textarea', `look at this ${codes}`); await page.click('button:has-text("Add builds")');
+  await page.waitForSelector('.build:has-text("E2E build")');
+  const build = page.locator('.build', { hasText: 'E2E build' }).first();
+  await build.getByText('I\'m using this').click();
+  await page.waitForSelector('.build button:has-text("In use")');
+  // A stand-in, so the test never reads or replaces what the user has copied.
+  await app.evaluate(({ clipboard }) => { clipboard.writeText = text => { globalThis.copied = text; }; });
+  await page.locator('.build', { hasText: 'E2E build' }).first().getByText('Copy code').click();
+  await page.waitForSelector('#toast:has-text("Code copied")');
+  assert.equal(await app.evaluate(() => globalThis.copied), codes);
+  await page.locator('.build', { hasText: 'E2E build' }).first().getByText('Edit a copy').click();
+  await page.waitForSelector('.tree .node'); await shot('edit');
+  await page.locator('.node button:has-text("+"):not([disabled])').first().click();
+  await page.click('button:has-text("Back to builds")');
+  await page.locator('.build', { hasText: 'E2E build' }).first().getByText('Delete').click();
+  await page.waitForFunction(() => !document.querySelector('main').textContent.includes('E2E build'));
+  step('builds import, mark, copy, edit and delete');
+
+  await open('settings', 'Active player');
+  for (const theme of ['midnight', 'ember', 'contrast', 'paper']) {
+    await page.click(`.themes [data-theme=${theme}]`);
+    await page.waitForSelector(`.themes [data-theme=${theme}][aria-pressed=true]`);
+    assert.equal(await page.getAttribute('html', 'data-theme'), theme);
+    await page.click('nav [data-view=record]'); await page.waitForTimeout(400); await shot(`theme-${theme}`);
+    await open('settings', 'Active player');
+  }
+  const others = await page.locator('select[aria-label="Active player"] option').evaluateAll(list => list.map(o => o.value));
+  if (others.length > 1) {
+    const mine = await page.inputValue('select[aria-label="Active player"]'), name = await page.textContent('#who');
+    await page.selectOption('select[aria-label="Active player"]', others.find(v => v !== mine));
+    await page.waitForFunction(n => document.querySelector('#who').textContent !== n, name);
+    await open('settings', 'Active player');
+    await page.selectOption('select[aria-label="Active player"]', mine);
+    await page.waitForFunction(n => document.querySelector('#who').textContent === n, name);
+    await open('settings', 'Active player');
+    assert.ok((await page.textContent('select[aria-label="Active player"]')).includes(`(${all} games)`), 'player list and record disagree');
+    step('active player switches and switches back');
+  }
+  await open('settings', 'Keep running when closed');
+  await page.click('button:has-text("Check for updates")');
+  await page.waitForTimeout(500);
+  step('themes and settings');
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await new Promise(done => setTimeout(done, 800));
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);
+  const reopened = app.waitForEvent('window');
+  await app.evaluate(({ app: a }) => a.emit('second-instance'));
+  page = await reopened; watch();
+  await page.waitForSelector('main section');
+  assert.equal(await page.getAttribute('html', 'data-theme'), 'paper');
+  step('closing keeps it running, opening again brings it back with the saved theme');
+
+  const port = new URL(page.url()).port;
+  await app.close();
+  await new Promise(done => setTimeout(done, 1500));
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
+  step('quitting stops the backend');
+  assert.deepEqual(problems, []);
+  step('no errors in the page');
+}
+main().then(() => { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }, error => { console.error(error); console.error('left for inspection:', home); process.exitCode = 1; });

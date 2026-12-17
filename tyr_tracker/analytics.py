@@ -2,15 +2,21 @@
 import json
 import math
 import re
+from datetime import datetime, timedelta
 
-from . import tanks
+from . import builds as saved_builds
+from . import gamedata, tanks
 
 PRIOR_GAMES = 10  # pulls small samples toward 50% when ranking
 MIN_SUGGEST = 5   # games before a part may be suggested
 
 
-def label(part):
-    """'ShellStabilizer' -> 'Shell Stabilizer', 'Talent026' -> 'Talent 26'"""
+def label(part, tank=None, kind=None):
+    """The in-game name if we have it, else a readable version of the tag:
+    'ShellStabilizer' -> 'Shell Stabilizer', 'Talent026' -> 'Talent 26'"""
+    known = gamedata.part_name(tank, kind, part) if kind else None
+    if known:
+        return known
     part = re.sub(r"^Talent0*(\d+)$", r"Talent \1", part)
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", part)
 
@@ -51,12 +57,12 @@ def my_games(db, me):
              "warnings": json.loads(r["warnings"])} for r in rows]
 
 
-def log_games(db, known):
+def log_games(db, me, known):
     """Matches only the game's log knows about. `won` is None when it doesn't say."""
     blank = dict.fromkeys(("kills", "damage", "blocked", "assist", "died_at"))
     return [{**blank, **dict(r), "won": {"win": True, "loss": False}.get(r["result"]), "detail": False,
              "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
-            for r in db.execute("SELECT * FROM log_matches") if r["match_id"] not in known]
+            for r in db.execute("SELECT * FROM log_matches WHERE steam_id = ?", (me,)) if r["match_id"] not in known]
 
 
 def summarise(rows):
@@ -72,34 +78,35 @@ def summarise(rows):
             "survived": sum(r["died_at"] is None for r in detailed)}
 
 
-def teammates(db, me):
+def teammates(db, me, only=None):
     rows = db.execute(
-        "SELECT o.steam_id, o.name, m.winning_team = p.team AS won, p.damage, m.started_at,"
+        "SELECT m.match_id, o.steam_id, o.name, m.winning_team = p.team AS won, p.damage, m.started_at,"
         " o.party_id IS NOT NULL AND o.party_id = p.party_id AS squad"
         " FROM match_players p JOIN matches m USING (match_id)"
         " JOIN match_players o ON o.match_id = p.match_id AND o.team = p.team AND o.steam_id != p.steam_id"
         " WHERE p.steam_id = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL"
         " ORDER BY m.started_at DESC", (me,)).fetchall()
+    rows = [r for r in rows if only is None or r["match_id"] in only]
     people = [{"name": g[0]["name"], "squad": any(r["squad"] for r in g),
                "my_damage": _mean(r["damage"] for r in g), **rate(sum(r["won"] for r in g), len(g))}
               for g in _group(rows, "steam_id").values()]
     return sorted(people, key=lambda p: (-p["score"], -p["games"], p["name"].lower()))
 
 
-def builds(db, tank):
+def builds(db, tank, min_games=MIN_SUGGEST):
     """Parts used on one tank by every player in the saved matches."""
     rows = db.execute(
         "SELECT b.kind, b.part, m.winning_team = p.team AS won FROM build_parts b"
         " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id)"
         " WHERE p.tank = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL",
         (tank,)).fetchall()
-    out = {"tank": tank, "tank_name": tanks.display_name(tank), "min_games": MIN_SUGGEST}
+    out = {"tank": tank, "tank_name": tanks.display_name(tank), "min_games": min_games}
     for kind in ("component", "talent"):
-        parts = [{"part": part, "label": label(part), **rate(sum(r["won"] for r in g), len(g))}
+        parts = [{"part": part, "label": label(part, tank, kind), **rate(sum(r["won"] for r in g), len(g))}
                  for part, g in _group([r for r in rows if r["kind"] == kind], "part").items()]
         out[kind + "s"] = sorted(parts, key=lambda p: (-p["score"], -p["games"], p["part"]))
     # Enough games alone isn't a reason to suggest a part: it must also win more than it loses.
-    out["suggested"] = [p for p in out["components"] if p["games"] >= MIN_SUGGEST and p["score"] > 0.5][:3]
+    out["suggested"] = [p for p in out["components"] if p["games"] >= min_games and p["score"] > 0.5][:3]
     out["samples"] = db.execute(
         "SELECT COUNT(*) FROM (SELECT DISTINCT b.match_id, b.name FROM build_parts b JOIN match_players p"
         " USING (match_id, name) JOIN matches m USING (match_id) WHERE p.tank = ? AND m.status = 'complete')",
@@ -125,8 +132,9 @@ def match(db, me, match_id):
     if not row:
         return None
     parts = {}
-    for r in db.execute("SELECT name, kind, part FROM build_parts WHERE match_id = ?", (match_id,)):
-        parts.setdefault((r["name"], r["kind"]), []).append(label(r["part"]))
+    for r in db.execute("SELECT b.name, kind, part, p.tank FROM build_parts b LEFT JOIN match_players p"
+                        " USING (match_id, name) WHERE match_id = ?", (match_id,)):
+        parts.setdefault((r["name"], r["kind"]), []).append(label(r["part"], r["tank"], r["kind"]))
     players = []
     for p in db.execute("SELECT p.*, t.health, t.track FROM match_players p LEFT JOIN timelines t"
                         " USING (match_id, name) WHERE match_id = ? ORDER BY team, damage DESC", (match_id,)):
@@ -141,18 +149,64 @@ def match(db, me, match_id):
             "players": players, "deaths": deaths}
 
 
-def overview(db, me):
+def all_games(db, me):
     games = my_games(db, me)
-    name = games[0]["name"] if games else None
-    games += log_games(db, {g["match_id"] for g in games})
-    games.sort(key=lambda g: g["started_at"] or "", reverse=True)
+    games += log_games(db, me, {g["match_id"] for g in games})
+    return sorted(games, key=lambda g: g["started_at"] or "", reverse=True)
+
+
+def keep(games, days=None, tank=None, map_name=None, now=None):
+    since = ((now or datetime.now()) - timedelta(days=days)).isoformat() if days else ""
+    return [g for g in games if (g["started_at"] or "") >= since
+            and (not tank or g["tank"] == tank) and (not map_name or g["map"] == map_name)]
+
+
+def against(db, me, only):
+    """Your record when each tank is on the enemy team, and who kills whom."""
+    rows = db.execute(
+        "SELECT DISTINCT m.match_id, e.tank, m.winning_team = p.team AS won FROM match_players p"
+        " JOIN matches m USING (match_id) JOIN match_players e ON e.match_id = p.match_id AND e.team != p.team"
+        " WHERE p.steam_id = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND e.tank IS NOT NULL", (me,))
+    groups = _group([r for r in rows if r["match_id"] in only], "tank")
+    kills = db.execute(
+        "SELECT d.match_id, v.steam_id = :me AS lost, CASE WHEN v.steam_id = :me THEN k.tank ELSE v.tank END AS tank"
+        " FROM deaths d JOIN match_players v ON v.match_id = d.match_id AND v.name = d.victim"
+        " JOIN match_players k ON k.match_id = d.match_id AND k.name = d.killer"
+        " WHERE (v.steam_id = :me OR k.steam_id = :me) AND v.name != k.name", {"me": me}).fetchall()
+    kills = [k for k in kills if k["match_id"] in only]
+    return sorted(({"key": tank, "name": tanks.display_name(tank), **rate(sum(r["won"] for r in g), len(g)),
+                    "you_killed": sum(k["tank"] == tank and not k["lost"] for k in kills),
+                    "killed_you": sum(k["tank"] == tank and bool(k["lost"]) for k in kills)}
+                   for tank, g in groups.items()), key=lambda r: (-r["killed_you"], -r["games"], r["name"]))
+
+
+def by_day(games):
+    days = _group([{**g, "day": g["started_at"][:10]} for g in games if g["started_at"]], "day")
+    return [{"day": day, "wins": sum(g["won"] is True for g in rows), "losses": sum(g["won"] is False for g in rows),
+             "unknown": sum(g["won"] is None for g in rows)} for day, rows in sorted(days.items())]
+
+
+def overview(db, me, days=None, tank=None, map_name=None):
+    every = all_games(db, me)
+    games = keep(every, days, tank, map_name)
+    only = {g["match_id"] for g in games}
+    usual = gamedata.community()
+
     def table(key):
-        return sorted(({"key": k, "name": g[0]["tank_name"] if key == "tank" else k or "Unknown", **summarise(g)}
+        return sorted(({"key": k, "name": g[0]["tank_name"] if key == "tank" else k or "Unknown",
+                        "community": usual.get(k) if key == "tank" else None, **summarise(g)}
                        for k, g in _group(games, key).items()), key=lambda r: (-r["games"], r["name"]))
-    seen = [r[0] for r in db.execute("SELECT DISTINCT tank FROM match_players WHERE tank IS NOT NULL")]
     maps = [r[0] for r in db.execute("SELECT m.map FROM deaths d JOIN matches m USING (match_id) LEFT JOIN match_players p"
                                      " ON p.match_id = d.match_id AND p.name = d.victim WHERE m.status != 'sandbox'"
                                      " AND m.map IS NOT NULL GROUP BY m.map ORDER BY SUM(p.steam_id = ?) DESC, COUNT(*) DESC", (me,))]
-    return {"name": name, "total": summarise(games), "games": games,
-            "tanks": table("tank"), "maps": table("map"), "teammates": teammates(db, me), "death_maps": maps,
-            "all_tanks": sorted(({"key": t, "name": tanks.display_name(t)} for t in seen), key=lambda t: t["name"])}
+    choices = {t for t in gamedata.catalog()["tanks"]} | {r[0] for r in db.execute(
+        "SELECT DISTINCT tank FROM match_players WHERE tank IS NOT NULL")}
+    return {"total": summarise(games), "games": games, "tanks": table("tank"), "maps": table("map"),
+            "teammates": teammates(db, me, only), "against": against(db, me, only), "days": by_day(games),
+            "death_maps": maps, "played_tanks": sorted({(g["tank"], g["tank_name"]) for g in every if g["tank"]}, key=lambda t: t[1]),
+            "played_maps": sorted({g["map"] for g in every if g["map"]}), "every": len(every),
+            "all_tanks": sorted(({"key": t, "name": tanks.display_name(t)} for t in choices), key=lambda t: t["name"])}
+
+
+def my_builds(store, me):
+    return saved_builds.saved(store, me, all_games(store.db, me), summarise)

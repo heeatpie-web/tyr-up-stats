@@ -1,0 +1,16 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+// Electron adds its own text in front of error messages; show only ours.
+const call = (name, ...args) => ipcRenderer.invoke(name, ...args).catch(error => {
+  throw new Error(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+});
+
+contextBridge.exposeInMainWorld('tyrDesktop', {
+  get: () => call('get'),
+  set: changes => call('set', changes),
+  copy: text => call('copy', text),
+  openData: () => call('open-data'),
+  moveData: () => call('move-data'),
+  checkForUpdate: () => call('check-update'),
+  onUpdate: work => { ipcRenderer.on('update', (_event, update) => work(update)); },
+});

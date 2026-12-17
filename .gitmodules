@@ -1,0 +1,3 @@
+[submodule "vendor/GameData"]
+	path = vendor/GameData
+	url = https://github.com/StokeGames/GameData.git

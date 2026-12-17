@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import analytics, importer
+from . import __version__, analytics, builds, gamedata, importer
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -18,54 +18,182 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
          "/style.css": ("style.css", "text/css")}
 PORT = 47610
 
+# Where each minimap picture sits in the game world: width in world units, and the
+# picture position (0 to 1) of the world's origin. Estimated by sliding the routes
+# tanks drove over the picture until they stopped crossing rocks. Only maps where
+# that gave one clear answer are listed. Not yet checked against the in-game map.
+MAP_FIT = {
+    "Divide": {"image": "divide", "size": 91000, "x": -0.515, "y": 1.471},
+    "Wind Valley": {"image": "wind-valley", "size": 101000, "x": 0.558, "y": 0.128},
+}
+
+
+THEMES = ("slate", "midnight", "ember", "contrast", "paper")
+SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST}
+MAX_BODY = 200_000
+
+
+def settings(store):
+    found = {key: store.setting(key) for key in SETTINGS}
+    return {"theme": found["theme"] if found["theme"] in THEMES else SETTINGS["theme"],
+            "min_games": int(found["min_games"] or SETTINGS["min_games"])}
+
 
 def answer(store, path, query, saved=None):
     """Data for one API path, or None if there is no such thing."""
     me, first = store.me(), lambda key: (query.get(key) or [""])[0]
     if path == "/api/overview":
-        return {**analytics.overview(store.db, me), "known": me is not None,
-                "replay_count": importer.replay_count_setting(saved)}
+        days = first("days")
+        return {**analytics.overview(store.db, me, int(days) if days.isdigit() else None, first("tank"), first("map")),
+                "me": me, "name": store.name_of(me) if me else None,
+                "replay_count": importer.replay_count_setting(saved), "last_check": store.setting("last_check")}
     if path == "/api/builds":
-        return analytics.builds(store.db, first("tank"))
+        return analytics.builds(store.db, first("tank"), settings(store)["min_games"])
     if path == "/api/deaths":
-        return analytics.death_map(store.db, me, first("map"))
+        return {**analytics.death_map(store.db, me, first("map")), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/match":
-        return analytics.match(store.db, me, first("id"))
+        found = analytics.match(store.db, me, first("id"))
+        return found and {**found, "fit": MAP_FIT.get(found["map"])}
+    if path == "/api/my-builds":
+        return analytics.my_builds(store, me)
+    if path == "/api/catalog":
+        return gamedata.catalog()
+    if path == "/api/settings":
+        return {**settings(store), "me": me, "people": store.people(), "version": __version__,
+                "game_data": gamedata.catalog()["changelist"]}
+    return None
+
+
+def act(store, path, body):
+    """Change something. Raises ValueError with a message that is safe to show."""
+    me = store.me()
+    if path == "/api/settings":
+        if body.get("theme") in THEMES:
+            store.set_setting("theme", body["theme"])
+        if type(body.get("min_games")) is int and 1 <= body["min_games"] <= 100:
+            store.set_setting("min_games", str(body["min_games"]))
+        return settings(store)
+    if path == "/api/me":
+        if body.get("steam_id") not in {p["steam_id"] for p in store.people()}:
+            raise ValueError("That player isn't in your matches.")
+        store.set_setting("me", body["steam_id"])
+        return {"me": body["steam_id"]}
+    if path == "/api/builds/add":
+        added, repeated, errors = builds.add(store, str(body.get("text", "")), str(body.get("source", "")))
+        return {"added": added, "repeated": repeated, "errors": errors}
+    if path == "/api/builds/make":
+        try:
+            code = builds.make_code(body["tank"], str(body["name"]), body["components"], body["ammo"], body["points"])
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError("That build is incomplete.") from None
+        builds.add(store, code, "Made in Tyr Up Stats")
+        return {"code": code}
+    if path == "/api/builds/use":
+        builds.use(store, me, body.get("id"))
+        return {}
+    if path == "/api/builds/stop":
+        builds.stop(store, me, str(body.get("tank", "")))
+        return {}
+    if path == "/api/builds/remove":
+        builds.remove(store, body.get("id"))
+        return {}
     return None
 
 
 def make_server(db_path, port=PORT, saved=None):
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
+        def local(self):
             # Other websites must not be able to read this through the browser.
-            if self.headers.get("Host") not in (f"127.0.0.1:{self.server.server_port}",
-                                                f"localhost:{self.server.server_port}"):
+            return self.headers.get("Host") in (f"127.0.0.1:{self.server.server_port}",
+                                                f"localhost:{self.server.server_port}")
+
+        def do_GET(self):
+            if not self.local():
                 return self.reply(403, b"", "text/plain")
             url = urlsplit(self.path)
             if url.path in FILES:
                 name, kind = FILES[url.path]
                 return self.reply(200, (WEB / name).read_bytes(), kind)
+            if url.path.startswith("/img/") and url.path.count("/") == 3:
+                path = gamedata.image(*url.path[5:].removesuffix(".png").split("/"))
+                return self.reply(200, path.read_bytes(), "image/png", "max-age=86400") if path else self.reply(404, b"", "text/plain")
+            query = parse_qs(url.query)
+            self.run(lambda store: answer(store, url.path, query, saved))
+
+        def do_POST(self):
+            # A page on another site can't add this header without our permission.
+            if not self.local() or self.headers.get("X-Tyr-Up-Stats") != "1":
+                return self.reply(403, b"", "text/plain")
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > MAX_BODY:
+                return self.reply(413, b"", "text/plain")
+            try:
+                body = json.loads(self.rfile.read(size) or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self.reply(400, b"", "text/plain")
+            self.run(lambda store: act(store, urlsplit(self.path).path, body))
+
+        def run(self, work):
             store = Store(db_path)
             try:
-                data = answer(store, url.path, parse_qs(url.query), saved)
+                data, status = work(store), 200
+                if data is None:
+                    status = 404
+            except ValueError as error:
+                data, status = {"error": str(error)}, 400
+            except Exception as error:
+                print(f"{self.path}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+                data, status = {"error": "Something went wrong reading your data."}, 500
             finally:
                 store.close()
-            self.reply(200 if data is not None else 404, json.dumps(data).encode(), "application/json")
+            self.reply(status, json.dumps(data).encode(), "application/json")
 
-        def reply(self, status, body, kind):
+        def reply(self, status, body, kind, cache="no-store"):
             self.send_response(status)
-            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.send_header("Content-Type", kind if kind.startswith("image/") else f"{kind}; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
 
         def log_message(self, *args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def start_watcher(data_dir, saved):
+    """Importing runs in its own low-priority process, so decoding never slows
+    the dashboard or the game. It stops when our end of its stdin closes, even
+    if we crash."""
+    command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "tyr_tracker"]
+    return subprocess.Popen(
+        [*command, "--data", str(data_dir), "--saved", str(saved), "watch", "--tied"],
+        cwd=None if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent,
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def exit_with_parent():
+    """Quit as soon as the program that started us goes away."""
+    def wait():
+        sys.stdin.buffer.read()
+        os._exit(0)
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def serve(data_dir, saved, port=0, watch=True):
+    """For the desktop app: print the address as one JSON line, then serve."""
+    server = make_server(data_dir / "tyr.db", port, saved)
+    watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
+    print(json.dumps({"port": server.server_port, "watching": watcher is not None}), flush=True)
+    server.serve_forever()
 
 
 def find_edge():
@@ -75,16 +203,10 @@ def find_edge():
 
 
 def run(data_dir, saved, window=True, watch=True):
-    """Serve until the window closes. Importing runs in its own low-priority
-    process, so decoding never slows the dashboard or the game."""
+    """Without the desktop app: serve until the browser window closes."""
     server = make_server(data_dir / "tyr.db", saved=saved)
     url = f"http://127.0.0.1:{server.server_port}/"
-    watcher = None
-    if watch:
-        watcher = subprocess.Popen(
-            [sys.executable, "-m", "tyr_tracker", "--data", str(data_dir), "--saved", str(saved), "watch"],
-            cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    watcher = start_watcher(data_dir, saved) if watch else None
     try:
         edge = find_edge() if window else None
         if edge:

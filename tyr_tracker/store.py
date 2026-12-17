@@ -32,7 +32,14 @@ CREATE TABLE IF NOT EXISTS timelines (
   PRIMARY KEY (match_id, name));
 CREATE TABLE IF NOT EXISTS log_matches (
   match_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, duration_s REAL,
-  map TEXT, tank TEXT, result TEXT);
+  map TEXT, tank TEXT, result TEXT, steam_id TEXT);
+CREATE TABLE IF NOT EXISTS accounts (steam_id TEXT PRIMARY KEY, name TEXT, last_seen TEXT);
+CREATE TABLE IF NOT EXISTS builds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, tank TEXT NOT NULL,
+  name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS build_use (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, steam_id TEXT NOT NULL, tank TEXT NOT NULL,
+  build_id INTEGER REFERENCES builds(id) ON DELETE SET NULL, since TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 """
@@ -49,6 +56,9 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript(SCHEMA)
+        if "steam_id" not in {r["name"] for r in self.db.execute("PRAGMA table_info(log_matches)")}:
+            with self.db:
+                self.db.execute("ALTER TABLE log_matches ADD COLUMN steam_id TEXT")
 
     def close(self):
         self.db.close()
@@ -90,9 +100,14 @@ class Store:
         before = count()
         with self.db:
             self.db.executemany(
-                "INSERT INTO log_matches VALUES (:match_id, :started_at, :duration_s, :map, :tank, :result)"
+                "INSERT INTO log_matches (match_id, started_at, duration_s, map, tank, result, steam_id)"
+                " VALUES (:match_id, :started_at, :duration_s, :map, :tank, :result, :steam_id)"
                 " ON CONFLICT(match_id) DO UPDATE SET duration_s=COALESCE(excluded.duration_s, duration_s),"
-                " tank=COALESCE(excluded.tank, tank), result=COALESCE(excluded.result, result)", found)
+                " tank=COALESCE(excluded.tank, tank), result=COALESCE(excluded.result, result), steam_id=COALESCE(excluded.steam_id, steam_id)", found)
+            self.db.executemany(
+                "INSERT INTO accounts VALUES (:steam_id, :player, :started_at) ON CONFLICT(steam_id) DO UPDATE SET"
+                " name=COALESCE(excluded.name, name), last_seen=MAX(last_seen, excluded.last_seen)",
+                [m for m in found if m["steam_id"]])
         return count() - before
 
     def _save_detail(self, match):
@@ -130,16 +145,40 @@ class Store:
                             (key, value))
 
     def me(self):
-        """Steam ID of the tracked player: the saved choice, or the only one
-        present in every match once there are at least three."""
+        """Steam ID of the active player: the saved choice, then the account that
+        played last on this PC, then the only one present in every match."""
         saved = self.setting("me")
         if saved:
             return saved
+        local = self.db.execute("SELECT steam_id FROM accounts ORDER BY last_seen DESC LIMIT 1").fetchone()
+        if local:
+            return local["steam_id"]
         total = self.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
         seen = Counter(r["steam_id"] for r in self.db.execute(
             "SELECT steam_id FROM match_players WHERE steam_id IS NOT NULL"))
         always = [steam_id for steam_id, n in seen.items() if n == total]
         return always[0] if total >= 3 and len(always) == 1 else None
+
+    def people(self):
+        """Everyone who can be the active player: this PC's accounts first, then
+        players seen in replays, most games first."""
+        rows = self.db.execute(
+            "SELECT steam_id, MAX(local) AS local, SUM(games) AS games FROM ("
+            " SELECT steam_id, 1 AS local, 0 AS games FROM accounts UNION ALL"
+            " SELECT steam_id, 0, COUNT(*) FROM match_players p JOIN matches m USING (match_id) WHERE steam_id IS NOT NULL"
+            " AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL GROUP BY steam_id UNION ALL"
+            " SELECT steam_id, 0, COUNT(*) FROM log_matches WHERE steam_id IS NOT NULL AND match_id NOT IN"
+            " (SELECT match_id FROM matches WHERE status = 'complete' AND winning_team IS NOT NULL) GROUP BY steam_id) GROUP BY steam_id"
+            " ORDER BY local DESC, games DESC").fetchall()
+        return [{"steam_id": r["steam_id"], "local": bool(r["local"]), "games": r["games"],
+                 "name": self.name_of(r["steam_id"])} for r in rows]
+
+    def name_of(self, steam_id):
+        row = self.db.execute(
+            "SELECT name FROM (SELECT p.name, m.started_at AS seen FROM match_players p JOIN matches m USING (match_id)"
+            " WHERE p.steam_id=:id UNION ALL SELECT name, last_seen FROM accounts WHERE steam_id=:id)"
+            " WHERE name IS NOT NULL ORDER BY seen DESC LIMIT 1", {"id": steam_id}).fetchone()
+        return row["name"] if row else None
 
     def find_player(self, name):
         return [r["steam_id"] for r in self.db.execute(

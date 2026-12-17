@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from .extract import map_name
 
 LINE = re.compile(r"\[(\d{4}\.\d\d\.\d\d-\d\d\.\d\d\.\d\d:\d{3})\]\[\s*\d+\]\w+: (.*)")
-WANTED = ("up for play", "OnRep_MatchDetailsId:", "Intro sequence starting with",
+WANTED = ("Player login Completed", "UniqueId: STEAM:", "up for play", "OnRep_MatchDetailsId:", "Intro sequence starting with",
           "Match phase changed", "] OnWin", "NumAlive: ")
 PAWNS = {"SlowZone": "Slow"}  # tanks whose object name isn't their tag name
 
@@ -26,7 +26,7 @@ def read_log(lines, finished=False):
     """Yield each match that ended. Pass finished=True for a log the game has
     closed, so a match cut off by a crash is still counted."""
     match = None
-    match_id = level = tank = None
+    match_id = level = tank = steam_id = player = None
     for line in lines:
         if not any(word in line for word in WANTED):
             continue
@@ -34,7 +34,16 @@ def read_log(lines, finished=False):
         if not hit:
             continue
         when, text = _time(hit[1]), hit[2].strip()
-        if "up for play" in text:
+        if "Player login Completed" in text:
+            found = re.search(r"NewId:(\d{17})\b", text)
+            if found and found[1] != steam_id:
+                steam_id, player = found[1], None
+        elif "UniqueId: STEAM:" in text:
+            found = re.search(r"UniqueId: STEAM:(.+?) \[0x", text)
+            player = found[1] if found else player
+            if match:
+                match["player"] = player
+        elif "up for play" in text:
             if match and "MainMenu" in text:
                 yield _finish(match, when)
                 match = None
@@ -51,7 +60,8 @@ def read_log(lines, finished=False):
         elif "to ETyrMatchPhase::InProgress" in text:
             if match:
                 yield _finish(match, None)
-            match = {"match_id": match_id, "start": when, "map": level, "tank": tank, "won": False, "allies": None}
+            match = {"match_id": match_id, "start": when, "map": level, "tank": tank, "won": False, "allies": None,
+                     "steam_id": steam_id, "player": player}
             match_id = None
         elif match and text.endswith("] OnWin"):
             match["won"] = True
@@ -65,6 +75,7 @@ def _finish(match, end):
     return {"match_id": match["match_id"], "started_at": match["start"].isoformat(),
             "duration_s": (end - match["start"]).total_seconds() if end else None,
             "map": re.sub(r"[ _]V\d+$", "", map_name(match["map"]) or "") or None, "tank": match["tank"],
+            "steam_id": match["steam_id"], "player": match["player"],
             "result": "win" if match["won"] else "loss" if match["allies"] == 0 else None}
 
 

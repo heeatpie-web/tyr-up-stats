@@ -1,7 +1,9 @@
 // Player names come from other people, so text is only ever set as text, never as HTML.
 const $ = s => document.querySelector(s), view = $('#view'), tip = $('#tip');
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const COLORS = { ally: css('--ally'), enemy: css('--enemy'), me: css('--me'), line: css('--line'), soft: css('--soft'), dim: css('--dim'), ink: css('--ink'), ground: css('--ground') };
+let COLORS;
+const readColors = () => { COLORS = { ally: css('--ally'), enemy: css('--enemy'), me: css('--me'), line: css('--line'), soft: css('--soft'), dim: css('--dim'), ink: css('--ink'), ground: css('--ground') }; };
+readColors();
 const SVG = 'http://www.w3.org/2000/svg';
 
 function add(node, props, kids) {
@@ -20,6 +22,22 @@ const get = async (path, params) => {
   if (!reply.ok) throw new Error(`Couldn't load ${path} (${reply.status})`);
   return reply.json();
 };
+
+const post = async (path, body) => {
+  const reply = await fetch(path, { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify(body ?? {}) });
+  const found = await reply.json().catch(() => null);
+  if (!reply.ok) throw new Error(found?.error ?? `That didn't work (${reply.status})`);
+  return found;
+};
+let toastTimer;
+function toast(text) {
+  const box = $('#toast'); box.textContent = text; box.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { box.hidden = true; }, 4000);
+}
+// Runs a control's work, and says so if it fails.
+const doing = work => async event => { try { await work(event); } catch (error) { toast(error.message); } };
+const desktop = window.tyrDesktop;  // only there in the desktop app
+const picture = (kind, id) => id && el('img', { src: `/img/${kind}/${id}.png`, alt: '', loading: 'lazy' });
 
 const num = v => v == null ? '–' : Math.round(v).toLocaleString();
 const one = v => v == null ? '–' : v.toFixed(1);
@@ -69,24 +87,35 @@ const recordColumns = [
   { head: 'Games', num: true, cell: r => r.games }, { head: 'Won', num: true, cell: r => r.wins }, { head: 'Lost', num: true, cell: r => r.losses },
   { head: 'Unknown', num: true, cell: r => r.unknown }, { head: 'Win rate', num: true, cell: r => r.rate == null ? `${pct(r.low)} to ${pct(r.high)}` : pct(r.rate) },
   { head: 'Range (line is 50%)', cell: range }];
+const everyone = { head: 'Everyone', num: true, cell: r => r.community ? pct(r.community.winrate) : '–' };
 const legend = (...items) => el('div', { class: 'key' }, items.map(([color, text]) => el('span', {}, el('i', { style: `background:${color}` }), text)));
 const result = won => won == null ? 'Unknown' : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
 const picker = (label, options, value, change) => el('select', { 'aria-label': label, onchange: e => change(e.target.value) },
   options.map(o => el('option', { value: o.key, selected: o.key === value }, o.name)));
 
 // One scale for both axes, so distances stay true.
-function plot(canvas, points) {
-  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight, pad = 28;
+const images = {};
+const loadImage = name => images[name] ??= new Promise(done => {
+  const i = new Image(); i.onload = () => done(i); i.onerror = () => done(null); i.src = `/img/minimap/${name}.png`;
+});
+// With a fit, the view is the minimap picture; otherwise it is as big as the points.
+function plot(canvas, points, fit, image) {
+  const pictured = !!(fit && image);
+  if (pictured) points = [[-fit.x * fit.size, -fit.y * fit.size], [(1 - fit.x) * fit.size, (1 - fit.y) * fit.size]];
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight, pad = pictured ? 0 : 28;
   canvas.width = w * ratio; canvas.height = h * ratio;
   const g = canvas.getContext('2d'); g.scale(ratio, ratio);
   let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
   for (const [x, y] of points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
   const k = Math.min((w - pad * 2) / (x1 - x0 || 1), (h - pad * 2) / (y1 - y0 || 1));
-  return { g, w, h, at: (x, y) => [w / 2 + (x - (x0 + x1) / 2) * k, h / 2 + (y - (y0 + y1) / 2) * k] };
+  const at = (x, y) => [w / 2 + (x - (x0 + x1) / 2) * k, h / 2 + (y - (y0 + y1) / 2) * k];
+  if (pictured) { g.globalAlpha = .62; g.drawImage(image, ...at(x0, y0), (x1 - x0) * k, (y1 - y0) * k); g.globalAlpha = 1; }
+  return { g, w, h, at, pictured };
 }
 // A bigger step than this is a gap in the recording, not driving.
 const JUMP = 8000;
 function drawRoutes(p, routes) {
+  if (p.pictured) return;
   p.g.strokeStyle = COLORS.soft; p.g.lineWidth = 5; p.g.lineJoin = 'round'; p.g.globalAlpha = .07;
   for (const route of routes) { p.g.beginPath(); route.forEach(([x, y], i) => p.g[i && Math.hypot(x - route[i - 1][0], y - route[i - 1][1]) < JUMP ? 'lineTo' : 'moveTo'](...p.at(x, y))); p.g.stroke(); }
   p.g.globalAlpha = 1;
@@ -102,28 +131,37 @@ function cross(g, x, y, r, color) {
 let data, cleanup = () => {};
 const views = {
   record() {
-    const t = data.total;
+    const t = data.total, pair = ([key, name]) => ({ key, name });
+    const filters = el('div', { class: 'tools' },
+      picker('Period', [['', 'All time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(pair), filter.days, v => refilter('days', v)),
+      picker('Tank', [['', 'All tanks'], ...data.played_tanks].map(pair), filter.tank, v => refilter('tank', v)),
+      picker('Map', [['', 'All maps'], ...data.played_maps.map(m => [m, m])].map(pair), filter.map, v => refilter('map', v)),
+      `${t.games} of ${games(data.every)}`);
+    if (!t.games) return [filters, el('section', {}, el('div', { class: 'empty' }, data.every ? 'No matches fit these filters.' : 'No matches yet. Play one with this app open and it will appear here.'))];
     return [
+      filters,
       el('section', { class: 'hero' },
         el('div', {}, el('h1', {}, t.unknown ? 'Win rate, at least' : 'Win rate'), el('div', { class: 'big' }, pct(t.unknown ? t.low : t.rate)),
           el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown. Tyr's log records wins, but not losses or games you left early.`
             : `${t.wins} of ${games(t.games)}. ${t.games ? `True rate is likely ${pct(t.low)} to ${pct(t.high)}.` : ''}`)),
-        el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [`${t.survived}/${t.detailed}`, 'Survived']]
+        el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [t.detailed ? `${t.survived}/${t.detailed}` : '–', 'Survived']]
           .map(([value, name]) => el('div', {}, el('strong', {}, value), el('span', {}, name === 'Survived' ? name : name + ' per game'))))),
-      el('p', {}, `Damage, blocked, assist, kills and survival come from the ${games(t.detailed)} with a replay.`),
+      el('section', {}, el('h2', {}, 'Matches per day'), legend([COLORS.ally, 'Won'], [COLORS.enemy, 'Lost'], [COLORS.dim, 'Unknown']), trend(data.days)),
+      el('p', {}, `"Everyone" is the average win rate in 938 matches other players shared in August 2026. Damage, blocked, assist, kills and survival come from the ${games(t.detailed)} with a replay.`),
       ...[['Your tanks', 'Tank', data.tanks], ['Your maps', 'Map', data.maps]].map(([title, head, rows]) => el('section', {}, el('h2', {}, title),
-        table([{ head, cell: r => r.name }, ...recordColumns, { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) },
+        table([{ head, cell: r => r.name }, ...recordColumns, ...(head === 'Tank' ? [everyone] : []), { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) },
           { head: 'Assist', num: true, cell: r => num(r.assist) }, { head: 'Kills', num: true, cell: r => one(r.kills) }, { head: 'Survived', num: true, cell: r => r.detailed ? `${r.survived}/${r.detailed}` : '–' }], rows)))];
   },
 
   async deaths(map = data.death_maps[0]) {
     if (!map) return [el('section', {}, el('h2', {}, 'Death map'), el('div', { class: 'empty' }, 'No deaths recorded yet. They appear after your first imported match.'))];
     const d = await get('/api/deaths', { map }), mine = d.deaths.filter(x => x.mine), others = d.deaths.filter(x => !x.mine);
+    const image = d.fit && await loadImage(d.fit.image);
     const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${mine.length} of your deaths and ${others.length} others` });
     let spots = [];
     const draw = () => {
-      const p = plot(canvas, [...d.routes.flat(), ...d.deaths.map(x => [x.x, x.y])]); drawRoutes(p, d.routes);
-      spots = [...others, ...mine].map(x => { const [px, py] = p.at(x.x, x.y); if (x.mine) dot(p.g, px, py, 9, COLORS.me); else cross(p.g, px, py, 4, COLORS.dim); return { px, py, x }; });
+      const p = plot(canvas, [...d.routes.flat(), ...d.deaths.map(x => [x.x, x.y])], d.fit, image); drawRoutes(p, d.routes);
+      spots = [...others, ...mine].map(x => { const [px, py] = p.at(x.x, x.y); if (x.mine) dot(p.g, px, py, 9, COLORS.me); else cross(p.g, px, py, 5, p.pictured ? '#fff' : COLORS.dim); return { px, py, x }; });
     };
     canvas.addEventListener('mousemove', e => {
       const box = canvas.getBoundingClientRect(), hit = spots.findLast(s => Math.hypot(s.px - e.clientX + box.left, s.py - e.clientY + box.top) < 14);
@@ -131,22 +169,109 @@ const views = {
     });
     canvas.addEventListener('mouseleave', hideTip);
     return [el('section', {}, el('h2', {}, 'Where tanks die'),
-      el('p', {}, 'Pale trails are routes tanks drove, so they sketch the map. This view isn\'t lined up with the in-game minimap yet, so it may be turned.'),
+      el('p', {}, image ? 'The minimap position is estimated from where tanks drove, so deaths may sit slightly off.'
+        : 'Pale trails are routes tanks drove, so they sketch the map. This map isn\'t lined up with the in-game minimap yet, so it may be turned.'),
       el('div', { class: 'tools' }, picker('Map', data.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)), `${mine.length} yours, ${others.length} others`),
-      legend([COLORS.me, 'You'], [COLORS.dim, 'Everyone else (cross)']), canvas,
+      legend([COLORS.me, 'You'], [image ? '#fff' : COLORS.dim, 'Everyone else (cross)']), canvas,
       el('details', {}, el('summary', {}, 'Your deaths as a list'), table([{ head: 'Tank', cell: r => r.tank ?? 'Unknown' }, { head: 'Time', num: true, cell: r => clock(r.t) }], mine, { open: r => show('match', r.match_id) }))), draw];
   },
 
   async builds(tank = data.tanks[0]?.key ?? data.all_tanks[0]?.key) {
-    if (!tank) return [el('section', {}, el('h2', {}, 'Builds'), el('div', { class: 'empty' }, 'No builds recorded yet.'))];
-    const b = await get('/api/builds', { tank });
-    const list = (title, rows) => el('section', {}, el('h2', {}, title), rows.length ? table([{ head: 'Part', cell: r => r.label }, ...winColumns], rows) : el('div', { class: 'empty' }, 'None recorded for this tank yet.'));
-    return [el('section', {}, el('h2', {}, `Suggested components for ${b.tank_name}`),
-      el('p', {}, `From ${b.samples} ${b.tank_name} ${b.samples === 1 ? 'build' : 'builds'} used by other players in your matches. Your own build isn't in the replay, so it isn't counted.`),
-      el('div', { class: 'tools' }, picker('Tank', data.all_tanks, tank, t => show('builds', t))),
-      b.suggested.length ? el('div', { class: 'pick' }, b.suggested.map(s => el('div', {}, el('strong', {}, s.label), el('span', {}, `${pct(s.rate)} over ${games(s.games)}`))))
-        : el('div', { class: 'empty' }, `Nothing to suggest yet. A component needs at least ${b.min_games} games on this tank and more wins than losses.`)),
-      el('div', { class: 'two' }, list('Components', b.components), list('Talents', b.talents))];
+    const [b, mine] = await Promise.all([get('/api/builds', { tank }), get('/api/my-builds'), getCatalog()]);
+    const idOf = { talents: r => catalog.talents[`${tank}.${r.part}`]?.id, components: r => catalog.components[r.part]?.id };
+    const list = (title, kind, rows) => el('section', {}, el('h2', {}, title), rows.length
+      ? table([{ head: 'Part', cell: r => el('span', {}, picture(kind, idOf[kind](r)), r.label) }, ...winColumns], rows)
+      : el('div', { class: 'empty' }, 'None recorded for this tank yet.'));
+    const here = mine.filter(x => x.tank === tank), again = () => show('builds', tank);
+    const paste = el('textarea', { 'aria-label': 'Build codes', placeholder: 'Paste TYR01_ codes, or a whole message that contains them' });
+    const addCodes = doing(async () => {
+      const r = await post('/api/builds/add', { text: paste.value });
+      if (r.errors.length && !r.added && !r.repeated) throw new Error(r.errors[0]);
+      const newest = r.added ? (await get('/api/my-builds')).reduce((p, q) => q.id > p.id ? q : p) : null;
+      await show('builds', newest?.tank ?? tank);
+      toast([`${r.added} added`, r.repeated && `${r.repeated} already saved`, r.errors.length && `${r.errors.length} unreadable`].filter(Boolean).join(', '));
+    });
+    return [
+      el('div', { class: 'tools' }, picker('Tank', data.all_tanks, tank, t => show('builds', t)), el('button', { class: 'act', onclick: () => show('edit', { tank }) }, 'Make a build')),
+      el('section', {}, el('h2', {}, `Your ${b.tank_name} builds`),
+        el('p', {}, 'Replays leave out your own build. Mark the one you\'re running, and your next matches on this tank count toward it.'),
+        here.length ? here.map(x => savedBuild(x, again)) : el('div', { class: 'empty' }, 'No saved builds for this tank.')),
+      el('section', {}, el('h2', {}, 'Add builds from codes'), el('p', {}, 'These are the same codes Tyr\'s loadout screen imports and exports.'), paste,
+        el('div', { class: 'tools', style: 'margin:12px 0 0' }, el('button', { class: 'act main', onclick: addCodes }, 'Add builds'))),
+      el('section', {}, el('h2', {}, `Suggested components for ${b.tank_name}`),
+        el('p', {}, `From ${b.samples} ${b.tank_name} ${b.samples === 1 ? 'build' : 'builds'} used by other players in your matches. Winning with a part doesn't prove the part caused it.`),
+        b.suggested.length ? el('div', { class: 'pick' }, b.suggested.map(x => el('div', {}, el('strong', {}, x.label), el('span', {}, `${pct(x.rate)} over ${games(x.games)}`))))
+          : el('div', { class: 'empty' }, `Nothing to suggest yet. A component needs at least ${b.min_games} games on this tank and more wins than losses.`)),
+      el('div', { class: 'two' }, list('Components', 'components', b.components), list('Talents', 'talents', b.talents))];
+  },
+
+  async edit({ tank, from }) {
+    await getCatalog();
+    const tree = catalog.trees[tank], old = from?.detail;
+    const points = Object.fromEntries((old?.talents ?? []).map(t => [t.key, t.points]));
+    const sorted = entries => entries.map(([key, v]) => ({ key, name: v.name })).sort((a, b) => a.name.localeCompare(b.name));
+    const parts = [{ key: '', name: 'Empty' }, ...sorted(Object.entries(catalog.components))];
+    const shells = sorted(Object.entries(catalog.ammo).filter(([, v]) => v.selectable));
+    const chosen = [0, 1, 2].map(i => old?.components[i] ?? ''), ammo = [0, 1].map(i => old?.ammo[i] ?? 'Standard');
+    const name = el('input', { type: 'text', maxlength: 40, value: old?.name ?? '', placeholder: 'Build name', 'aria-label': 'Build name' });
+    const total = el('strong', {}), grid = el('div', { class: 'tree' });
+    const draw = () => {
+      total.textContent = `Points used: ${Object.values(points).reduce((a, b) => a + b, 0)}`;
+      grid.replaceChildren(...tree.nodes.map(n => {
+        const t = catalog.talents[n.talent], now = points[n.talent] ?? 0, step = by => () => { points[n.talent] = now + by; draw(); };
+        return el('div', { class: 'node' + (now ? ' on' : ''), style: `grid-column:${n.tier + 1};grid-row:${n.row + 1}`, title: t.text }, picture('talents', t.id), t.name,
+          el('div', {}, el('button', { 'aria-label': `Remove a point from ${t.name}`, disabled: now <= 0, onclick: step(-1) }, '−'), `${now}/${n.max}`,
+            el('button', { 'aria-label': `Add a point to ${t.name}`, disabled: now >= n.max, onclick: step(1) }, '+')));
+      }));
+    };
+    draw();
+    const save = doing(async () => {
+      const used = Object.fromEntries(Object.entries(points).filter(([, n]) => n));
+      const r = await post('/api/builds/make', { tank, name: name.value, components: chosen.filter(Boolean), ammo, points: used });
+      await show('builds', tank); await copy(r.code);
+    });
+    return [el('div', { class: 'tools' }, el('button', { class: 'act', onclick: () => show('builds', tank) }, 'Back to builds')),
+      el('section', {}, el('h1', {}, `${catalog.tanks[tank]?.name ?? tank} build`),
+        el('p', {}, 'Full builds use 31 points. The game decides which talents unlock others, so check the build there after importing it.'),
+        el('div', { class: 'tools' }, name, chosen.map((v, i) => picker(`Component ${i + 1}`, parts, v, k => { chosen[i] = k; })),
+          ammo.map((v, i) => picker(`Extra shell ${i + 1}`, shells, v, k => { ammo[i] = k; }))),
+        el('div', { class: 'tools' }, total, el('button', { class: 'act main', onclick: save }, 'Save and copy code')), el('div', { class: 'scroll' }, grid))];
+  },
+
+  async settings() {
+    const s = await get('/api/settings'), app = await desktop?.get();
+    const name = p => `${p.name ?? `Unknown (${p.steam_id.slice(-4)})`} (${games(p.games)})`;
+    const group = (title, people) => people.length ? el('optgroup', { label: title }, people.map(p => el('option', { value: p.steam_id, selected: p.steam_id === s.me }, name(p)))) : null;
+    const choose = doing(async e => {
+      await post('/api/me', { steam_id: e.target.value });
+      filter = { days: '', tank: '', map: '' }; await show('record'); toast(`Now showing ${data.name ?? 'this player'}`);
+    });
+    const tick = (title, text, key) => el('label', { class: 'row' }, el('span', {}, title, el('small', {}, text)),
+      el('input', { type: 'checkbox', checked: app[key], onchange: doing(e => desktop.set({ [key]: e.target.checked })) }));
+    updateLabel = el('span', {}, updateText(app?.update));
+    return [
+      el('section', {}, el('h2', {}, 'Active player'),
+        el('p', {}, 'All stats are for this player. Accounts that played on this PC have their full history. Anyone else only has the matches you shared that have a replay.'),
+        s.people.length ? el('select', { 'aria-label': 'Active player', onchange: choose }, s.me ? null : el('option', {}, 'Choose a player'),
+          group('Played on this PC', s.people.filter(p => p.local)), group('Seen in your matches', s.people.filter(p => !p.local)))
+          : el('div', { class: 'empty' }, 'No players yet. They appear after the first imported match.')),
+      el('section', {}, el('h2', {}, 'Colors'), el('div', { class: 'themes' }, THEMES.map(([key, title]) => el('button', { 'data-theme': key, 'aria-pressed': String(s.theme === key),
+        onclick: doing(async () => { await post('/api/settings', { theme: key }); setTheme(key); await show('settings'); }) }, el('i'), el('span', {}, title))))),
+      el('section', {}, el('h2', {}, 'Suggestions'), el('label', { class: 'row' },
+        el('span', {}, 'Games needed before suggesting a component', el('small', {}, 'Higher is more reliable. Lower gives suggestions sooner.')),
+        el('input', { type: 'number', min: 1, max: 100, value: s.min_games, onchange: doing(async e => {
+          const r = await post('/api/settings', { min_games: Math.round(+e.target.value) }); e.target.value = r.min_games;
+        }) }))),
+      desktop ? el('section', {}, el('h2', {}, 'App'),
+        tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
+        tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
+        tick('Update automatically', 'Downloads updates in the background and installs them when you quit.', 'autoUpdate'),
+        el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
+          el('button', { class: 'act', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
+          el('button', { class: 'act', onclick: doing(() => desktop.checkForUpdate()) }, 'Check for updates'), updateLabel)) : null,
+      el('section', {}, el('h2', {}, 'About'),
+        el('p', {}, `Tyr Up Stats ${s.version}. Game data version ${s.game_data ?? 'unknown'}.${data.last_check ? ` Last looked for new matches ${day(data.last_check)}.` : ''}`),
+        el('p', {}, 'Your stats stay on this PC. Game data and images belong to Stoke Games and are used under their GameData licence. Stoke Games doesn\'t make or endorse this app.'))];
   },
 
   people() {
@@ -155,7 +280,10 @@ const views = {
     return [el('section', {}, el('h2', {}, 'Best and worst teammates'),
       el('p', {}, 'Best first. Players with few games are ranked closer to the middle, because one win says little.'),
       again.length ? table(columns, again) : el('div', { class: 'empty' }, 'You haven\'t had the same teammate twice yet.')),
-      el('section', {}, el('details', {}, el('summary', {}, `Played with once (${rows.length - again.length})`), table(columns, rows.filter(r => r.games === 1))))];
+      el('section', {}, el('details', {}, el('summary', {}, `Played with once (${rows.length - again.length})`), table(columns, rows.filter(r => r.games === 1)))),
+      el('section', {}, el('h2', {}, 'Enemy tanks'), el('p', {}, 'Your record when each tank is on the other team. The tanks that kill you most come first.'),
+        data.against.length ? table([{ head: 'Tank', cell: r => r.name }, { head: 'Killed you', num: true, cell: r => r.killed_you }, { head: 'You killed', num: true, cell: r => r.you_killed }, ...winColumns], data.against)
+          : el('div', { class: 'empty' }, 'This needs matches with a replay.'))];
   },
 
   matches() {
@@ -169,19 +297,20 @@ const views = {
     const m = await get('/api/match', { id }), me = m.players.find(p => p.me), side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy';
     const columns = [{ head: 'Player', cell: p => p.name }, { head: 'Tank', cell: p => p.tank }, ...['kills', 'damage', 'blocked', 'assist'].map(k => ({ head: k[0].toUpperCase() + k.slice(1), num: true, cell: p => num(p[k]) })),
       { head: 'Components', cell: p => p.components.join(', ') || '–' }];
+    const image = m.fit && await loadImage(m.fit.image);
     const canvas = el('canvas', { role: 'img', 'aria-label': 'Tank positions at the chosen time' }), time = el('span', { class: 'num' });
     const slider = el('input', { type: 'range', min: 0, max: Math.ceil(m.duration_s), value: 0, 'aria-label': 'Match time' });
     const routes = m.players.map(p => p.track.map(q => q.slice(1))), fell = new Map(m.deaths.map(d => [d.victim, d]));
     let timer;
     const draw = () => {
-      const t = +slider.value, p = plot(canvas, [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])]);
+      const t = +slider.value, p = plot(canvas, [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])], m.fit, image);
       time.textContent = `${clock(t)} / ${clock(m.duration_s)}`; drawRoutes(p, routes);
       for (const who of m.players) {
         const death = fell.get(who.name), color = COLORS[side(who)];
         if (death && death.t <= t) { if (death.x != null) cross(p.g, ...p.at(death.x, death.y), who.me ? 8 : 5, color); continue; }
         const seen = who.track.findLast(q => q[0] <= t); if (!seen) continue;
         const [x, y] = p.at(seen[1], seen[2]); p.g.globalAlpha = t - seen[0] > 5 ? .4 : 1; dot(p.g, x, y, 7, color);
-        p.g.fillStyle = COLORS.soft; p.g.font = `12px ${css('--sans')}`; p.g.fillText(who.tank, x + 11, y + 4); p.g.globalAlpha = 1;
+        p.g.fillStyle = p.pictured ? '#fff' : COLORS.soft; p.g.font = `12px ${css('--sans')}`; p.g.fillText(who.tank, x + 11, y + 4); p.g.globalAlpha = 1;
       }
     };
     const stop = () => { clearInterval(timer); timer = null; play.textContent = 'Play'; };
@@ -219,14 +348,72 @@ function health(me, m) {
     table([{ head: 'Time', num: true, cell: r => clock(r.t) }, { head: 'Change', num: true, cell: r => (r.by > 0 ? '+' : '') + num(r.by) }, { head: 'Health', num: true, cell: r => num(r.v) }], changes)));
 }
 
+function trend(days) {
+  const shown = days.slice(-30), W = 1000, H = 190, L = 40, B = 26, top = Math.max(1, ...shown.map(d => d.wins + d.losses + d.unknown));
+  const slot = (W - L) / Math.max(shown.length, 8), wide = Math.min(slot * .7, 56), y = v => 10 + (1 - v / top) * (H - B - 10);
+  const short = d => new Date(d + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const label = (x, text, anchor, at) => svg('text', { x, y: at, 'text-anchor': anchor, fill: COLORS.soft, 'font-size': 12 }, text);
+  const bars = shown.map((d, i) => {
+    const left = L + i * slot, x = left + (slot - wide) / 2, text = `${short(d.day)}\n${d.wins} won, ${d.losses} lost, ${d.unknown} unknown`;
+    let base = 0;
+    return svg('g', { onmousemove: e => showTip(e, text), onmouseleave: hideTip }, svg('rect', { x: left, y: 0, width: slot, height: H - B, fill: 'transparent' }),
+      [[d.wins, COLORS.ally], [d.losses, COLORS.enemy], [d.unknown, COLORS.dim]].filter(([n]) => n).map(([n, color]) => {
+        const from = y(base); base += n;
+        return svg('rect', { x, y: y(base) + 1, width: wide, height: Math.max(from - y(base) - 2, 1), fill: color });
+      }),
+      shown.length < 16 || i % 3 === 0 ? label(x + wide / 2, short(d.day), 'middle', H - 8) : null);
+  });
+  return el('div', {}, svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Matches per day over ${shown.length} days with games` },
+    [...new Set([0, Math.round(top / 2), top])].map(v => [svg('line', { x1: L, x2: W, y1: y(v), y2: y(v), stroke: COLORS.line }), label(L - 8, v, 'end', y(v) + 4)]), bars),
+    el('details', {}, el('summary', {}, 'Show as a table'), table([{ head: 'Day', cell: d => short(d.day) }, { head: 'Won', num: true, cell: d => d.wins },
+      { head: 'Lost', num: true, cell: d => d.losses }, { head: 'Unknown', num: true, cell: d => d.unknown }], days.toReversed())));
+}
+
+async function copy(code) {
+  try {
+    await (desktop ? desktop.copy(code) : navigator.clipboard.writeText(code));
+    toast('Code copied. Import it on Tyr\'s loadout screen.');
+  } catch { toast('The build is saved, but I couldn\'t reach the clipboard. Try Copy code.'); }
+}
+
+function savedBuild(x, again) {
+  const d = x.detail, r = x.record, chip = (kind, id, text, tip) => el('span', { class: 'chip', title: tip }, picture(kind, id), text);
+  const act = (text, work, main) => el('button', { class: main ? 'act main' : 'act', onclick: doing(work) }, text);
+  const known = (kind, key) => catalog[kind][key] ?? { name: key };
+  return el('div', { class: 'build' },
+    el('div', {}, el('h3', {}, d.name || 'Unnamed build'),
+      el('p', {}, r ? `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.` : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '')),
+    el('div', { class: 'tools' },
+      x.in_use ? act('In use (stop)', async () => { await post('/api/builds/stop', { tank: x.tank }); await again(); }, true)
+        : act('I\'m using this', async () => { await post('/api/builds/use', { id: x.id }); await again(); }),
+      act('Copy code', () => copy(x.code)), act('Edit a copy', () => show('edit', { tank: x.tank, from: x })),
+      act('Delete', async () => { if (confirm(`Delete ${d.name || 'this build'}?`)) { await post('/api/builds/remove', { id: x.id }); await again(); } })),
+    el('div', { class: 'chips' }, d.components.map(k => { const c = known('components', k); return chip('components', c.id, c.name, c.text); }),
+      d.ammo.map(k => { const a = known('ammo', k); return chip('ammo', a.id, a.name, a.text); }), el('span', { class: 'chip text' }, `${d.points} talent points`)),
+    el('details', { style: 'grid-column:1/-1' }, el('summary', {}, 'Talents'),
+      el('div', { class: 'chips', style: 'margin-top:12px' }, d.talents.map(t => chip('talents', catalog.talents[t.key]?.id, `${t.name} ${t.points}`, t.text)))),
+    d.problems.length ? el('p', { class: 'loss', style: 'grid-column:1/-1' }, d.problems.join('. ') + '.') : null);
+}
+
+const THEMES = [['slate', 'Slate'], ['midnight', 'Midnight'], ['ember', 'Ember'], ['contrast', 'High contrast'], ['paper', 'Paper (light)']];
+const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
+let catalog, filter = { days: '', tank: '', map: '' }, updateLabel;
+const getCatalog = async () => catalog ??= await get('/api/catalog');
+const refilter = (key, value) => { filter[key] = value; show('record'); };
+const updateText = u => ({
+  off: 'Updates aren\'t set up for this copy yet.', checking: 'Checking…', current: 'You have the latest version.',
+  loading: `Downloading version ${u?.version}…`, ready: `Version ${u?.version} installs when you quit.`, failed: 'Couldn\'t check for updates. Try again later.',
+})[u?.state] ?? '';
+desktop?.onUpdate(u => { if (updateLabel) updateLabel.textContent = updateText(u); if (u.state === 'ready') toast(updateText(u)); });
+
 let turn = 0, redraw = null;
 async function show(name, arg) {
   const mine = ++turn; cleanup(); cleanup = () => {}; redraw = null; hideTip();
   for (const b of document.querySelectorAll('nav button')) {
-    if (b.dataset.view === (name === 'match' ? 'matches' : name)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (b.dataset.view === ({ match: 'matches', edit: 'builds' }[name] ?? name)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   try {
-    if (name !== 'match') await load();  // new matches may have been imported
+    if (name !== 'match' && name !== 'edit') await load(name === 'record');  // new matches may have been imported
     const parts = await views[name](arg); if (mine !== turn) return;
     redraw = parts.find(p => typeof p === 'function') ?? null;
     view.replaceChildren(...parts.filter(p => p instanceof Node)); redraw?.();
@@ -236,11 +423,13 @@ async function show(name, arg) {
 addEventListener('resize', () => redraw?.());
 for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => show(b.dataset.view));
 
-async function load() {
-  data = await get('/api/overview');
-  $('#who').textContent = data.name ?? '';
-  const problem = !data.known ? 'I can\'t tell which player you are yet. Import three matches, or run: python -m tyr_tracker me "YourName"'
-    : data.replay_count === 0 ? 'Tyr is set to keep 0 replays, so new matches may not be saved. Turn on replays in the game\'s settings.' : '';
+async function load(filtered) {
+  data = await get('/api/overview', filtered ? filter : undefined);
+  $('#who').textContent = data.name ?? 'Choose player';
+  const problem = !data.me ? 'I can\'t tell which player you are yet. Choose one in Settings.'
+    : data.replay_count === 0 ? 'Tyr isn\'t saving replays, so new matches won\'t have damage, deaths or teammates. Turn on replays in the game\'s settings.' : '';
   $('#notice').textContent = problem; $('#notice').hidden = !problem;
 }
+$('#who').addEventListener('click', () => show('settings'));
+setTheme((await get('/api/settings')).theme);
 await show('record');
