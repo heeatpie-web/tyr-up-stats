@@ -1,6 +1,6 @@
 # Instructions for AI agents
 
-Read `README.md` first. Background, decisions and research are in **MemPalace**,
+Read `README.md` first. Then check `data/feedback/`: each folder is a problem or idea the user typed into the app's Feedback box (`message.md`, and `screenshot.png` of the app at that moment). Work on them, then move each handled folder to `data/feedback/done/`. Background, decisions and research are in **MemPalace**,
 wing `tyr-tracker` (rooms: `decisions`, `technical-specs`, `data-sources`,
 `progress`). Search it before researching something again, and save new findings
 there. The related Wildgate app is wing `wildgate-stat-tracker`.
@@ -54,5 +54,5 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   which hides the player-to-tank links from the decoder. `detail.repair_links` reads
   them. Check that function first when a patch makes routes or killers disappear.
 - `battles` holds results read by hand from Tyr's Battles page (last 20 matches only).
-- Run `python -m unittest` and `node tests/e2e.cjs` before committing. After a Tyr patch, also import a
+- Run `python -m unittest`, `node tests/hudreader.test.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.

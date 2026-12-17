@@ -17,12 +17,21 @@
     <button data-view="matches">Matches</button>
     <button data-view="settings">Settings</button>
   </nav>
+  <button id="ideas" title="Report a problem or suggest an idea" hidden>Feedback</button>
   <button id="who" title="Change active player"></button>
 </header>
 <div id="notice" role="status" hidden></div>
 <main id="view" tabindex="-1"></main>
 <div id="tip" hidden></div>
 <div id="toast" role="status" hidden></div>
+<dialog id="feedback" aria-labelledby="feedback-title">
+  <form method="dialog">
+    <h2 id="feedback-title">Problem or idea?</h2>
+    <p>Saved on this PC with a picture of the app as it was when you clicked Feedback, for Claude to read and work on.</p>
+    <textarea id="feedback-text" maxlength="20000" required placeholder="What went wrong, or what would make the app better?"></textarea>
+    <div class="tools"><button class="act main" value="save">Save</button><button class="act" value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

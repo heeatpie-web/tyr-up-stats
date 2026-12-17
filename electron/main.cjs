@@ -1,7 +1,8 @@
 // Desktop shell: window, tray, startup and updates. All stats live in the Python
 // backend, which this starts as a child process and shows in the window.
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, session, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const { execFile, spawn } = require('node:child_process');
+const hud = require('./hudreader.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -9,7 +10,8 @@ const readline = require('node:readline');
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
-const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: false, dataDir: null, trayNoticeShown: false };
+const HUD_EVERY = 30 * 1000;
+const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: false, readHud: false, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, quitting = false, restarts = 0;
 let update = { state: 'idle' };
@@ -161,6 +163,47 @@ async function pickUpBuild() {
   } catch (error) { lastCode = null; log(`build pickup: ${error.message}`); }
 }
 
+// Off unless the user turns it on. While Tyr is running, looks at five small boxes of
+// its HUD (shell and component icons) every 30 seconds and sends only the names and
+// scores of the icons found. No picture is kept or sent anywhere.
+const icons = new Map(); // icon size -> grey icons, made once per screen size
+let reading = false;
+const tyrRunning = () => new Promise(done => execFile('tasklist', ['/FI', 'IMAGENAME eq TyrClient-Win64-Shipping.exe', '/NH', '/FO', 'CSV'],
+  { windowsHide: true }, (error, out) => done(!error && /TyrClient-Win64-Shipping/i.test(out))));
+async function iconsFor(width, height) {
+  const sizes = hud.boxes(width, height), key = `${width}x${height}`;
+  if (icons.has(key)) return icons.get(key);
+  const catalog = await (await fetch(`${address()}api/catalog`)).json(), made = { ammo: {}, components: {} };
+  for (const kind of Object.keys(made)) {
+    const size = sizes.find(box => box.kind === kind).size;
+    for (const [name, item] of Object.entries(catalog[kind])) {
+      const answer = await fetch(`${address()}img/${kind}/${item.id}.png`);
+      if (!answer.ok) continue;
+      const image = nativeImage.createFromBuffer(Buffer.from(await answer.arrayBuffer())).resize({ width: size, height: size, quality: 'best' });
+      made[kind][name] = hud.icon(image.toBitmap(), size);
+    }
+  }
+  icons.set(key, made);
+  return made;
+}
+async function readHud() {
+  if (!config.readHud || !port || reading) return;
+  reading = true;
+  try {
+    if (!await tyrRunning()) return;
+    const display = screen.getPrimaryDisplay();
+    const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
+    if (!hud.fits(size.width, size.height)) return;
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+    const shot = (sources.find(s => s.display_id === String(display.id)) ?? sources[0])?.thumbnail;
+    if (!shot || shot.isEmpty()) return;
+    const { width, height } = shot.getSize();
+    const slots = hud.read(hud.grey(shot.toBitmap(), width, height), width, height, await iconsFor(width, height));
+    if (!slots) return;
+    await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  } catch (error) { log(`hud: ${error.message}`); } finally { reading = false; }
+}
+
 async function chooseData() {
   const picked = await dialog.showOpenDialog(window, { title: 'Choose a data folder', properties: ['openDirectory', 'createDirectory'] });
   if (picked.canceled) return;
@@ -189,9 +232,9 @@ function handle(name, work) {
     return work(...args);
   });
 }
-handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, update }));
+handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, readHud: config.readHud, update }));
 handle('set', changes => {
-  const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate', 'pickUpBuilds'].includes(k) && typeof v === 'boolean'));
+  const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate', 'pickUpBuilds', 'readHud'].includes(k) && typeof v === 'boolean'));
   saveConfig(allowed);
   if ('startWithWindows' in allowed) applyStartup();
 });
@@ -199,6 +242,21 @@ handle('copy', text => { if (typeof text === 'string' && text.length < 10_000) {
 handle('open-data', async () => { const problem = await shell.openPath(dataDir()); if (problem) throw new Error(problem); });
 handle('move-data', chooseData);
 handle('check-update', checkForUpdate);
+// Feedback for Claude: the message and a picture of this window, in the data folder.
+let feedbackPicture = null;
+handle('feedback-picture', async () => { feedbackPicture = window ? (await window.webContents.capturePage()).toPNG() : null; });
+handle('feedback', async (text, page) => {
+  if (typeof text !== 'string' || !text.trim() || text.length > 20_000) throw new Error('Write something first.');
+  const now = new Date(), stamp = new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace('T', '_').replaceAll(':', '-');
+  const folder = path.join(dataDir(), 'feedback', stamp);
+  await fs.promises.mkdir(folder, { recursive: true });
+  const where = typeof page === 'string' ? page.slice(0, 40) : '';
+  await fs.promises.writeFile(path.join(folder, 'message.md'),
+    `# Feedback ${stamp.replace('_', ' ')}\n\n- Page: ${where || 'unknown'}\n- App version: ${app.getVersion()}\n\n${text.trim()}\n`);
+  if (feedbackPicture) await fs.promises.writeFile(path.join(folder, 'screenshot.png'), feedbackPicture);
+  feedbackPicture = null;
+  log(`feedback saved: ${stamp}`);
+});
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -220,6 +278,7 @@ else {
     prepareUpdater();
     applyStartup();
     setInterval(pickUpBuild, 1000);
+    setInterval(readHud, HUD_EVERY);
     if (!process.argv.includes('--hidden')) showWindow();
     if (updater) {
       const look = () => { if (config.autoUpdate) checkForUpdate(); };

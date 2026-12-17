@@ -4,7 +4,9 @@ Replays leave out the recording player's own build, so the app can't see yours.
 Instead you mark a saved build as in use, and later matches on that tank count
 toward it until you pick another.
 """
-from datetime import datetime
+import json
+from datetime import datetime, timedelta
+from itertools import permutations
 
 from . import buildcode, gamedata
 
@@ -117,6 +119,72 @@ def used_in(uses, game):
     return found
 
 
+# How sure a HUD read must be before a match is put on a build. Each saved build gets
+# the sum of its five icons' scores (two shells, three components), so 5 is perfect.
+HUD_MIN = 3.5          # average 0.7 per icon; the right build scores about 4.3
+HUD_LEAD = 0.2         # ahead of the next saved build by this much (one wrong icon costs about 0.3)
+HUD_NEAR_BEST = 0.08   # each of its icons within this of the best icon in that box
+HUD_MATCH = 30 * 60    # seconds after a match starts that reads count, when its length is unknown
+
+
+def save_hud_read(store, at, slots):
+    """Keep one HUD read from the desktop app. Raises ValueError if it isn't one."""
+    try:
+        when = datetime.fromtimestamp(float(at) / 1000).isoformat(timespec="seconds")
+        clean = [{"kind": s["kind"], "scores": [[str(k), round(float(v), 3)] for k, v in s["scores"][:8]]} for s in slots]
+    except (TypeError, ValueError, KeyError, OSError, OverflowError):
+        raise ValueError("That HUD read is incomplete.") from None
+    if [s["kind"] for s in clean] != ["ammo", "ammo", "components", "components", "components"]:
+        raise ValueError("That HUD read is incomplete.")
+    with store.db:
+        store.db.execute("INSERT OR IGNORE INTO hud_reads (at, slots) VALUES (?,?)", (when, json.dumps(clean)))
+
+
+def _fit(slots, parts):
+    """How well one read fits a build's parts, trying every order of the parts within
+    each kind, and whether every part is close to the best icon in its box."""
+    total, near = 0.0, True
+
+    for kind, boxes in (("ammo", slots[:2]), ("components", slots[2:])):
+        wanted = list(parts[kind]) + [None] * (len(boxes) - len(parts[kind]))
+        options = []
+        for order in set(permutations(wanted)):
+            score, close = 0.0, True
+            for part, box in zip(order, boxes):
+                top = box["scores"][0][1] if box["scores"] else 0.0
+                got = dict(box["scores"]).get(part, 0.0) if part else 0.0
+                score += got
+                # An empty slot in the build should be an empty box on the HUD.
+                close = close and (got >= top - HUD_NEAR_BEST if part else top < 0.6)
+            options.append((score, close))
+        score, close = max(options)
+        total, near = total + score, near and close
+    return total, near
+
+
+def from_hud(reads, game, candidates):
+    """The saved build a match was played with, judged from HUD reads during it.
+    Returns a build id, "other" when the HUD was read but no saved build fits, or None
+    when there was no read. `candidates` are this tank's saved builds as (id, parts)."""
+    start = game.get("started_at")
+    if not start:
+        return None
+    end = (datetime.fromisoformat(start) + timedelta(seconds=(game.get("duration_s") or HUD_MATCH) + 60)).isoformat()
+    during = [r for r in reads if start <= r["at"] <= end]
+    if not during:
+        return None
+    totals = []
+    for build_id, parts in candidates:
+        fits = [_fit(r["slots"], parts) for r in during]
+        totals.append((sum(f[0] for f in fits) / len(fits), sum(f[1] for f in fits) * 2 > len(fits), build_id))
+    totals.sort(reverse=True)
+    if not totals:
+        return "other"
+    score, near, build_id = totals[0]
+    lead = score - (totals[1][0] if len(totals) > 1 else 0)
+    return build_id if score >= HUD_MIN and near and lead >= HUD_LEAD else "other"
+
+
 def played_keystone(game):
     """The main talent a replay saw you take, as a talent key, or None when unknown."""
     tag = game.get("main_talent")
@@ -130,12 +198,24 @@ def saved(store, me, games, summarise):
     current = {u["tank"]: u["build_id"] for u in uses}
     rows = [{**dict(row), "detail": describe(row["code"])} for row in store.db.execute("SELECT * FROM builds ORDER BY tank, id DESC")]
     keystone = {row["id"]: row["detail"]["keystone"] for row in rows}
-    groups, skipped = {}, {}
+    reads = [{"at": r["at"], "slots": json.loads(r["slots"])} for r in store.db.execute("SELECT * FROM hud_reads ORDER BY at")]
+    groups, skipped, seen = {}, {}, {}
     for game in games:
-        build_id, played = used_in(uses, game), played_keystone(game)
+        played = played_keystone(game)
+        candidates = [(row["id"], row["detail"]) for row in rows if row["tank"] == game["tank"]
+                      and not (played and row["detail"]["keystone"] and row["detail"]["keystone"] != played)]
+        found = from_hud(reads, game, candidates) if reads else None
+        if found == "other":
+            continue  # the HUD showed a build that isn't saved
+        if found is not None:
+            seen[found] = seen.get(found, 0) + 1
+            groups.setdefault(found, []).append(game)
+            continue
+        build_id = used_in(uses, game)
         if build_id is not None and played and keystone.get(build_id) and played != keystone[build_id]:
             skipped[build_id] = skipped.get(build_id, 0) + 1
             continue
         groups.setdefault(build_id, []).append(game)
     return [{**row, "in_use": current.get(row["tank"]) == row["id"], "skipped": skipped.get(row["id"], 0),
+             "from_hud": seen.get(row["id"], 0),
              "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]

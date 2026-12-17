@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('tyrDesktop', {
   openData: () => call('open-data'),
   moveData: () => call('move-data'),
   checkForUpdate: () => call('check-update'),
+  feedbackPicture: () => call('feedback-picture'),
+  feedback: (text, page) => call('feedback', text, page),
   onBuild: work => { ipcRenderer.on('build', (_event, text) => work(text)); },
   onUpdate: work => { ipcRenderer.on('update', (_event, update) => work(update)); },
 });

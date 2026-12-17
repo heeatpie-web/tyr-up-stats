@@ -100,6 +100,9 @@ def act(store, path, body):
     if path == "/api/builds/remove":
         builds.remove(store, body.get("id"))
         return {}
+    if path == "/api/hud":
+        builds.save_hud_read(store, body.get("at"), body.get("slots"))
+        return {}
     return None
 
 

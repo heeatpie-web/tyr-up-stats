@@ -1,4 +1,5 @@
 import tempfile
+from datetime import datetime, timedelta
 import unittest
 from pathlib import Path
 
@@ -76,6 +77,33 @@ class Builds(unittest.TestCase):
                  {**game, "main_talent": "Gameplay.TalentTree." + mains[1]}, {**game, "main_talent": None}]
         build, = builds.saved(self.store, "9", games, len)
         self.assertEqual((build["detail"]["keystone"], build["record"], build["skipped"]), (mains[0], 2, 1))
+
+    def test_hud_reads_pick_the_saved_build_that_was_played(self):
+        def read(ammo, comps, at):
+            def box(kind, key):
+                others = ["Standard", "Spotting", "Leech"] if kind == "ammo" else ["MicroPlating", "QuickSlot", "VulnBreaker"]
+                return {"kind": kind, "scores": [[key, 0.9]] + [[k, 0.5] for k in others if k != key]}
+            slots = [box("ammo", a) for a in ammo] + [box("components", c) for c in comps]
+            builds.save_hud_read(self.store, at, slots)
+
+        tree = gamedata.catalog()["trees"]["Slow"]["nodes"]
+        one = builds.make_code("Slow", "One", ["RedirectorGear", "AdaptiveHardening", "KineticAbsorber"], ["HighExplosive", "Mobility"], {tree[0]["talent"]: 1})
+        two = builds.make_code("Slow", "Two", ["RedirectorGear", "AdaptiveHardening", "MicroPlating"], ["HighExplosive", "Mobility"], {tree[0]["talent"]: 1})
+        builds.add(self.store, one + " " + two)
+        ids = {r["name"]: r["id"] for r in self.store.db.execute("SELECT id, name FROM builds")}
+        start = datetime(2099, 1, 1, 12, 0)
+        stamp = lambda minutes: (start + timedelta(minutes=minutes)).timestamp() * 1000
+        read(["Mobility", "HighExplosive"], ["KineticAbsorber", "RedirectorGear", "AdaptiveHardening"], stamp(1))  # any order
+        read(["HighExplosive", "Mobility"], ["QuickSlot", "VulnBreaker", "AdaptiveHardening"], stamp(31))  # an unsaved build
+        with self.assertRaises(ValueError):
+            builds.save_hud_read(self.store, stamp(2), [{"kind": "ammo", "scores": []}])
+        game = lambda minutes: {"tank": "Slow", "started_at": (start + timedelta(minutes=minutes)).isoformat(), "duration_s": 600, "main_talent": None}
+        games = [game(0), game(30), game(60)]
+        found = {b["name"]: b for b in builds.saved(self.store, "9", games, len)}
+        self.assertEqual((found["One"]["record"], found["One"]["from_hud"], found["Two"]["record"]), (1, 1, None))
+        reads = [{"at": r["at"], "slots": __import__("json").loads(r["slots"])} for r in self.store.db.execute("SELECT * FROM hud_reads")]
+        candidates = [(ids["One"], builds.describe(one)), (ids["Two"], builds.describe(two))]
+        self.assertEqual([builds.from_hud(reads, g, candidates) for g in games], [ids["One"], "other", None])
 
     def test_every_action_through_the_server(self):
         self.store.save_log_matches([{"match_id": "m", "started_at": "2099-01-01T00:00:00", "duration_s": 60, "map": "Core",

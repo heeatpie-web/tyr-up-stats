@@ -36,6 +36,11 @@ nav button[aria-current] { color: var(--ink); border-color: var(--me); }
 :focus-visible { outline: 2px solid var(--me); outline-offset: -2px; }
 main:focus { outline: 0; }
 #who { align-self: center; background: none; border: 1px solid var(--line); padding: 6px 12px; cursor: pointer; color: var(--soft); font-family: var(--mono); font-size: 13px; }
+#ideas { align-self: center; background: none; border: 1px solid var(--line); padding: 6px 12px; cursor: pointer; color: var(--soft); font-size: 13px; }
+#ideas:hover, #who:hover { color: var(--ink); border-color: var(--soft); }
+dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); padding: 24px; width: min(560px, 92vw); }
+dialog::backdrop { background: #000a; }
+dialog textarea { min-height: 160px; margin: 0 0 16px; font-family: inherit; font-size: 15px; }
 #notice { padding: 12px 32px; background: var(--warn); border-bottom: 1px solid var(--enemy); }
 main { max-width: 1320px; margin: 0 auto; padding: 32px; display: grid; gap: 24px; }
 section { background: var(--surface); border: 1px solid var(--line); padding: 24px; min-width: 0; }

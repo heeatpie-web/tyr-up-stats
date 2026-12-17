@@ -299,6 +299,7 @@ const views = {
         tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
         tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
         tick('Save builds I export', 'While on, checks the clipboard for Tyr build codes, so pressing Export in Tyr saves the build here. Anything else you copy is ignored.', 'pickUpBuilds'),
+        tick('Read my build from the HUD', 'While Tyr is running, looks at the shell and component icons on your HUD every 30 seconds, so each match counts toward the saved build you really used. Only the icon names are kept, never a picture.', 'readHud'),
         tick('Update automatically', 'Downloads updates in the background and installs them when you quit.', 'autoUpdate'),
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
           el('button', { class: 'act', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
@@ -417,6 +418,7 @@ function savedBuild(x, again) {
   return el('div', { class: 'build' },
     el('div', {}, el('h3', {}, d.name || 'Unnamed build'),
       el('p', {}, r ? `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.` : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '',
+        x.from_hud ? ` ${x.from_hud} of these ${x.from_hud === 1 ? 'was' : 'were'} recognised from your HUD.` : '',
         x.skipped ? ` ${x.skipped} ${x.skipped === 1 ? 'match' : 'matches'} not counted: the replay shows a different main talent, so another build was in use.` : '')),
     el('div', { class: 'tools' },
       x.in_use ? act('In use (stop)', async () => { await post('/api/builds/stop', { tank: x.tank }); await again(); }, true)
@@ -467,5 +469,18 @@ async function load(filtered) {
   $('#notice').textContent = problem; $('#notice').hidden = !problem;
 }
 $('#who').addEventListener('click', () => show('settings'));
+// Feedback: the picture is taken first, so the box itself isn't in it.
+if (desktop?.feedbackPicture) {
+  const box = $('#feedback'), text = $('#feedback-text');
+  $('#ideas').hidden = false;
+  $('#ideas').addEventListener('click', doing(async () => { await desktop.feedbackPicture(); box.showModal(); text.focus(); }));
+  box.addEventListener('close', doing(async () => {
+    if (box.returnValue !== 'save' || !text.value.trim()) return;
+    const page = document.querySelector('nav [aria-current]')?.textContent ?? '';
+    await desktop.feedback(text.value.trim(), page);
+    text.value = '';
+    toast('Saved. Claude will read it next time you ask it to work on the app.');
+  }));
+}
 setTheme((await get('/api/settings')).theme);
 await show('record');

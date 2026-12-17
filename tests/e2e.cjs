@@ -122,6 +122,34 @@ async function main() {
   await open('builds', 'Exported build');
   step('exported builds are picked up only when the option is on');
 
+  await open('settings', 'Read my build from the HUD');
+  const hudBox = 'label:has-text("Read my build from the HUD") input';
+  assert.equal(await page.isChecked(hudBox), false, 'HUD reading must start off');
+  await page.click(hudBox);
+  await page.waitForFunction(() => window.tyrDesktop.get().then(s => s.readHud));
+  await page.click(hudBox);
+  assert.equal((await page.evaluate(() => window.tyrDesktop.get())).readHud, false);
+  const slots = [['ammo', 'HighExplosive'], ['ammo', 'Mobility'], ['components', 'RedirectorGear'], ['components', 'AdaptiveHardening'], ['components', 'KineticAbsorber']]
+    .map(([kind, key]) => ({ kind, scores: [[key, 0.9], ['Standard', 0.4]] }));
+  assert.equal(await page.evaluate(async body => (await fetch('/api/hud', { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify(body) })).status, { at: Date.now(), slots }), 200);
+  assert.equal(await page.evaluate(async () => (await fetch('/api/hud', { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: '{"at":1,"slots":[]}' })).status), 400);
+  problems.splice(problems.findIndex(p => p.includes('400 (Bad Request)')), 1); // that refusal was on purpose
+  await open('builds', 'Add builds from codes');
+  step('HUD reading starts off, switches, and the backend keeps only valid reads');
+
+  await page.click('#ideas');
+  await page.fill('#feedback-text', 'E2E feedback: the heatmap could show kills too.');
+  await page.click('#feedback button[value=save]');
+  await page.waitForSelector('#toast:has-text("Claude will read it")');
+  const sent = fs.readdirSync(path.join(data, 'feedback'));
+  assert.equal(sent.length, 1);
+  const message = fs.readFileSync(path.join(data, 'feedback', sent[0], 'message.md'), 'utf8');
+  assert.ok(message.includes('E2E feedback') && message.includes('Page: Builds'), message);
+  assert.ok(fs.statSync(path.join(data, 'feedback', sent[0], 'screenshot.png')).size > 10_000, 'screenshot missing');
+  await page.click('#ideas');
+  await page.click('#feedback button[value=cancel]');
+  assert.equal(fs.readdirSync(path.join(data, 'feedback')).length, 1, 'cancel must not save');
+  step('feedback saves the message and a picture of the app');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await new Promise(done => setTimeout(done, 800));
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);

@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS builds (
 CREATE TABLE IF NOT EXISTS build_use (
   id INTEGER PRIMARY KEY AUTOINCREMENT, steam_id TEXT NOT NULL, tank TEXT NOT NULL,
   build_id INTEGER REFERENCES builds(id) ON DELETE SET NULL, since TEXT NOT NULL);
+-- Icons read off your HUD by the desktop app: names and scores only, no pictures.
+CREATE TABLE IF NOT EXISTS hud_reads (at TEXT PRIMARY KEY, slots TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 """
