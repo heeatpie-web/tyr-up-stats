@@ -39,7 +39,7 @@ function table(columns, rows, options = {}) {
   return el('div', { class: 'scroll' }, el('table', {},
     el('thead', {}, el('tr', {}, columns.map(c => el('th', { class: c.num && 'num', scope: 'col' }, c.head)))),
     el('tbody', {}, rows.map(r => {
-      const open = options.open && (() => options.open(r));
+      const open = options.open && (options.can?.(r) ?? true) && (() => options.open(r));
       return el('tr', { class: [options.mark?.(r) && 'me', open && 'link'].filter(Boolean).join(' ') || null, tabindex: open && 0,
         ...(open && { onclick: open, onkeydown: e => { if (e.key === 'Enter') open(); } }) },
         columns.map(c => el('td', { class: c.num && 'num' }, c.cell(r))));
@@ -48,8 +48,13 @@ function table(columns, rows, options = {}) {
 
 // The dot is the win rate; the bar is where the true rate plausibly sits.
 function range(r) {
-  if (r.rate == null) return '–';
+  if (r.low == null) return '–';
   const x = v => 5 + v * 180;
+  if (r.rate == null) return svg('svg', { class: 'range', viewBox: '0 0 190 16', role: 'img', 'aria-label': `Between ${pct(r.low)} and ${pct(r.high)}`,
+    onmousemove: e => showTip(e, `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown\nWin rate is between ${pct(r.low)} and ${pct(r.high)}`), onmouseleave: hideTip },
+    svg('rect', { width: 190, height: 16, fill: 'transparent' }),
+    svg('line', { x1: x(.5), x2: x(.5), y1: 0, y2: 16, stroke: COLORS.dim }),
+    svg('line', { x1: x(r.low), x2: x(r.high), y1: 8, y2: 8, stroke: COLORS.ally, 'stroke-width': 6, 'stroke-dasharray': '3 3' }));
   return svg('svg', { class: 'range', viewBox: '0 0 190 16', role: 'img', 'aria-label': `${pct(r.rate)}, likely ${pct(r.low)} to ${pct(r.high)}`,
     onmousemove: e => showTip(e, `${pct(r.rate)} over ${games(r.games)}\nTrue rate is likely ${pct(r.low)} to ${pct(r.high)}`), onmouseleave: hideTip },
     svg('rect', { width: 190, height: 16, fill: 'transparent' }),
@@ -60,8 +65,12 @@ function range(r) {
 const winColumns = [
   { head: 'Games', num: true, cell: r => r.games }, { head: 'Win rate', num: true, cell: r => pct(r.rate) },
   { head: 'Likely range (line is 50%)', cell: range }];
+const recordColumns = [
+  { head: 'Games', num: true, cell: r => r.games }, { head: 'Won', num: true, cell: r => r.wins }, { head: 'Lost', num: true, cell: r => r.losses },
+  { head: 'Unknown', num: true, cell: r => r.unknown }, { head: 'Win rate', num: true, cell: r => r.rate == null ? `${pct(r.low)} to ${pct(r.high)}` : pct(r.rate) },
+  { head: 'Range (line is 50%)', cell: range }];
 const legend = (...items) => el('div', { class: 'key' }, items.map(([color, text]) => el('span', {}, el('i', { style: `background:${color}` }), text)));
-const result = won => el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
+const result = won => won == null ? 'Unknown' : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
 const picker = (label, options, value, change) => el('select', { 'aria-label': label, onchange: e => change(e.target.value) },
   options.map(o => el('option', { value: o.key, selected: o.key === value }, o.name)));
 
@@ -96,13 +105,15 @@ const views = {
     const t = data.total;
     return [
       el('section', { class: 'hero' },
-        el('div', {}, el('h1', {}, 'Win rate'), el('div', { class: 'big' }, pct(t.rate)),
-          el('p', {}, `${t.wins} of ${games(t.games)}. ${t.games ? `True rate is likely ${pct(t.low)} to ${pct(t.high)}.` : ''}`)),
-        el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [`${t.survived}/${t.games}`, 'Survived']]
+        el('div', {}, el('h1', {}, t.unknown ? 'Win rate, at least' : 'Win rate'), el('div', { class: 'big' }, pct(t.unknown ? t.low : t.rate)),
+          el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown. Tyr's log records wins, but not losses or games you left early.`
+            : `${t.wins} of ${games(t.games)}. ${t.games ? `True rate is likely ${pct(t.low)} to ${pct(t.high)}.` : ''}`)),
+        el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [`${t.survived}/${t.detailed}`, 'Survived']]
           .map(([value, name]) => el('div', {}, el('strong', {}, value), el('span', {}, name === 'Survived' ? name : name + ' per game'))))),
+      el('p', {}, `Damage, blocked, assist, kills and survival come from the ${games(t.detailed)} with a replay.`),
       ...[['Your tanks', 'Tank', data.tanks], ['Your maps', 'Map', data.maps]].map(([title, head, rows]) => el('section', {}, el('h2', {}, title),
-        table([{ head, cell: r => r.name }, ...winColumns, { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) },
-          { head: 'Assist', num: true, cell: r => num(r.assist) }, { head: 'Kills', num: true, cell: r => one(r.kills) }, { head: 'Survived', num: true, cell: r => `${r.survived}/${r.games}` }], rows)))];
+        table([{ head, cell: r => r.name }, ...recordColumns, { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) },
+          { head: 'Assist', num: true, cell: r => num(r.assist) }, { head: 'Kills', num: true, cell: r => one(r.kills) }, { head: 'Survived', num: true, cell: r => r.detailed ? `${r.survived}/${r.detailed}` : '–' }], rows)))];
   },
 
   async deaths(map = data.death_maps[0]) {
@@ -148,10 +159,10 @@ const views = {
   },
 
   matches() {
-    return [el('section', {}, el('h2', {}, 'Matches'), el('p', {}, 'Open one for its health timeline, movement and builds.'),
+    return [el('section', {}, el('h2', {}, 'Matches'), el('p', {}, 'Matches with a replay open to show health, movement and builds. The rest come from Tyr\'s log, which only knows the map, your tank and wins.'),
       data.games.length ? table([{ head: 'Played', cell: r => day(r.started_at) }, { head: 'Result', cell: r => result(r.won) }, { head: 'Map', cell: r => r.map ?? 'Unknown' }, { head: 'Tank', cell: r => r.tank_name },
-        ...['kills', 'damage', 'blocked', 'assist'].map(k => ({ head: k[0].toUpperCase() + k.slice(1), num: true, cell: r => num(r[k]) })), { head: 'Died', num: true, cell: r => r.died_at == null ? 'Survived' : clock(r.died_at) }],
-        data.games, { open: r => show('match', r.match_id) }) : el('div', { class: 'empty' }, 'No finished matches yet.'))];
+        ...['kills', 'damage', 'blocked', 'assist'].map(k => ({ head: k[0].toUpperCase() + k.slice(1), num: true, cell: r => num(r[k]) })), { head: 'Died', num: true, cell: r => !r.detail ? '–' : r.died_at == null ? 'Survived' : clock(r.died_at) }, { head: 'Source', cell: r => r.detail ? 'Replay' : 'Log' }],
+        data.games, { open: r => show('match', r.match_id), can: r => r.detail }) : el('div', { class: 'empty' }, 'No finished matches yet.'))];
   },
 
   async match(id) {
@@ -215,6 +226,7 @@ async function show(name, arg) {
     if (b.dataset.view === (name === 'match' ? 'matches' : name)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   try {
+    if (name !== 'match') await load();  // new matches may have been imported
     const parts = await views[name](arg); if (mine !== turn) return;
     redraw = parts.find(p => typeof p === 'function') ?? null;
     view.replaceChildren(...parts.filter(p => p instanceof Node)); redraw?.();
@@ -231,4 +243,4 @@ async function load() {
     : data.replay_count === 0 ? 'Tyr is set to keep 0 replays, so new matches may not be saved. Turn on replays in the game\'s settings.' : '';
   $('#notice').textContent = problem; $('#notice').hidden = !problem;
 }
-await load(); await show('record');
+await show('record');

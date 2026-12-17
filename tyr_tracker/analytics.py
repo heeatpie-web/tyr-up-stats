@@ -47,14 +47,29 @@ def my_games(db, me):
         " FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
         " WHERE m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL"
         " ORDER BY m.started_at DESC", (me,)).fetchall()
-    return [{**dict(r), "tank_name": tanks.display_name(r["tank"]) or "Unknown",
+    return [{**dict(r), "won": bool(r["won"]), "tank_name": tanks.display_name(r["tank"]) or "Unknown", "detail": True,
              "warnings": json.loads(r["warnings"])} for r in rows]
 
 
+def log_games(db, known):
+    """Matches only the game's log knows about. `won` is None when it doesn't say."""
+    blank = dict.fromkeys(("kills", "damage", "blocked", "assist", "died_at"))
+    return [{**blank, **dict(r), "won": {"win": True, "loss": False}.get(r["result"]), "detail": False,
+             "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
+            for r in db.execute("SELECT * FROM log_matches") if r["match_id"] not in known]
+
+
 def summarise(rows):
-    return {**rate(sum(r["won"] for r in rows), len(rows)),
+    """Averages use replays only. While some results are unknown there is no
+    single win rate, only the lowest and highest it could be."""
+    wins, unknown = sum(r["won"] is True for r in rows), sum(r["won"] is None for r in rows)
+    detailed = [r for r in rows if r["detail"]]
+    out = rate(wins, len(rows))
+    if unknown:
+        out.update(rate=None, low=wins / len(rows), high=(wins + unknown) / len(rows))
+    return {**out, "losses": len(rows) - wins - unknown, "unknown": unknown, "detailed": len(detailed),
             **{k: _mean(r[k] for r in rows) for k in ("kills", "damage", "blocked", "assist")},
-            "survived": sum(r["died_at"] is None for r in rows)}
+            "survived": sum(r["died_at"] is None for r in detailed)}
 
 
 def teammates(db, me):
@@ -128,6 +143,9 @@ def match(db, me, match_id):
 
 def overview(db, me):
     games = my_games(db, me)
+    name = games[0]["name"] if games else None
+    games += log_games(db, {g["match_id"] for g in games})
+    games.sort(key=lambda g: g["started_at"] or "", reverse=True)
     def table(key):
         return sorted(({"key": k, "name": g[0]["tank_name"] if key == "tank" else k or "Unknown", **summarise(g)}
                        for k, g in _group(games, key).items()), key=lambda r: (-r["games"], r["name"]))
@@ -135,6 +153,6 @@ def overview(db, me):
     maps = [r[0] for r in db.execute("SELECT m.map FROM deaths d JOIN matches m USING (match_id) LEFT JOIN match_players p"
                                      " ON p.match_id = d.match_id AND p.name = d.victim WHERE m.status != 'sandbox'"
                                      " AND m.map IS NOT NULL GROUP BY m.map ORDER BY SUM(p.steam_id = ?) DESC, COUNT(*) DESC", (me,))]
-    return {"name": games[0]["name"] if games else None, "total": summarise(games), "games": games,
+    return {"name": name, "total": summarise(games), "games": games,
             "tanks": table("tank"), "maps": table("map"), "teammates": teammates(db, me), "death_maps": maps,
             "all_tanks": sorted(({"key": t, "name": tanks.display_name(t)} for t in seen), key=lambda t: t["name"])}

@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import importer, server, tanks
+from . import gamelog, importer, server, tanks
 from .store import Store
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
@@ -63,7 +63,7 @@ def main():
 
     store = Store(args.data / "tyr.db")
     saved = args.saved or importer.saved_dir()
-    demos, archive_dir = saved / "Demos", args.data / "replays"
+    demos, logs, archive_dir = saved / "Demos", saved / "Logs", args.data / "replays"
     try:
         if args.command == "app":
             server.run(args.data, saved, window=not args.no_window, watch=not args.no_watch)
@@ -73,11 +73,13 @@ def main():
             for count, item in enumerate(importer.import_folder(store, demos, archive_dir), 1):
                 show(*item)
             print(f"{count} new replay(s) imported.")
+            print(f"{gamelog.import_logs(store, logs)} new match(es) found in the game's logs.")
         elif args.command == "watch":
             check_saving(saved)
             print(f"Watching {demos}. Press Ctrl+C to stop.")
-            seen = {}
+            seen, seen_logs = {}, {}
             while True:
+                gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
                 for item in importer.import_folder(store, demos, archive_dir, seen=seen):
                     show(*item)
                 time.sleep(10)

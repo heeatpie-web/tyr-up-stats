@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS timelines (
   match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
   name TEXT NOT NULL, health TEXT NOT NULL, track TEXT NOT NULL,
   PRIMARY KEY (match_id, name));
+CREATE TABLE IF NOT EXISTS log_matches (
+  match_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, duration_s REAL,
+  map TEXT, tank TEXT, result TEXT);
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 """
@@ -80,6 +83,17 @@ class Store:
                 [(match["match_id"], *(p[k] for k in PLAYER)) for p in match["players"]])
             self._save_detail(match)
         return True
+
+    def save_log_matches(self, found):
+        """Matches known from the game's log. Returns how many were new."""
+        count = lambda: self.db.execute("SELECT COUNT(*) FROM log_matches").fetchone()[0]
+        before = count()
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO log_matches VALUES (:match_id, :started_at, :duration_s, :map, :tank, :result)"
+                " ON CONFLICT(match_id) DO UPDATE SET duration_s=COALESCE(excluded.duration_s, duration_s),"
+                " tank=COALESCE(excluded.tank, tank), result=COALESCE(excluded.result, result)", found)
+        return count() - before
 
     def _save_detail(self, match):
         key = match["match_id"]

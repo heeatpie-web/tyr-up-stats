@@ -31,6 +31,12 @@ overwrites them, so leave `watch` running or run `import` often.
 Your data is in `data/`: the database and a copy of every replay. Git ignores
 it because replays contain other players' names and Steam IDs. Back it up yourself.
 
+## Matches without a replay
+
+Tyr's log files also list recent matches: map, your tank, length and wins. They
+don't record losses, so the app only calls a loss when every ally died and
+shows the rest as unknown. The game deletes old logs, so import regularly.
+
 ## Good to know
 
 - A dash in `history` means the replay didn't record that stat. It isn't zero.
