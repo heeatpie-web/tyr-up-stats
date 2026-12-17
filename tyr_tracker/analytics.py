@@ -58,15 +58,18 @@ def my_games(db, me):
 
 
 def log_games(db, me, known):
-    """Matches only the game's log knows about. `won` is None when it doesn't say."""
-    blank = dict.fromkeys(("kills", "damage", "blocked", "assist", "died_at"))
-    return [{**blank, **dict(r), "won": {"win": True, "loss": False}.get(r["result"]), "detail": False,
+    """Matches with no replay: from the game's log, plus its Battles page where that
+    was read. `won` is None when neither says."""
+    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "detail": False,
              "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
-            for r in db.execute("SELECT * FROM log_matches WHERE steam_id = ?", (me,)) if r["match_id"] not in known]
+            for r in db.execute(
+                "SELECT l.match_id, l.started_at, l.duration_s, l.map, l.tank, l.steam_id, COALESCE(b.result, l.result) AS result,"
+                " b.kills, b.damage, b.blocked, b.assist FROM log_matches l LEFT JOIN battles b USING (match_id)"
+                " WHERE l.steam_id = ?", (me,)) if r["match_id"] not in known]
 
 
 def summarise(rows):
-    """Averages use replays only. While some results are unknown there is no
+    """Averages skip games without those numbers. While some results are unknown there is no
     single win rate, only the lowest and highest it could be."""
     wins, unknown = sum(r["won"] is True for r in rows), sum(r["won"] is None for r in rows)
     detailed = [r for r in rows if r["detail"]]
@@ -74,7 +77,7 @@ def summarise(rows):
     if unknown:
         out.update(rate=None, low=wins / len(rows), high=(wins + unknown) / len(rows))
     return {**out, "losses": len(rows) - wins - unknown, "unknown": unknown, "detailed": len(detailed),
-            **{k: _mean(r[k] for r in rows) for k in ("kills", "damage", "blocked", "assist")},
+            "scored": sum(r["damage"] is not None for r in rows), **{k: _mean(r[k] for r in rows) for k in ("kills", "damage", "blocked", "assist")},
             "survived": sum(r["died_at"] is None for r in detailed)}
 
 
@@ -114,17 +117,62 @@ def builds(db, tank, min_games=MIN_SUGGEST):
     return out
 
 
-def death_map(db, me, map_name):
-    """Deaths on one map, over the routes tanks drove (which draw the terrain)."""
-    deaths = [{"x": r["x"], "y": r["y"], "t": r["t"], "mine": bool(r["mine"]), "match_id": r["match_id"],
-               "tank": tanks.display_name(r["tank"])} for r in db.execute(
-        "SELECT d.x, d.y, d.t, d.match_id, p.tank, p.steam_id = ? AS mine FROM deaths d JOIN matches m USING (match_id)"
-        " LEFT JOIN match_players p ON p.match_id = d.match_id AND p.name = d.victim"
-        " WHERE m.map = ? AND m.status != 'sandbox' AND d.x IS NOT NULL", (me, map_name))]
-    routes = [[p[1:] for p in json.loads(r["track"])[::2]] for r in db.execute(
-        "SELECT t.track FROM timelines t JOIN matches m USING (match_id) WHERE m.map = ? AND m.status != 'sandbox'"
-        " ORDER BY m.started_at DESC LIMIT 160", (map_name,))]
-    return {"map": map_name, "deaths": deaths, "routes": [r for r in routes if len(r) > 1]}
+CELL = 2000  # world units, about 20 metres
+STILL = 5    # seconds a tank may go unseen and still count as being where it was
+
+
+def square(x, y, fit):
+    """The in-game map square, such as 'C4', or None if it's off the map."""
+    col, row = math.floor((x / fit["size"] + fit["x"]) * 10), math.floor((y / fit["size"] + fit["y"]) * 10)
+    return "ABCDEFGHIJ"[row] + "1234567890"[col] if 0 <= col < 10 and 0 <= row < 10 else None
+
+
+def time_spent(track):
+    """[(x, y, seconds)]: how long a tank was at each recorded position."""
+    return [(a[1], a[2], min(b[0] - a[0], STILL)) for a, b in zip(track, track[1:]) if b[0] > a[0]]
+
+
+def death_map(db, me, map_name, fit=None, tank=None):
+    """Where tanks died and spent their time on one map, split into you, your team
+    and the enemy. `tank` keeps only matches where you drove it."""
+    mine = {r["match_id"]: r for r in db.execute("SELECT match_id, team, tank FROM match_players WHERE steam_id = ?", (me,))}
+
+    def side(row):
+        my = mine.get(row["match_id"])
+        if my and row["steam_id"] == me:
+            return "me"
+        return "other" if not my or my["team"] is None or row["team"] is None else "ally" if row["team"] == my["team"] else "enemy"
+
+    def rows(table, name):
+        found = db.execute(
+            f"SELECT d.*, p.tank, p.team, p.steam_id FROM {table} d JOIN matches m USING (match_id)"
+            f" LEFT JOIN match_players p ON p.match_id = d.match_id AND p.name = d.{name}"
+            " WHERE m.map = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' ORDER BY m.started_at DESC", (map_name,))
+        return [(side(r), r) for r in found if not tank or (r["match_id"] in mine and mine[r["match_id"]]["tank"] == tank)]
+
+    deaths = [{"x": r["x"], "y": r["y"], "t": r["t"], "side": who, "mine": who == "me", "match_id": r["match_id"],
+               "tank": tanks.display_name(r["tank"]), "square": fit and square(r["x"], r["y"], fit)}
+              for who, r in rows("deaths", "victim") if r["x"] is not None]
+    cells, squares, routes, matches = {}, {}, [], set()
+    blank = lambda: {"seconds": 0, "me": 0, "ally": 0, "enemy": 0, "other": 0}
+    for who, r in rows("timelines", "name"):
+        track = json.loads(r["track"] or "[]")
+        matches.add(r["match_id"])
+        if len(track) > 1 and len(routes) < 160:
+            routes.append([p[1:] for p in track[::2]])
+        for x, y, seconds in time_spent(track):
+            spot = (who, round(x / CELL), round(y / CELL))
+            cells[spot] = cells.get(spot, 0) + seconds
+            name = fit and who == "me" and square(x, y, fit)
+            if name:
+                squares.setdefault(name, blank())["seconds"] += seconds
+    for d in deaths:
+        if d["square"]:
+            squares.setdefault(d["square"], blank())[d["side"]] += 1
+    return {"map": map_name, "deaths": deaths, "routes": routes, "matches": len(matches | {d["match_id"] for d in deaths}),
+            "time": [{"side": who, "x": x * CELL, "y": y * CELL, "seconds": round(s, 1)} for (who, x, y), s in cells.items()],
+            "squares": sorted(({"square": k, **v, "seconds": round(v["seconds"])} for k, v in squares.items()),
+                              key=lambda s: (-s["me"], -s["seconds"], s["square"]))}
 
 
 def match(db, me, match_id):

@@ -27,7 +27,7 @@ async function main() {
 
   await page.waitForSelector('main section');
   await shot('record');
-  for (const [view, text] of [['deaths', 'Where tanks die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Matches'], ['settings', 'Active player']]) {
+  for (const [view, text] of [['deaths', 'Where you die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Matches'], ['settings', 'Active player']]) {
     await open(view, text);
     await page.waitForTimeout(300);
     await shot(view);
@@ -46,6 +46,20 @@ async function main() {
     step('filters stay off the matches page');
     const replay = page.locator('tr.link').first();
     if (await replay.count()) { await replay.click(); await page.waitForSelector('canvas'); await page.click('button:has-text("Play")'); await page.waitForTimeout(1000); await page.click('button:has-text("Pause")'); assert.notEqual(await page.inputValue('input[type=range]'), '0'); await shot('match'); step('match playback moves'); }
+  }
+
+  if (all && await page.evaluate(async () => (await (await fetch('/api/overview')).json()).death_maps.length)) {
+    await page.click('nav [data-view=deaths]'); await page.waitForSelector('select[aria-label=Show]');
+    for (const map of await page.locator('select[aria-label=Map] option').evaluateAll(l => l.map(o => o.value))) {
+      await page.selectOption('select[aria-label=Map]', map); await page.waitForSelector(`canvas[aria-label^="${map}:"]`);
+      for (const [layer, who] of [['deaths', 'me'], ['deaths', 'all'], ['time', 'me'], ['time', 'enemy']]) {
+        await page.selectOption('select[aria-label=Show]', layer); await page.waitForTimeout(250);
+        await page.selectOption('select[aria-label=Whose]', who); await page.waitForTimeout(250); await shot(`heat-${map}-${layer}-${who}`);
+      }
+      await page.selectOption('select[aria-label=Show]', 'deaths'); await page.waitForTimeout(200);
+      await page.selectOption('select[aria-label=Whose]', 'me'); await page.waitForTimeout(200);
+    }
+    step('heatmaps draw for every map');
   }
 
   await open('builds', 'Add builds from codes');
@@ -93,6 +107,20 @@ async function main() {
   await page.click('button:has-text("Check for updates")');
   await page.waitForTimeout(500);
   step('themes and settings');
+
+  // Again a stand-in clipboard: first off, then on.
+  await app.evaluate(({ clipboard }, code) => { globalThis.reads = 0; clipboard.readText = () => { globalThis.reads++; return code; }; }, codes);
+  await page.waitForTimeout(1500);
+  assert.equal(await app.evaluate(() => globalThis.reads), 0, 'clipboard read while the option is off');
+  await app.evaluate(({ clipboard }) => { clipboard.readText = () => 'my secret text'; });
+  await page.click('label:has-text("Save builds I export") input');
+  await page.waitForTimeout(1500);
+  await app.evaluate(({ clipboard }, code) => { clipboard.readText = () => code; }, codes.replace(/.$/, ''));
+  await page.waitForSelector('#toast:has-text("be read")');
+  await app.evaluate(({ clipboard }, code) => { clipboard.readText = () => `${code}\r\n`; }, python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','Exported build',['CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))"));
+  await page.waitForSelector('#toast:has-text("Saved the build you exported")');
+  await open('builds', 'Exported build');
+  step('exported builds are picked up only when the option is on');
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await new Promise(done => setTimeout(done, 800));

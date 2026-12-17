@@ -7,7 +7,7 @@ from pathlib import Path
 from . import detail, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 2
+EXTRACTOR_VERSION = 3
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -29,6 +29,7 @@ def extract(path):
     decoder = _decoder()
     detail.capture_everything(decoder)
     res, state, _ = decoder.decode(str(path))
+    detail.repair_links(decoder, state)
     winner, _ = decoder.derive_match_result(state)
     if winner is None:
         winner, _ = decoder.derive_last_stand_winner(state)

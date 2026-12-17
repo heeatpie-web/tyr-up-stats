@@ -9,7 +9,7 @@ const readline = require('node:readline');
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
-const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, dataDir: null, trayNoticeShown: false };
+const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: false, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, quitting = false, restarts = 0;
 let update = { state: 'idle' };
@@ -145,6 +145,22 @@ function applyStartup() {
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: config.startWithWindows, args: ['--hidden'] });
 }
 
+// Off unless the user turns it on. Only text that is exactly one Tyr build code is
+// looked at further; anything else on the clipboard is dropped at once.
+let lastCode = null;
+async function pickUpBuild() {
+  if (!config.pickUpBuilds || !port) return;
+  const code = clipboard.readText().trim();
+  if (code === lastCode || code.length > 10_000 || !/^TYR01_[\w=-]+$/.test(code)) return;
+  lastCode = code;
+  try {
+    const answer = await fetch(`${address()}api/builds/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ text: code, source: 'Exported from Tyr' }) });
+    const result = await answer.json(), text = result.added ? 'Saved the build you exported' : result.repeated ? 'You already have that build' : 'That build code couldn\'t be read';
+    if (window) window.webContents.send('build', text);
+    else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
+  } catch (error) { lastCode = null; log(`build pickup: ${error.message}`); }
+}
+
 async function chooseData() {
   const picked = await dialog.showOpenDialog(window, { title: 'Choose a data folder', properties: ['openDirectory', 'createDirectory'] });
   if (picked.canceled) return;
@@ -173,13 +189,13 @@ function handle(name, work) {
     return work(...args);
   });
 }
-handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, update }));
+handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, update }));
 handle('set', changes => {
-  const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate'].includes(k) && typeof v === 'boolean'));
+  const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate', 'pickUpBuilds'].includes(k) && typeof v === 'boolean'));
   saveConfig(allowed);
   if ('startWithWindows' in allowed) applyStartup();
 });
-handle('copy', text => { if (typeof text === 'string' && text.length < 10_000) clipboard.writeText(text); });
+handle('copy', text => { if (typeof text === 'string' && text.length < 10_000) { lastCode = text.trim(); clipboard.writeText(text); } });
 handle('open-data', async () => { const problem = await shell.openPath(dataDir()); if (problem) throw new Error(problem); });
 handle('move-data', chooseData);
 handle('check-update', checkForUpdate);
@@ -203,6 +219,7 @@ else {
     makeTray();
     prepareUpdater();
     applyStartup();
+    setInterval(pickUpBuild, 1000);
     if (!process.argv.includes('--hidden')) showWindow();
     if (updater) {
       const look = () => { if (config.autoUpdate) checkForUpdate(); };

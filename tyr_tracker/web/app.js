@@ -110,7 +110,7 @@ function plot(canvas, points, fit, image) {
   const k = Math.min((w - pad * 2) / (x1 - x0 || 1), (h - pad * 2) / (y1 - y0 || 1));
   const at = (x, y) => [w / 2 + (x - (x0 + x1) / 2) * k, h / 2 + (y - (y0 + y1) / 2) * k];
   if (pictured) { g.globalAlpha = .62; g.drawImage(image, ...at(x0, y0), (x1 - x0) * k, (y1 - y0) * k); g.globalAlpha = 1; }
-  return { g, w, h, at, pictured };
+  return { g, w, h, k, at, pictured };
 }
 // A bigger step than this is a gap in the recording, not driving.
 const JUMP = 8000;
@@ -119,6 +119,27 @@ function drawRoutes(p, routes) {
   p.g.strokeStyle = COLORS.soft; p.g.lineWidth = 5; p.g.lineJoin = 'round'; p.g.globalAlpha = .07;
   for (const route of routes) { p.g.beginPath(); route.forEach(([x, y], i) => p.g[i && Math.hypot(x - route[i - 1][0], y - route[i - 1][1]) < JUMP ? 'lineTo' : 'moveTo'](...p.at(x, y))); p.g.stroke(); }
   p.g.globalAlpha = 1;
+}
+// Adds up a soft spot of `size` world units per point, then colors the total.
+function drawHeat(p, points, size) {
+  const step = 4, w = Math.ceil(p.w / step), h = Math.ceil(p.h / step), sum = new Float32Array(w * h), soft = Math.max(size * p.k / step, 1.5), reach = Math.ceil(soft * 3);
+  for (const [x, y, weight] of points) {
+    const at = p.at(x, y), cx = at[0] / step, cy = at[1] / step;
+    for (let j = Math.max(0, Math.floor(cy - reach)); j < Math.min(h, cy + reach); j++) for (let i = Math.max(0, Math.floor(cx - reach)); i < Math.min(w, cx + reach); i++)
+      sum[j * w + i] += weight * Math.exp(-((i - cx) ** 2 + (j - cy) ** 2) / (2 * soft * soft));
+  }
+  const top = sum.reduce((a, b) => Math.max(a, b), 0); if (!top) return;
+  const layer = el('canvas', { width: w, height: h }), g = layer.getContext('2d'), picture = g.createImageData(w, h);
+  sum.forEach((value, i) => { const f = Math.sqrt(value / top); picture.data.set([255, 60 + 180 * f, 20 + 130 * f * f, f < .12 ? 0 : 60 + 170 * f], i * 4); });
+  g.putImageData(picture, 0, 0); p.g.drawImage(layer, 0, 0, w * step, h * step);
+}
+// The same squares as the in-game minimap: A to J down, 1 to 0 across.
+function drawSquares(p, fit) {
+  const at = (u, v) => p.at((u - fit.x) * fit.size, (v - fit.y) * fit.size), cell = fit.size * p.k / 10;
+  p.g.strokeStyle = 'rgba(255,255,255,.16)'; p.g.lineWidth = 1; p.g.beginPath();
+  for (let i = 0; i <= 10; i++) { p.g.moveTo(...at(i / 10, 0)); p.g.lineTo(...at(i / 10, 1)); p.g.moveTo(...at(0, i / 10)); p.g.lineTo(...at(1, i / 10)); }
+  p.g.stroke(); p.g.fillStyle = COLORS.soft; p.g.font = `12px ${css('--sans')}`;
+  for (let i = 0; i < 10; i++) { const [x, y] = at(0, i / 10), [u, v] = at(i / 10, 0); p.g.fillText('ABCDEFGHIJ'[i], x - 16, y + cell / 2 + 4); p.g.fillText('1234567890'[i], u + cell / 2 - 3, v + 13); }
 }
 function dot(g, x, y, r, color) {
   g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.lineWidth = 2; g.strokeStyle = COLORS.ground; g.stroke();
@@ -142,38 +163,50 @@ const views = {
       filters,
       el('section', { class: 'hero' },
         el('div', {}, el('h1', {}, t.unknown ? 'Win rate, at least' : 'Win rate'), el('div', { class: 'big' }, pct(t.unknown ? t.low : t.rate)),
-          el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown. Tyr's log records wins, but not losses or games you left early.`
+          el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown. Tyr's log records most wins, but few losses and no games you left early.`
             : `${t.wins} of ${games(t.games)}. ${t.games ? `True rate is likely ${pct(t.low)} to ${pct(t.high)}.` : ''}`)),
         el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [t.detailed ? `${t.survived}/${t.detailed}` : '–', 'Survived']]
           .map(([value, name]) => el('div', {}, el('strong', {}, value), el('span', {}, name === 'Survived' ? name : name + ' per game'))))),
       el('section', {}, el('h2', {}, 'Matches per day'), legend([COLORS.ally, 'Won'], [COLORS.enemy, 'Lost'], [COLORS.dim, 'Unknown']), trend(data.days)),
-      el('p', {}, `"Everyone" is the average win rate in 938 matches other players shared in August 2026. Damage, blocked, assist, kills and survival come from the ${games(t.detailed)} with a replay.`),
+      el('p', {}, `"Everyone" is the average win rate in 938 matches other players shared in August 2026. Damage, blocked, assist and kills come from the ${games(t.scored)} where they're known, and survival from the ${games(t.detailed)} with a replay.`),
       ...[['Your tanks', 'Tank', data.tanks], ['Your maps', 'Map', data.maps]].map(([title, head, rows]) => el('section', {}, el('h2', {}, title),
         table([{ head, cell: r => r.name }, ...recordColumns, ...(head === 'Tank' ? [everyone] : []), { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) },
           { head: 'Assist', num: true, cell: r => num(r.assist) }, { head: 'Kills', num: true, cell: r => one(r.kills) }, { head: 'Survived', num: true, cell: r => r.detailed ? `${r.survived}/${r.detailed}` : '–' }], rows)))];
   },
 
   async deaths(map = data.death_maps[0]) {
-    if (!map) return [el('section', {}, el('h2', {}, 'Death map'), el('div', { class: 'empty' }, 'No deaths recorded yet. They appear after your first imported match.'))];
-    const d = await get('/api/deaths', { map }), mine = d.deaths.filter(x => x.mine), others = d.deaths.filter(x => !x.mine);
-    const image = d.fit && await loadImage(d.fit.image);
-    const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${mine.length} of your deaths and ${others.length} others` });
+    if (!map) return [el('section', {}, el('h2', {}, 'Where you die'), el('div', { class: 'empty' }, 'No deaths recorded yet. They appear after your first match with a replay.'))];
+    const d = await get('/api/deaths', { map, tank: heat.tank }), image = d.fit && await loadImage(d.fit.image);
+    const inTime = heat.show === 'time', chosen = x => heat.who === 'all' || x.side === heat.who;
+    const deaths = d.deaths.filter(chosen), time = d.time.filter(chosen), seconds = time.reduce((sum, c) => sum + c.seconds, 0);
+    const who = { me: 'You', ally: 'Your team', enemy: 'Enemies', all: 'Everyone' }, set = key => value => { heat[key] = value; show('deaths', map); };
+    const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${inTime ? `${clock(seconds)} of time spent` : games(deaths.length).replace(/games?/, deaths.length === 1 ? 'death' : 'deaths')}, ${who[heat.who]}` });
     let spots = [];
     const draw = () => {
       const p = plot(canvas, [...d.routes.flat(), ...d.deaths.map(x => [x.x, x.y])], d.fit, image); drawRoutes(p, d.routes);
-      spots = [...others, ...mine].map(x => { const [px, py] = p.at(x.x, x.y); if (x.mine) dot(p.g, px, py, 9, COLORS.me); else cross(p.g, px, py, 5, p.pictured ? '#fff' : COLORS.dim); return { px, py, x }; });
+      drawHeat(p, inTime ? time.map(c => [c.x, c.y, c.seconds]) : deaths.map(x => [x.x, x.y, 1]), inTime ? 1400 : 2400);
+      if (p.pictured) drawSquares(p, d.fit);
+      spots = inTime ? [] : deaths.map(x => { const [px, py] = p.at(x.x, x.y); if (x.side === 'me') dot(p.g, px, py, 7, COLORS.me); else cross(p.g, px, py, 5, COLORS[x.side] ?? '#fff'); return { px, py, x }; });
     };
     canvas.addEventListener('mousemove', e => {
       const box = canvas.getBoundingClientRect(), hit = spots.findLast(s => Math.hypot(s.px - e.clientX + box.left, s.py - e.clientY + box.top) < 14);
-      hit ? showTip(e, `${hit.x.mine ? 'You' : 'Another player'} in ${hit.x.tank ?? 'an unknown tank'}\nDied at ${clock(hit.x.t)}`) : hideTip();
+      hit ? showTip(e, `${{ me: 'You', ally: 'A teammate', enemy: 'An enemy' }[hit.x.side] ?? 'A player'} in ${hit.x.tank ?? 'an unknown tank'}\nDied at ${clock(hit.x.t)}${hit.x.square ? ` in ${hit.x.square}` : ''}`) : hideTip();
     });
     canvas.addEventListener('mouseleave', hideTip);
-    return [el('section', {}, el('h2', {}, 'Where tanks die'),
-      el('p', {}, image ? 'The minimap position is estimated from where tanks drove, so deaths may sit slightly off.'
-        : 'Pale trails are routes tanks drove, so they sketch the map. This map isn\'t lined up with the in-game minimap yet, so it may be turned.'),
-      el('div', { class: 'tools' }, picker('Map', data.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)), `${mine.length} yours, ${others.length} others`),
-      legend([COLORS.me, 'You'], [image ? '#fff' : COLORS.dim, 'Everyone else (cross)']), canvas,
-      el('details', {}, el('summary', {}, 'Your deaths as a list'), table([{ head: 'Tank', cell: r => r.tank ?? 'Unknown' }, { head: 'Time', num: true, cell: r => clock(r.t) }], mine, { open: r => show('match', r.match_id) }))), draw];
+    const mine = d.deaths.filter(x => x.side === 'me'), option = list => list.map(([key, name]) => ({ key, name }));
+    return [el('section', {}, el('h2', {}, 'Where you die'),
+      el('p', {}, `From ${games(d.matches)} on this map with a replay. ${mine.length < 10 ? 'That\'s too few to call a pattern yet, so treat bright spots as hints. ' : ''}`,
+        !image ? 'This map isn\'t lined up with the in-game minimap yet, so it may be turned. Pale trails are routes tanks drove.' : d.fit.checked ? '' : 'The minimap position is estimated here, so spots may sit slightly off.'),
+      el('div', { class: 'tools' }, picker('Map', data.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)),
+        picker('Show', option([['deaths', 'Deaths'], ['time', 'Time spent']]), heat.show, set('show')), picker('Whose', option(Object.entries(who)), heat.who, set('who')),
+        picker('Your tank', option([['', 'Any tank'], ...data.played_tanks]), heat.tank, set('tank')), inTime ? `${clock(seconds)} recorded` : `${deaths.length} ${deaths.length === 1 ? 'death' : 'deaths'}`),
+      inTime ? el('div', { class: 'key' }, 'Less time', el('span', { class: 'ramp' }), 'More time') : legend([COLORS.me, 'You'], [COLORS.ally, 'Your team (cross)'], [COLORS.enemy, 'Enemy (cross)']), canvas,
+      inTime && heat.who !== 'me' ? el('p', { style: 'margin:12px 0 0' }, 'Other tanks only count while the game was sending you their position, so hidden enemies are missing.') : null),
+    d.squares.length ? el('section', {}, el('h2', {}, 'By map square'), el('p', {}, 'Squares use the letters and numbers on Tyr\'s minimap. Your time there shows whether a square is dangerous or you just visit it often.'),
+      table([{ head: 'Square', cell: r => r.square }, { head: 'Your deaths', num: true, cell: r => r.me }, { head: 'Your time', num: true, cell: r => clock(r.seconds) },
+        { head: 'Team deaths', num: true, cell: r => r.ally }, { head: 'Enemy deaths', num: true, cell: r => r.enemy }], d.squares.slice(0, 12))) : null,
+    el('section', {}, el('h2', {}, 'Your deaths'), mine.length ? table([{ head: 'Tank', cell: r => r.tank ?? 'Unknown' }, { head: 'Square', cell: r => r.square ?? '–' }, { head: 'Time', num: true, cell: r => clock(r.t) }], mine, { open: r => show('match', r.match_id) })
+      : el('div', { class: 'empty' }, 'You haven\'t died in these matches.')), draw];
   },
 
   async builds(tank = data.tanks[0]?.key ?? data.all_tanks[0]?.key) {
@@ -244,7 +277,7 @@ const views = {
     const group = (title, people) => people.length ? el('optgroup', { label: title }, people.map(p => el('option', { value: p.steam_id, selected: p.steam_id === s.me }, name(p)))) : null;
     const choose = doing(async e => {
       await post('/api/me', { steam_id: e.target.value });
-      filter = { days: '', tank: '', map: '' }; await show('record'); toast(`Now showing ${data.name ?? 'this player'}`);
+      filter = { days: '', tank: '', map: '' }; heat.tank = ''; await show('record'); toast(`Now showing ${data.name ?? 'this player'}`);
     });
     const tick = (title, text, key) => el('label', { class: 'row' }, el('span', {}, title, el('small', {}, text)),
       el('input', { type: 'checkbox', checked: app[key], onchange: doing(e => desktop.set({ [key]: e.target.checked })) }));
@@ -265,6 +298,7 @@ const views = {
       desktop ? el('section', {}, el('h2', {}, 'App'),
         tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
         tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
+        tick('Save builds I export', 'While on, checks the clipboard for Tyr build codes, so pressing Export in Tyr saves the build here. Anything else you copy is ignored.', 'pickUpBuilds'),
         tick('Update automatically', 'Downloads updates in the background and installs them when you quit.', 'autoUpdate'),
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
           el('button', { class: 'act', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
@@ -322,8 +356,8 @@ const views = {
     return [el('section', {}, el('div', { class: 'tools' }, el('button', { class: 'act', onclick: () => show('matches') }, 'All matches')), el('h1', {}, m.map ?? 'Unknown map'),
       el('p', {}, `${day(m.started_at)}, ${clock(m.duration_s)} long. `, me && m.winning_team != null ? result(me.team === m.winning_team) : 'Result unknown', m.warnings.length ? `. Check: ${m.warnings.join('; ')}` : ''),
       me?.health.length ? [el('h2', {}, 'Your health'), health(me, m)] : null),
-      el('section', {}, el('h2', {}, 'Movement'), el('p', {}, 'Tanks fade when the replay has had no new position for 5 seconds. Your own route isn\'t in the replay, only where you died.'),
-        legend([COLORS.ally, 'Your team'], [COLORS.enemy, 'Enemy'], [COLORS.me, 'Where you died']), el('div', { class: 'tools' }, play, slider, time), canvas),
+      el('section', {}, el('h2', {}, 'Movement'), el('p', {}, 'Tanks fade when the replay has had no new position for 5 seconds. Hidden enemies have gaps.'),
+        legend([COLORS.ally, 'Your team'], [COLORS.enemy, 'Enemy'], [COLORS.me, 'You']), el('div', { class: 'tools' }, play, slider, time), canvas),
       ...[['Your team', p => side(p) !== 'enemy'], ['Enemy team', p => side(p) === 'enemy']].map(([title, keep]) => el('section', {}, el('h2', {}, title), table(columns, m.players.filter(keep), { mark: p => p.me }))), draw];
   },
 };
@@ -397,13 +431,14 @@ function savedBuild(x, again) {
 
 const THEMES = [['slate', 'Slate'], ['midnight', 'Midnight'], ['ember', 'Ember'], ['contrast', 'High contrast'], ['paper', 'Paper (light)']];
 const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
-let catalog, filter = { days: '', tank: '', map: '' }, updateLabel;
+let catalog, filter = { days: '', tank: '', map: '' }, heat = { show: 'deaths', who: 'me', tank: '' }, updateLabel;
 const getCatalog = async () => catalog ??= await get('/api/catalog');
 const refilter = (key, value) => { filter[key] = value; show('record'); };
 const updateText = u => ({
   off: 'Updates aren\'t set up for this copy yet.', checking: 'Checking…', current: 'You have the latest version.',
   loading: `Downloading version ${u?.version}…`, ready: `Version ${u?.version} installs when you quit.`, failed: 'Couldn\'t check for updates. Try again later.',
 })[u?.state] ?? '';
+desktop?.onBuild(text => { toast(text); if (document.querySelector('nav [data-view=builds][aria-current]') && !document.querySelector('.tree')) show('builds'); });
 desktop?.onUpdate(u => { if (updateLabel) updateLabel.textContent = updateText(u); if (u.state === 'ready') toast(updateText(u)); });
 
 let turn = 0, redraw = null;

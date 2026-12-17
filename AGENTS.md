@@ -27,8 +27,9 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 
 ## Rules
 
-- Never compute a win rate from known results alone. Log wins are always known
-  but most losses aren't, so that would be far too high. Show the range.
+- Never compute a win rate from known results alone. The log
+  records most wins (it missed 2 of 20 checked) but few losses, so that would be
+  far too high. Show the range.
 - Tyr's logs contain session tokens. Don't copy, commit or print whole log lines.
 - This folder was called `N:\Tyr Tracker` until 2026-12-16. Never store absolute
   paths; the archive is found by SHA-256 inside `data/replays`.
@@ -42,6 +43,13 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Never commit `data/`, replays, databases, screenshots or secrets.
 - No GitHub remote exists. Ask the user before creating one or pushing.
 - Keep the version the same in `package.json` and `tyr_tracker/__init__.py`.
-- `MAP_FIT` in `server.py` is estimated from routes, not checked in the game yet.
+- `MAP_FIT` in `server.py`: `checked` maps were measured in the game. To measure one,
+  open it in a private Custom Game, screenshot the minimap, and fit the zone icons to
+  the `BP_*Zone_C` `ReplicatedMovement` positions in that match's replay (in metres).
+- A replay does hold your own route (since always) but never your own build.
+- Game version 41548 renamed `AbilitySystemComponent` to `TyrAbilitySystemComponent`,
+  which hides the player-to-tank links from the decoder. `detail.repair_links` reads
+  them. Check that function first when a patch makes routes or killers disappear.
+- `battles` holds results read by hand from Tyr's Battles page (last 20 matches only).
 - Run `python -m unittest` and `node tests/e2e.cjs` before committing. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.

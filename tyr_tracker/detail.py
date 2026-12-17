@@ -97,6 +97,24 @@ def collect_movement(decoder, state, pawns, step=1.0):
     return tracks
 
 
+def repair_links(decoder, state):
+    """Game version 41548 renamed the component that says which tank a player
+    drives, so the decoder finds no links there, and no killers either. Read the
+    links from the raw values and work the deaths out again."""
+    if state.avatar_links:
+        return
+    for (cls, prop), rows in state.raw_prop_samples.items():
+        if prop == "AvatarActor" and cls.endswith("AbilitySystemComponent"):
+            for t, _, carrier, bits, payload in rows:
+                try:
+                    state.avatar_links.append((round(t, 3), carrier, decoder.BitReader(payload, bits).int_packed()))
+                except Exception:  # the decoder raises its own error type on short data
+                    continue
+    if state.avatar_links:
+        state.avatar_links.sort()
+        state.death_events = decoder.derive_death_events(state)
+
+
 def wrecks(state):
     """[(seconds, class text, x, y)] for every destroyed tank that appeared."""
     found = []

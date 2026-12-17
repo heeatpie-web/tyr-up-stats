@@ -57,6 +57,7 @@ th, td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); white-sp
 tr.me td:first-child { color: var(--me); }
 tr.link { cursor: pointer; }
 tr.link:hover { background: var(--raise); }
+.ramp { display: inline-block; width: 120px; height: 10px; background: linear-gradient(90deg, #ff3c1466, #ff9634, #fff096); }
 .range { width: 190px; height: 16px; display: block; }
 .win { color: var(--win); } .loss { color: var(--loss); }
 .tools { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }

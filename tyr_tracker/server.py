@@ -19,14 +19,14 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 PORT = 47610
 
 # Where each minimap picture sits in the game world: width in world units, and the
-# picture position (0 to 1) of the world's origin. Estimated by sliding the routes
-# tanks drove over the picture until they stopped crossing rocks. Only maps where
-# that gave one clear answer are listed. Not yet checked against the in-game map.
+# picture position (0 to 1) of the world's origin. "Checked" maps were measured: the
+# healing, energy and ammo zones have exact positions in replays and icons on the
+# in-game minimap. The others were estimated by sliding the routes tanks drove over
+# the picture until they stopped crossing rocks.
 MAP_FIT = {
-    "Divide": {"image": "divide", "size": 91000, "x": -0.515, "y": 1.471},
-    "Wind Valley": {"image": "wind-valley", "size": 101000, "x": 0.558, "y": 0.128},
+    "Divide": {"image": "divide", "size": 90100, "x": -0.5254, "y": 1.4775, "checked": True},
+    "Wind Valley": {"image": "wind-valley", "size": 101000, "x": 0.558, "y": 0.128, "checked": False},
 }
-
 
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
 SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST}
@@ -50,7 +50,7 @@ def answer(store, path, query, saved=None):
     if path == "/api/builds":
         return analytics.builds(store.db, first("tank"), settings(store)["min_games"])
     if path == "/api/deaths":
-        return {**analytics.death_map(store.db, me, first("map")), "fit": MAP_FIT.get(first("map"))}
+        return {**analytics.death_map(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank")), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/match":
         found = analytics.match(store.db, me, first("id"))
         return found and {**found, "fit": MAP_FIT.get(found["map"])}

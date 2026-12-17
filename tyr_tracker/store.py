@@ -2,6 +2,7 @@
 import json
 import sqlite3
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCHEMA = """
@@ -30,6 +31,9 @@ CREATE TABLE IF NOT EXISTS timelines (
   match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
   name TEXT NOT NULL, health TEXT NOT NULL, track TEXT NOT NULL,
   PRIMARY KEY (match_id, name));
+CREATE TABLE IF NOT EXISTS battles (
+    match_id TEXT PRIMARY KEY, steam_id TEXT, result TEXT, damage INTEGER, assist INTEGER,
+    blocked INTEGER, kills INTEGER, xp INTEGER);
 CREATE TABLE IF NOT EXISTS log_matches (
   match_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, duration_s REAL,
   map TEXT, tank TEXT, result TEXT, steam_id TEXT);
@@ -46,6 +50,9 @@ CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
 PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
           "kills", "damage", "blocked", "assist")
+
+
+BATTLE_WINDOW = 150  # seconds; the Battles page only shows minutes
 
 
 class Store:
@@ -109,6 +116,25 @@ class Store:
                 " name=COALESCE(excluded.name, name), last_seen=MAX(last_seen, excluded.last_seen)",
                 [m for m in found if m["steam_id"]])
         return count() - before
+
+    def save_battles(self, steam_id, rows):
+        """Results read from Tyr's Battles page. Each row needs `ended_at` in the
+        PC's local time. Returns (saved, rows that fit no single known match)."""
+        known = [dict(r) for r in self.db.execute(
+            "SELECT * FROM log_matches WHERE steam_id=? AND duration_s IS NOT NULL", (steam_id,))]
+        saved, lost = 0, []
+        for row in rows:
+            ended = datetime.fromisoformat(row["ended_at"])
+            fits = [m for m in known if m["map"] == row["map"] and m["tank"] in (None, row["tank"]) and abs(
+                (datetime.fromisoformat(m["started_at"]) + timedelta(seconds=m["duration_s"]) - ended).total_seconds()) <= BATTLE_WINDOW]
+            if len(fits) != 1:
+                lost.append(row)
+                continue
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO battles VALUES (:match_id,:steam_id,:result,:damage,:assist,:blocked,:kills,:xp)",
+                                {**row, "match_id": fits[0]["match_id"], "steam_id": steam_id})
+            saved += 1
+        return saved, lost
 
     def _save_detail(self, match):
         key = match["match_id"]
