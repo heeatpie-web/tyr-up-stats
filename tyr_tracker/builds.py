@@ -17,20 +17,22 @@ def describe(code):
     """A code as names. `problems` lists anything the current game data disagrees with."""
     build, data = buildcode.decode(code), gamedata.catalog()
     tank, problems = last(build["tank"]), []
+    tree = data["trees"].get(tank)
+    # Each tank's tree sets its own limits; the talent's general limit can differ.
+    limits = {n["talent"]: n["max"] for n in tree["nodes"]} if tree else {}
     talents = []
     for tag, points in build["talents"]:
         key = tag.split("TalentTree.", 1)[-1]
         known = data["talents"].get(key)
         if not known:
             problems.append(f"Talent {last(tag)} isn't in the current game data")
-        elif not 0 < points <= known["max"]:
-            problems.append(f"{known['name']} has {points} points, but the maximum is {known['max']}")
+        elif not 0 < points <= limits.get(key, known["max"]):
+            problems.append(f"{known['name']} has {points} points, but the maximum is {limits.get(key, known['max'])}")
         talents.append({"key": key, "name": known["name"] if known else last(tag), "points": points,
                         "text": known["text"] if known else ""})
     for tag in build["components"]:
         if tag and last(tag) not in data["components"]:
             problems.append(f"Component {last(tag)} isn't in the current game data")
-    tree = data["trees"].get(tank)
     if not tree:
         problems.append(f"Tank {tank} isn't in the current game data")
     elif tree["version"] != build["tree_version"]:

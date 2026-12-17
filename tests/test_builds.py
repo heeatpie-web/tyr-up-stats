@@ -29,6 +29,15 @@ class Builds(unittest.TestCase):
                              ("Slow", name, KIT, 1, []))
             self.assertEqual(buildcode.decode(buildcode.encode(buildcode.decode(code))), buildcode.decode(code))
 
+    def test_limits_come_from_each_tanks_own_tree(self):
+        for tank, tree in gamedata.catalog()["trees"].items():
+            for node in tree["nodes"]:
+                code = builds.make_code(tank, "Limit", KIT, ["Standard", "HighExplosive"], {node["talent"]: node["max"]})
+                self.assertEqual(builds.describe(code)["problems"], [], node)
+                over = buildcode.decode(code)
+                over["talents"] = [(tag, points + 1) for tag, points in over["talents"]]
+                self.assertTrue(builds.describe(buildcode.encode(over))["problems"], node)
+
     def test_damaged_codes_are_refused(self):
         code = sample()
         for bad in ("", "hello", code[:-8], code[:40] + "AAAA" + code[44:], "TYR01_" + "A" * 60):
