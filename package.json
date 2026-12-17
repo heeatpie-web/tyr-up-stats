@@ -1,7 +1,7 @@
 {
   "name": "tyr-up-stats",
   "productName": "Tyr Up Stats",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Local stat tracker for Tyr",
   "author": "Alixer",
