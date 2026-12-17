@@ -90,7 +90,8 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
         yield name, process(store, sha, path, read)
 
 
-def reprocess(store, everything=False, read=extract):
+def reprocess(store, archive_dir, everything=False, read=extract):
+    """Looks in the current archive folder, so moving the app folder is safe."""
     for row in store.outdated(EXTRACTOR_VERSION, everything):
-        yield Path(row["archive_path"]).name[:12], process(
-            store, row["sha256"], Path(row["archive_path"]), read)
+        path = archive_dir / f"{row['sha256']}.replay"
+        yield path.name[:12], process(store, row["sha256"], path, read)

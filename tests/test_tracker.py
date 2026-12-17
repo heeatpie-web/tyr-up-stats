@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from tyr_tracker import importer, tags, tanks
+from tyr_tracker import detail, importer, tags, tanks
 from tyr_tracker.extract import build_match, map_name
 from tyr_tracker.store import Store
 
@@ -67,6 +67,39 @@ class Extraction(unittest.TestCase):
         self.assertTrue(match["warnings"])
 
 
+class Detail(unittest.TestCase):
+    def test_build_drops_buffs_and_other_tanks(self):
+        names = ["Gameplay.TalentTree.Slow.Talent026", "Gameplay.TalentTree.Ram.Talent002",
+                 "Gameplay.Components.CoreAmp", "Gameplay.Components.CoreAmp.Buff", "Status.Damaged"]
+        self.assertEqual(detail.split_build(names, "Slow"), (["Talent026"], ["CoreAmp"]))
+        self.assertEqual(detail.split_build(names, None)[0], [])
+
+    def test_simultaneous_deaths_get_their_own_wreck(self):
+        deaths = [{"victim": "A", "killer": "C", "t": 99.6}, {"victim": "B", "killer": None, "t": 99.7}]
+        found = [(99.7, "Ranger_Proxy_Destroyed_C", 5, 6), (99.6, "Drone_Destroyed_C", 1, 2)]
+        placed = detail.place_deaths(deaths, found, {"A": "Drone", "B": "Ranger"})
+        self.assertEqual([(d["x"], d["y"]) for d in placed], [(1, 2), (5, 6)])
+
+    def test_death_without_matching_wreck_has_no_position(self):
+        death = [{"victim": "A", "killer": None, "t": 50}]
+        for found, tank in (([(50, "Ram_Destroyed_C", 1, 2)], "Drone"), ([(60, "Drone_Destroyed_C", 1, 2)], "Drone"),
+                            ([(50, "Ram_Destroyed_C", 1, 2), (50, "Drone_Destroyed_C", 3, 4)], None)):
+            self.assertIsNone(detail.place_deaths(death, found, {"A": tank})[0]["x"])
+
+    def test_detail_is_saved_and_replaced(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(Path(temp.name) / "t.db")
+        self.addCleanup(store.close)
+        match = fake_replay()
+        match["deaths"] = [{"victim": "Foe", "killer": "Me", "t": 9.5, "x": 1, "y": 2}]
+        match["players"][0].update(talents=["Talent026"], components=["CoreAmp"], health=[(0, 100)], track=[])
+        for _ in range(2):
+            store.save_match("s", "p", 1, match)
+        count = lambda table: store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        self.assertEqual([count(t) for t in ("build_parts", "deaths", "timelines")], [2, 1, 1])
+
+
 class Importing(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -110,7 +143,7 @@ class Importing(unittest.TestCase):
         self.write("b.replay", b"y")
         self.assertEqual([r["status"] for _, r in self.run_import(read=broken)], ["failed"] * 2)
         self.assertEqual(len(list((self.root / "a").glob("*.replay"))), 2)
-        fixed = list(importer.reprocess(self.store, read=lambda p: fake_replay()))
+        fixed = list(importer.reprocess(self.store, self.root / "a", read=lambda p: fake_replay()))
         self.assertEqual({r["status"] for _, r in fixed}, {"complete"})
 
     def test_worse_replay_does_not_replace_better_one(self):

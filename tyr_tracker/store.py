@@ -19,6 +19,18 @@ CREATE TABLE IF NOT EXISTS match_players (
   name TEXT NOT NULL, steam_id TEXT, clan TEXT, team INTEGER, party_id TEXT,
   tank TEXT, main_talent TEXT, kills INTEGER, damage INTEGER, blocked INTEGER,
   assist INTEGER, PRIMARY KEY (match_id, name));
+CREATE TABLE IF NOT EXISTS build_parts (
+  match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+  name TEXT NOT NULL, kind TEXT NOT NULL, part TEXT NOT NULL,
+  PRIMARY KEY (match_id, name, kind, part));
+CREATE TABLE IF NOT EXISTS deaths (
+  match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+  victim TEXT, killer TEXT, t REAL NOT NULL, x INTEGER, y INTEGER);
+CREATE TABLE IF NOT EXISTS timelines (
+  match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+  name TEXT NOT NULL, health TEXT NOT NULL, track TEXT NOT NULL,
+  PRIMARY KEY (match_id, name));
+CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 """
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
@@ -66,7 +78,20 @@ class Store:
                 f"INSERT INTO match_players (match_id, {', '.join(PLAYER)}) "
                 f"VALUES ({', '.join('?' * (1 + len(PLAYER)))})",
                 [(match["match_id"], *(p[k] for k in PLAYER)) for p in match["players"]])
+            self._save_detail(match)
         return True
+
+    def _save_detail(self, match):
+        key = match["match_id"]
+        self.db.executemany("INSERT INTO build_parts VALUES (?,?,?,?)", [
+            (key, p["name"], kind, part) for p in match["players"]
+            for kind, parts in (("talent", p.get("talents", ())), ("component", p.get("components", ())))
+            for part in parts])
+        self.db.executemany("INSERT INTO deaths VALUES (?,?,?,?,?,?)", [
+            (key, d["victim"], d["killer"], d["t"], d["x"], d["y"]) for d in match.get("deaths", ())])
+        self.db.executemany("INSERT INTO timelines VALUES (?,?,?,?)", [
+            (key, p["name"], json.dumps(p["health"]), json.dumps(p["track"])) for p in match["players"]
+            if p.get("health") or p.get("track")])
 
     def _save_replay(self, sha, archive_path, match_id, version, error):
         self.db.execute(

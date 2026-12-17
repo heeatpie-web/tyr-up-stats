@@ -4,10 +4,10 @@ import re
 import sys
 from pathlib import Path
 
-from . import tags, tanks
+from . import detail, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -27,11 +27,17 @@ def map_name(level):
 
 def extract(path):
     decoder = _decoder()
+    detail.capture_everything(decoder)
     res, state, _ = decoder.decode(str(path))
     winner, _ = decoder.derive_match_result(state)
     if winner is None:
         winner, _ = decoder.derive_last_stand_winner(state)
-    return build_match(res, state, decoder.collect_player_roster(state), winner)
+    match = build_match(res, state, decoder.collect_player_roster(state), winner)
+    match["deaths"] = detail.collect(decoder, state, match["players"])
+    lost = sum(d["x"] is None for d in match["deaths"])
+    if lost:
+        match["warnings"].append(f"no map position for {lost} of {len(match['deaths'])} deaths")
+    return match
 
 
 def build_match(res, state, roster, winner):

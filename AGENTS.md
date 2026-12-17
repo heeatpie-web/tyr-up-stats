@@ -8,6 +8,7 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 ## Layout
 
 - `tyr_tracker/extract.py`: one replay -> a plain dict
+- `tyr_tracker/detail.py`: builds, health, movement, death positions
 - `tyr_tracker/tags.py`, `tanks.py`: tag numbers -> names
 - `tyr_tracker/importer.py`: finds, archives and imports replays
 - `tyr_tracker/store.py`: SQLite
@@ -15,6 +16,10 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 
 ## Rules
 
+- This folder was called `N:\Tyr Tracker` until 2026-12-16. Never store absolute
+  paths; the archive is found by SHA-256 inside `data/replays`.
+- The game's own data files are encrypted. Don't decrypt them; Stoke Games
+  publishes the data at https://github.com/StokeGames/GameData (own licence).
 - **Don't use the decoder's own `tank` field.** It is wrong on newer game
   versions. Use the tag table inside each replay, as `tags.py` does.
 - Never guess. Unknown values are `None`, and suspicious data gets a warning.

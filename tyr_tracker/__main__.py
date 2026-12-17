@@ -85,7 +85,7 @@ def main():
             store.set_setting("me", found[0])
             print(f"Tracking {args.name}.")
         elif args.command == "reprocess":
-            for item in importer.reprocess(store, args.all):
+            for item in importer.reprocess(store, archive_dir, args.all):
                 show(*item)
     except KeyboardInterrupt:
         pass

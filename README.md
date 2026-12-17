@@ -1,4 +1,4 @@
-# Tyr Tracker
+# Tyr Up Stats
 
 A private, local stat tracker for [Tyr](https://store.steampowered.com/app/2445260).
 It reads the replay files the game saves, so there's no screen capture, and it
@@ -32,7 +32,11 @@ it because replays contain other players' names and Steam IDs. Back it up yourse
 
 - A dash in `history` means the replay didn't record that stat. It isn't zero.
 - A full match takes roughly 10-30 seconds to read.
-- Full talent lists and components aren't read yet, only the main talent.
+- Talents and components are read for other players, but the game doesn't store
+  the recording player's own build the same way, so yours is blank for now.
+  Talent points are never shown.
+- Health over time, movement and death positions are read for everyone the
+  replay covers. Enemy movement can have gaps.
 
 ## Tests
 
