@@ -135,6 +135,14 @@ async function main() {
   assert.equal(await page.evaluate(async () => (await fetch('/api/hud', { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: '{"at":1,"slots":[]}' })).status), 400);
   problems.splice(problems.findIndex(p => p.includes('400 (Bad Request)')), 1); // that refusal was on purpose
   await open('builds', 'Add builds from codes');
+  const sourceButtons = page.locator('[aria-label="Where builds came from"] button');
+  if (await sourceButtons.count()) {
+    const second = sourceButtons.nth(1), wanted = +(await second.textContent()).match(/\((\d+)\)/)[1];
+    await second.click();
+    await page.waitForSelector('[aria-label="Where builds came from"] button:nth-child(2)[aria-pressed=true]');
+    assert.equal(await page.locator('.build').count(), wanted, 'source filter shows the wrong number of builds');
+    await sourceButtons.nth(0).click();
+  }
   step('HUD reading starts off, switches, and the backend keeps only valid reads');
 
   await page.click('#ideas');

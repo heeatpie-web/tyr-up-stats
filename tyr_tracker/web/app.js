@@ -215,7 +215,15 @@ const views = {
     const list = (title, kind, rows) => el('section', {}, el('h2', {}, title), rows.length
       ? table([{ head: 'Part', cell: r => el('span', {}, picture(kind, idOf[kind](r)), r.label) }, ...winColumns], rows)
       : el('div', { class: 'empty' }, 'None recorded for this tank yet.'));
-    const here = mine.filter(x => x.tank === tank), again = () => show('builds', tank);
+    const origin = x => x.source?.startsWith('Tyr Competitive Discord') ? 'competitive' : x.source?.startsWith('Tyr Discord') ? 'discord' : 'mine';
+    const played = x => x.record ? x.record.wins + x.record.losses + x.record.unknown : 0;
+    const ofTank = mine.filter(x => x.tank === tank)
+      .sort((p, q) => q.in_use - p.in_use || (origin(p) !== 'mine') - (origin(q) !== 'mine') || played(q) - played(p) || q.id - p.id);
+    const counts = { all: ofTank.length, mine: 0, discord: 0, competitive: 0 };
+    ofTank.forEach(x => counts[origin(x)]++);
+    if (!counts[buildSource]) buildSource = 'all';
+    const here = ofTank.filter(x => buildSource === 'all' || origin(x) === buildSource), again = () => show('builds', tank);
+    const sources = [['all', 'All'], ['mine', 'Mine'], ['discord', 'Tyr Discord'], ['competitive', 'Competitive Discord']].filter(([k]) => counts[k]);
     const paste = el('textarea', { 'aria-label': 'Build codes', placeholder: 'Paste TYR01_ codes, or a whole message that contains them' });
     const addCodes = doing(async () => {
       const r = await post('/api/builds/add', { text: paste.value });
@@ -227,7 +235,9 @@ const views = {
     return [
       el('div', { class: 'tools' }, picker('Tank', data.all_tanks, tank, t => show('builds', t)), el('button', { class: 'act', onclick: () => show('edit', { tank }) }, 'Make a build')),
       el('section', {}, el('h2', {}, `Your ${b.tank_name} builds`),
-        el('p', {}, 'Replays leave out your own build. Mark the one you\'re running, and your next matches on this tank count toward it.'),
+        el('p', {}, 'Replays leave out your own build. Mark the one you\'re running, or turn on HUD reading in Settings, and your matches on this tank count toward it.'),
+        sources.length > 2 ? el('div', { class: 'tools', role: 'group', 'aria-label': 'Where builds came from', style: 'margin:0 0 12px' }, sources.map(([k, label]) =>
+          el('button', { class: buildSource === k ? 'act main' : 'act', 'aria-pressed': String(buildSource === k), onclick: () => { buildSource = k; again(); } }, `${label} (${counts[k]})`))) : null,
         here.length ? here.map(x => savedBuild(x, again)) : el('div', { class: 'empty' }, 'No saved builds for this tank.')),
       el('section', {}, el('h2', {}, 'Add builds from codes'), el('p', {}, 'These are the same codes Tyr\'s loadout screen imports and exports.'), paste,
         el('div', { class: 'tools', style: 'margin:12px 0 0' }, el('button', { class: 'act main', onclick: addCodes }, 'Add builds'))),
@@ -434,6 +444,7 @@ function savedBuild(x, again) {
 
 const THEMES = [['slate', 'Slate'], ['midnight', 'Midnight'], ['ember', 'Ember'], ['contrast', 'High contrast'], ['paper', 'Paper (light)']];
 const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
+let buildSource = 'all';
 let catalog, filter = { days: '', tank: '', map: '' }, heat = { show: 'deaths', who: 'me', tank: '' }, updateLabel;
 const getCatalog = async () => catalog ??= await get('/api/catalog');
 const refilter = (key, value) => { filter[key] = value; show('record'); };
