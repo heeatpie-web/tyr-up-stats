@@ -41,7 +41,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Archive a replay before decoding it. Never write to Tyr's folders.
 - Raise `EXTRACTOR_VERSION` when `extract.py` output changes.
 - Never commit `data/`, replays, databases, screenshots or secrets.
-- No GitHub remote exists. Ask the user before creating one or pushing.
+- The public remote is https://github.com/heeatpie-web/tyr-up-stats. The installed
+  app updates from its releases. Ask the user before publishing a release.
 - Keep the version the same in `package.json` and `tyr_tracker/__init__.py`.
 - `MAP_FIT` in `server.py` was measured in the game. To measure a new map (Expanse
   can't be picked in Custom Games yet),
