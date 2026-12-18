@@ -13,13 +13,21 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - `tyr_tracker/importer.py`: finds, archives and imports replays
 - `tyr_tracker/store.py`: SQLite
 - `tyr_tracker/gamelog.py`: matches from Tyr's log files, for when no replay exists
-- `tyr_tracker/analytics.py`: every statistic the dashboard shows
+- `tyr_tracker/analytics.py`: every statistic the dashboard shows. `match()` caches
+  reviews per match, player, replay and winner.
+- `tyr_tracker/review.py`: one match's hits, contacts, fights and lessons
+- `tyr_tracker/insights.py`: patterns across matches (streaks, tilt, sessions, habits)
+- `tyr_tracker/briefing.py`: map briefings (tank and build pick, positions, deaths)
+  and the per-match square and phase breakdown
+- `tyr_tracker/tips.py`: how to play each tank, keyed by codename (`Slow` is Helio),
+  reworded from public Discord build posts. No names or quotes, ever.
 - `tyr_tracker/server.py`, `web/`: local dashboard, no dependencies or build step
 - `tyr_tracker/buildcode.py`: reads and writes Tyr's `TYR01_` codes
 - `tyr_tracker/builds.py`: saved builds, and which one was in use for a match
 - `tyr_tracker/gamedata.py`: official names, talent trees and images
 - `electron/`: desktop shell only (window, tray, startup, updates). It starts the
-  Python backend, reads its port from stdout, and ends it by closing stdin.
+  Python backend, reads its port from stdout, and ends it by closing stdin. HUD
+  matching runs in a utility process (`hudworker.cjs`) so the window never freezes.
 - `backend.py`, `tyr-backend.spec`: how PyInstaller packages that backend
 - `vendor/tyr_replay/`: third-party decoder (MIT). Don't edit it.
 - `vendor/GameData/`: submodule, own licence. Keep it unmodified with its LICENSE.
@@ -54,5 +62,14 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   which hides the player-to-tank links from the decoder. `detail.repair_links` reads
   them. Check that function first when a patch makes routes or killers disappear.
 - `battles` holds results read by hand from Tyr's Battles page (last 20 matches only).
+  Its columns, left to right on that page: damage, assist (heart), blocked (shield),
+  kills, XP. In Tyr, mouse clicks on the menu tabs are ignored; Q and E switch tabs.
+- Use the `match_winner` view, not `matches.winning_team`, for who won: a replay that
+  stops before the scoreboard has no winner, and the view falls back to your result
+  from the Battles page or the log.
+- A replay can disappear only if it's never read. The importer copies first, then
+  reads every archived copy without a `replays` row on each pass. A locked database
+  (`sqlite3.OperationalError`) writes nothing so the next pass retries; other save
+  errors are recorded as failures.
 - Run `python -m unittest`, `node tests/hudreader.test.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.
