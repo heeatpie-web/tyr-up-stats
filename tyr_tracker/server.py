@@ -25,6 +25,13 @@ PORT = 47610
 MAP_FIT = {
     "Core": {"image": "core", "size": 70367, "x": 0.4950, "y": 0.4979},
     "Divide": {"image": "divide", "size": 90100, "x": -0.5254, "y": 1.4775},
+    # Expanse came out after the others and there is no in-game picture of its minimap
+    # yet. Tanks can drive over rocks but mostly go around them, so it was fitted by
+    # keeping 7,400 route points from 4 matches off its rocks (0.3% land on rock);
+    # tested the same way, Wind Valley and Divide came out within 1% of their known fit.
+    # Its healing zones then sit either side of the picture's middle, as on other maps.
+    # Approximate until checked against a screenshot of the in-game minimap.
+    "Expanse": {"image": "expanse", "size": 99629, "x": 0.5641, "y": 0.1222, "approx": True},
     "Fields": {"image": "fields", "size": 89040, "x": 0.4952, "y": 0.0058},
     "Ravine": {"image": "ravine", "size": 99390, "x": 0.5581, "y": 0.1167},
     "Scorch": {"image": "scorch", "size": 79732, "x": 0.3999, "y": 0.5565},
@@ -56,7 +63,13 @@ def answer(store, path, query, saved=None):
         return {**analytics.death_map(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank")), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/match":
         found = analytics.match(store.db, me, first("id"))
-        return found and {**found, "fit": MAP_FIT.get(found["map"])}
+        if not found:
+            return None
+        fit = MAP_FIT.get(found["map"])
+        if fit:  # name places the way the in-game minimap does
+            for item in found["review"]["fights"] + found["review"]["hits"]:
+                item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
+        return {**found, "fit": fit}
     if path == "/api/my-builds":
         return analytics.my_builds(store, me)
     if path == "/api/catalog":

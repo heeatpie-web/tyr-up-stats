@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta
 
 from . import builds as saved_builds
-from . import gamedata, tanks
+from . import gamedata, review, tanks
 from .store import REAL_MATCH
 
 PRIOR_GAMES = 10  # pulls small samples toward 50% when ranking
@@ -203,9 +203,12 @@ def match(db, me, match_id):
             "components": parts.get((p["name"], "component"), []), "talents": parts.get((p["name"], "talent"), []),
             "health": json.loads(p["health"] or "[]"), "track": json.loads(p["track"] or "[]")})
     deaths = [dict(d) for d in db.execute("SELECT victim, killer, t, x, y FROM deaths WHERE match_id = ? ORDER BY t", (match_id,))]
-    return {"match_id": match_id, "map": row["map"], "started_at": row["started_at"], "duration_s": row["duration_s"],
-            "winning_team": row["winning_team"], "warnings": json.loads(row["warnings"]),
-            "players": players, "deaths": deaths}
+    found = {"match_id": match_id, "map": row["map"], "started_at": row["started_at"], "duration_s": row["duration_s"],
+             "winning_team": row["winning_team"], "warnings": json.loads(row["warnings"]),
+             "players": players, "deaths": deaths}
+    me_name = next((p["name"] for p in players if p["me"]), None)
+    found["review"] = review.review(found, me_name)
+    return found
 
 
 def all_games(db, me):

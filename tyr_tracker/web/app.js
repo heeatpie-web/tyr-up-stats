@@ -196,7 +196,7 @@ const views = {
     const mine = d.deaths.filter(x => x.side === 'me'), option = list => list.map(([key, name]) => ({ key, name }));
     return [el('section', {}, el('h2', {}, 'Where you die'),
       el('p', {}, `From ${games(d.matches)} on this map with a replay. ${mine.length < 10 ? 'That\'s too few to call a pattern yet, so treat bright spots as hints. ' : ''}`,
-        !image ? 'This map isn\'t lined up with the in-game minimap yet, so it may be turned. Pale trails are routes tanks drove.' : ''),
+        !image ? 'This map isn\'t lined up with the in-game minimap yet, so it may be turned. Pale trails are routes tanks drove.' : d.fit?.approx ? 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.' : ''),
       el('div', { class: 'tools' }, picker('Map', data.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)),
         picker('Show', option([['deaths', 'Deaths'], ['time', 'Time spent']]), heat.show, set('show')), picker('Whose', option(Object.entries(who)), heat.who, set('who')),
         picker('Your tank', option([['', 'Any tank'], ...data.played_tanks]), heat.tank, set('tank')), inTime ? `${clock(seconds)} recorded` : `${deaths.length} ${deaths.length === 1 ? 'death' : 'deaths'}`),
@@ -339,39 +339,120 @@ const views = {
   },
 
   async match(id) {
-    const m = await get('/api/match', { id }), me = m.players.find(p => p.me), side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy';
+    const m = await get('/api/match', { id }), r = m.review, me = m.players.find(p => p.me), you = r.me;
+    const side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy', byName = new Map(m.players.map(p => [p.name, p]));
+    const teamSide = team => me ? (team === me.team ? 'ally' : 'enemy') : team === 0 ? 'ally' : 'enemy';
     const columns = [{ head: 'Player', cell: p => p.name }, { head: 'Tank', cell: p => p.tank }, ...['kills', 'damage', 'blocked', 'assist'].map(k => ({ head: k[0].toUpperCase() + k.slice(1), num: true, cell: p => num(p[k]) })),
       { head: 'Components', cell: p => p.components.join(', ') || '–' }];
     const image = m.fit && await loadImage(m.fit.image);
-    const canvas = el('canvas', { role: 'img', 'aria-label': 'Tank positions at the chosen time' }), time = el('span', { class: 'num' });
-    const slider = el('input', { type: 'range', min: 0, max: Math.ceil(m.duration_s), value: 0, 'aria-label': 'Match time' });
+    const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map' }), time = el('span', { class: 'num' });
+    const slider = el('input', { type: 'range', min: 0, max: Math.ceil(m.duration_s), value: Math.ceil(m.duration_s), 'aria-label': 'Match time' });
     const routes = m.players.map(p => p.track.map(q => q.slice(1))), fell = new Map(m.deaths.map(d => [d.victim, d]));
-    let timer;
+    const where = (name, t) => { const q = byName.get(name)?.track.findLast(q => q[0] <= t); return q && t - q[0] <= 3 ? [q[1], q[2]] : null; };
+    const view = { layer: 'damage', who: 'all', lines: true };
+    const layers = [['playback', 'Tanks at a moment'], ['damage', 'Damage taken'], ['contact', 'Where the teams met'], ['fights', 'Fights']];
+    const whose = { all: 'Everyone', me: 'You', ally: 'Your team', enemy: 'Enemies' };
+    const chosenHit = h => view.who === 'all' || (view.who === 'me' ? h.victim === me?.name : teamSide(h.team) === view.who && h.victim !== me?.name || (view.who === 'ally' && h.victim === me?.name));
+    let timer, spots = [];
     const draw = () => {
       const t = +slider.value, p = plot(canvas, [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])], m.fit, image);
-      time.textContent = `${clock(t)} / ${clock(m.duration_s)}`; drawRoutes(p, routes);
-      for (const who of m.players) {
-        const death = fell.get(who.name), color = COLORS[side(who)];
-        if (death && death.t <= t) { if (death.x != null) cross(p.g, ...p.at(death.x, death.y), who.me ? 8 : 5, color); continue; }
-        const seen = who.track.findLast(q => q[0] <= t); if (!seen) continue;
-        const [x, y] = p.at(seen[1], seen[2]); p.g.globalAlpha = t - seen[0] > 5 ? .4 : 1; dot(p.g, x, y, 7, color);
-        p.g.fillStyle = p.pictured ? '#fff' : COLORS.soft; p.g.font = `12px ${css('--sans')}`; p.g.fillText(who.tank, x + 11, y + 4); p.g.globalAlpha = 1;
+      time.textContent = `${clock(t)} / ${clock(m.duration_s)}`; drawRoutes(p, routes); if (p.pictured) drawSquares(p, m.fit);
+      spots = [];
+      if (view.layer === 'playback') {
+        for (const who of m.players) {
+          const death = fell.get(who.name), color = COLORS[side(who)];
+          if (death && death.t <= t) { if (death.x != null) cross(p.g, ...p.at(death.x, death.y), who.me ? 8 : 5, color); continue; }
+          const seen = who.track.findLast(q => q[0] <= t); if (!seen) continue;
+          const [x, y] = p.at(seen[1], seen[2]); p.g.globalAlpha = t - seen[0] > 5 ? .4 : 1; dot(p.g, x, y, 7, color);
+          p.g.fillStyle = p.pictured ? '#fff' : COLORS.soft; p.g.font = `12px ${css('--sans')}`; p.g.fillText(who.tank, x + 11, y + 4); p.g.globalAlpha = 1;
+        }
+      } else if (view.layer === 'damage') {
+        const shown = r.hits.filter(h => h.t <= t && h.x != null && chosenHit(h));
+        drawHeat(p, shown.map(h => [h.x, h.y, h.amount]), 1600);
+        for (const h of shown) {
+          const [x, y] = p.at(h.x, h.y), color = h.victim === me?.name ? COLORS.me : COLORS[teamSide(h.team)];
+          if (view.lines && h.source) {
+            const from = where(h.source, h.t);
+            if (from) { p.g.strokeStyle = color; p.g.globalAlpha = h.exact ? .9 : .35; p.g.lineWidth = h.exact ? 2 : 1; p.g.beginPath(); p.g.moveTo(...p.at(...from)); p.g.lineTo(x, y); p.g.stroke(); p.g.globalAlpha = 1; }
+          }
+          dot(p.g, x, y, Math.min(9, 3 + Math.sqrt(h.amount) / 5), color); spots.push({ px: x, py: y, h });
+        }
+        for (const d of m.deaths) if (d.t <= t && d.x != null) cross(p.g, ...p.at(d.x, d.y), 7, '#fff');
+      } else if (view.layer === 'contact') {
+        drawHeat(p, r.contacts.filter(c => c[0] <= t).map(c => [c[1], c[2], 1]), 1800);
+      } else {
+        for (const f of r.fights.filter(f => f.start <= t)) {
+          const [x, y] = p.at(f.x, f.y), color = f.killed > f.lost ? COLORS.ally : f.lost > f.killed ? COLORS.enemy : COLORS.soft;
+          p.g.beginPath(); p.g.arc(x, y, 10 + Math.sqrt(f.taken + f.dealt) / 6, 0, 7); p.g.fillStyle = color; p.g.globalAlpha = .28; p.g.fill(); p.g.globalAlpha = 1;
+          p.g.lineWidth = 2; p.g.strokeStyle = color; p.g.stroke(); spots.push({ px: x, py: y, f });
+        }
       }
     };
+    canvas.addEventListener('mousemove', e => {
+      const box = canvas.getBoundingClientRect(), hit = spots.findLast(s => Math.hypot(s.px - e.clientX + box.left, s.py - e.clientY + box.top) < 12);
+      if (!hit) return hideTip();
+      if (hit.f) return showTip(e, fightText(hit.f));
+      const h = hit.h, victim = byName.get(h.victim);
+      showTip(e, `${h.victim === me?.name ? 'You' : h.victim} (${victim?.tank ?? '?'}) lost ${num(h.amount)} health at ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}\n` +
+        (h.source ? `${h.exact ? 'Killed by' : 'Likely from'} ${h.source === me?.name ? 'you' : h.source} (${h.source_tank ?? '?'})${h.range ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source'));
+    });
+    canvas.addEventListener('mouseleave', hideTip);
+    const fightText = f => `${clock(f.start)} to ${clock(f.end)}${f.square ? ` in ${f.square}` : ''}\nYour team lost ${f.lost} and killed ${f.killed}\nDamage taken ${num(f.taken)}, dealt ${num(f.dealt)}`;
     const stop = () => { clearInterval(timer); timer = null; play.textContent = 'Play'; };
     const play = el('button', { class: 'act', onclick: () => {
       if (timer) return stop(); if (+slider.value >= +slider.max) slider.value = 0; play.textContent = 'Pause';
       timer = setInterval(() => { slider.value = +slider.value + 1; draw(); if (+slider.value >= +slider.max) stop(); }, 125);
     } }, 'Play');
     slider.addEventListener('input', draw); cleanup = stop;
-    return [el('section', {}, el('div', { class: 'tools' }, el('button', { class: 'act', onclick: () => show('matches') }, 'All matches')), el('h1', {}, m.map ?? 'Unknown map'),
-      el('p', {}, `${day(m.started_at)}, ${clock(m.duration_s)} long. `, me && m.winning_team != null ? result(me.team === m.winning_team) : 'Result unknown', m.warnings.length ? `. Check: ${m.warnings.join('; ')}` : ''),
-      me?.health.length ? [el('h2', {}, 'Your health'), health(me, m)] : null),
-      el('section', {}, el('h2', {}, 'Movement'), el('p', {}, 'Tanks fade when the replay has had no new position for 5 seconds. Hidden enemies have gaps.'),
-        legend([COLORS.ally, 'Your team'], [COLORS.enemy, 'Enemy'], [COLORS.me, 'You']), el('div', { class: 'tools' }, play, slider, time), canvas),
-      ...[['Your team', p => side(p) !== 'enemy'], ['Enemy team', p => side(p) === 'enemy']].map(([title, keep]) => el('section', {}, el('h2', {}, title), table(columns, m.players.filter(keep), { mark: p => p.me }))), draw];
+    const set = key => value => { view[key] = value; if (key === 'layer' && value === 'playback' && +slider.value >= +slider.max) slider.value = 0; redraw(); };
+    const controls = el('div', { class: 'tools' }), lineBox = el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: view.lines, onchange: e => { view.lines = e.target.checked; draw(); } }), 'Lines to the likely source');
+    const keys = el('div', {});
+    const redraw = () => {
+      controls.replaceChildren(picker('Show', layers.map(([key, name]) => ({ key, name })), view.layer, set('layer')),
+        view.layer === 'damage' ? picker('Whose damage', Object.entries(whose).map(([key, name]) => ({ key, name })), view.who, set('who')) : '', view.layer === 'damage' ? lineBox : '');
+      keys.replaceChildren(view.layer === 'playback' ? legend([COLORS.ally, 'Your team'], [COLORS.enemy, 'Enemy'], [COLORS.me, 'You'])
+        : view.layer === 'damage' ? el('p', {}, 'Each dot is a loss of health where the tank was; bigger dots are bigger hits. A line runs to the nearest enemy in range at that moment, so it is the likely source, not a certainty. Solid lines are killing blows, which the replay names exactly. White crosses are deaths.')
+        : view.layer === 'contact' ? el('p', {}, 'Bright areas are where tanks of both teams were within 150 m of each other. Only enemies the game showed you count.')
+        : el('p', {}, 'Each circle is a fight: green when your team killed more, red when it lost more. Bigger circles saw more damage.'));
+      draw();
+    };
+    const tile = (label, value, note) => el('div', {}, el('strong', {}, value), el('span', {}, label), note ? el('small', {}, note) : null);
+    const won = me && m.winning_team != null ? me.team === m.winning_team : null;
+    const damageChart = teamDamage(r.damage_over_time, m.duration_s, me?.team ?? 0);
+    const hitsOnMe = r.hits.filter(h => h.victim === me?.name);
+    return [el('section', {}, el('div', { class: 'tools' }, el('button', { class: 'act', onclick: () => show('matches') }, 'All matches')),
+      el('h1', {}, m.map ?? 'Unknown map'),
+      el('p', {}, `${day(m.started_at)}, ${clock(m.duration_s)} long. `, won == null ? 'Result unknown' : result(won), m.warnings.length ? `. Check: ${m.warnings.join('; ')}` : ''),
+      you ? el('div', { class: 'tiles six' }, tile('Damage dealt', num(me.damage), me.damage == null ? 'not recorded' : null), tile('Kills', num(me.kills)),
+        tile('Damage taken', num(you.taken)), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null),
+        tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null),
+      r.lessons.length ? el('section', {}, el('h2', {}, 'What happened'), el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
+      el('section', {}, el('h2', {}, 'On the map'), m.fit?.approx ? el('p', {}, 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null, controls, keys, el('div', { class: 'tools' }, play, slider, time), canvas),
+      r.fights.length ? el('section', {}, el('h2', {}, 'Fights'), el('p', {}, 'A fight is a stretch where tanks of both teams were close, grouped by time and place.'),
+        table([{ head: 'When', cell: f => `${clock(f.start)}–${clock(f.end)}` }, { head: 'Square', cell: f => f.square ?? '–' },
+          { head: 'Outcome', cell: f => f.killed > f.lost ? el('span', { class: 'win' }, 'Ahead') : f.lost > f.killed ? el('span', { class: 'loss' }, 'Behind') : 'Even' },
+          { head: 'Lost', num: true, cell: f => f.lost }, { head: 'Killed', num: true, cell: f => f.killed }, { head: 'Damage taken', num: true, cell: f => num(f.taken) }, { head: 'Damage dealt', num: true, cell: f => num(f.dealt) }],
+          r.fights, { open: f => { view.layer = 'fights'; slider.value = f.end; redraw(); canvas.scrollIntoView({ behavior: 'smooth', block: 'center' }); } })) : null,
+      damageChart ? el('section', {}, el('h2', {}, 'Damage taken over time'), legend([COLORS.ally, 'Your team'], [COLORS.enemy, 'Enemy team']), damageChart) : null,
+      me?.health.length ? el('section', {}, el('h2', {}, 'Your health'), health(me, m)) : null,
+      you?.taken_by.length ? el('section', {}, el('h2', {}, 'Who hurt you'), el('p', {}, 'By the likely source of each hit. "Unseen" means no enemy the game showed you was in range.'),
+        el('div', { class: 'two' }, table([{ head: 'Tank', cell: x => x[0] }, { head: 'Damage', num: true, cell: x => num(x[1]) }, { head: 'Share', num: true, cell: x => pct(x[1] / you.taken) }], you.taken_by),
+          table([{ head: 'Time', num: true, cell: h => clock(h.t) }, { head: 'Lost', num: true, cell: h => num(h.amount) }, { head: 'Likely from', cell: h => h.source ? `${h.source_tank ?? '?'}${h.exact ? ' (kill)' : ''}` : 'Unseen' },
+            { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe))) : null,
+      ...[['Your team', p => side(p) !== 'enemy'], ['Enemy team', p => side(p) === 'enemy']].map(([title, keep]) => el('section', {}, el('h2', {}, title), table(columns, m.players.filter(keep), { mark: p => p.me }))), redraw];
   },
 };
+
+function teamDamage(series, end, mine) {
+  const lines = [[mine, COLORS.ally], [1 - mine, COLORS.enemy]].filter(([team]) => series[team]?.length);
+  if (!lines.length || !end) return null;
+  const W = 1000, H = 220, L = 60, B = 26, top = Math.max(...lines.map(([team]) => series[team].at(-1)[1]));
+  const x = t => L + t / end * (W - L - 12), y = v => 12 + (1 - v / top) * (H - B - 12);
+  return svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Damage each team took, added up over the match' },
+    [0, .5, 1].map(f => [svg('line', { x1: L, x2: W - 12, y1: y(top * f), y2: y(top * f), stroke: COLORS.line }), svg('text', { x: L - 8, y: y(top * f) + 4, 'text-anchor': 'end', fill: COLORS.soft, 'font-size': 12 }, num(top * f))]),
+    Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => svg('text', { x: x(i * 60), y: H - 8, 'text-anchor': 'middle', fill: COLORS.soft, 'font-size': 12 }, clock(i * 60))),
+    lines.map(([team, color]) => svg('path', { d: `M${x(0)},${y(0)}` + series[team].map(([t, v]) => `H${x(t)}V${y(v)}`).join('') + `H${x(end)}`, fill: 'none', stroke: color, 'stroke-width': 2 })));
+}
 
 function health(me, m) {
   const W = 1000, H = 220, L = 52, B = 26, top = Math.max(...me.health.map(h => h[1])), end = m.duration_s;
