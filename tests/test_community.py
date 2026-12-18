@@ -131,7 +131,7 @@ class Builds(unittest.TestCase):
 
     def test_top_builds(self):
         listed = self.found["tanks"]
-        self.assertEqual({b["tank"] for b in listed}, {"Blink", "Burn", "CanOpener"})
+        self.assertEqual({b["tank"] for b in listed}, {"Blink", "Burn", "Brawler"})
         self.assertTrue(all(b["rank"] <= community.TOP_BUILDS and b["players"] > 0 for b in listed))
         first = next(b for b in listed if b["tank"] == "Blink" and b["rank"] == 1)
         self.assertIn("VulnBreaker", first["components"])
@@ -263,8 +263,9 @@ class Refresh(unittest.TestCase):
         self.assertEqual(seen[0][1], f"TyrUpStats/{community.__version__} (personal stats app)")
         self.assertEqual(seen[0][2], 15)
         self.assertTrue(all(u.startswith("https://") for u in community.URLS))
-        self.assertFalse(any(u.startswith("https://tyrstats.com/vehicles?maps=" + n) for n in ("8", "12")
-                             for u in community.URLS if u.endswith(("=8", "=12"))))
+        self.assertNotIn(community.VEHICLES + "?maps=8", community.URLS)
+        self.assertNotIn(community.VEHICLES + "?maps=12", community.URLS)
+        self.assertEqual(len(community.URLS), 15)
 
     def test_damaged_cache_file_reads_as_empty(self):
         (self.dir / "community").mkdir()
