@@ -338,6 +338,53 @@ const views = {
         data.games, { open: r => show('match', r.match_id), can: r => r.detail }) : el('div', { class: 'empty' }, 'No finished matches yet.'))];
   },
 
+  async insights() {
+    const o = await get('/api/insights');
+    if (!o || !o.games) return [el('section', {}, el('h2', {}, 'Insights'), el('div', { class: 'empty' }, 'Play a few matches with replays on, and patterns show up here.'))];
+    const tile = (label, value, note) => el('div', {}, el('strong', {}, value), el('span', {}, label), note ? el('small', {}, note) : null);
+    const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt;
+    const rateOf = r => r.rate == null ? '–' : pct(r.rate);
+    const versus = (a, b) => a.rate == null || b.rate == null ? '' : `${a.rate >= b.rate ? '+' : '−'}${Math.round(Math.abs(a.rate - b.rate) * 100)} points`;
+    const share = v => el('span', { class: 'share' }, el('i', { style: `width:${Math.round(v * 100)}%` }), pct(v));
+    const LABELS = { tilt: 'After a loss', sessions: 'Through a session', squad: 'Squad or solo', alone: 'Dying alone', first: 'First kill', threat: 'Biggest threat', nemesis: 'Nemesis', keystone: 'Main talent matchup' };
+    return [
+      el('section', {}, el('h1', {}, 'Insights'), el('p', {}, `From ${games(o.games)}. Patterns need at least 5 games behind them before they show, and every number says how many games it rests on. These are patterns, not proof of cause.`),
+        o.findings.length ? el('div', { class: 'findings' }, o.findings.map(([kind, text]) => el('div', { class: 'finding' }, el('b', {}, LABELS[kind] ?? kind), el('p', {}, text))))
+          : el('div', { class: 'empty' }, 'Nothing stands out yet. Findings appear as more matches come in.')),
+      el('section', {}, el('h2', {}, 'Form'), el('div', { class: 'tiles six' },
+        tile('Current streak', s.current ? `${s.current} ${s.current_won ? 'won' : 'lost'}` : '–'), tile('Longest winning run', s.longest_win || '–'), tile('Longest losing run', s.longest_loss || '–'),
+        tile('Last 10 known', rateOf(p.last_ten), `${p.last_ten.games} with a result`), tile('This week', rateOf(p.this_week), `${p.this_week.games} games`),
+        tile('Week before', rateOf(p.last_week), p.last_week.games ? `${p.last_week.games} games` : 'no games'))),
+      h ? el('section', {}, el('h2', {}, 'How you fight'), el('p', {}, `Averages over the reviews of your last ${games(h.matches)} with a replay. Open any match for its own breakdown.`),
+        el('div', { class: 'tiles six' }, tile('Damage taken', num(h.taken), 'per match'), tile('Time alive', pct(h.alive_share), 'of each match'),
+          tile('Nearest teammate', h.ally_gap_m == null ? '–' : `${Math.round(h.ally_gap_m)} m`, 'on average'), tile('Deaths far from help', `${h.died_alone} of ${h.died}`, 'over 120 m from a teammate'),
+          tile('After the first hit', h.lasted_after_first_hit == null ? '–' : `${Math.round(h.lasted_after_first_hit)} s`, 'until you died'), tile('Fights', `${h.fights_ahead} ahead, ${h.fights_behind} behind`, `of ${h.fights}`)),
+        el('div', { class: 'two', style: 'margin-top:20px' },
+          el('div', {}, el('h3', {}, 'Who hurts you'), table([{ head: 'Likely source', cell: x => x[0] }, { head: 'Share of damage you take', cell: x => share(x[1]) }], h.taken_by)),
+          el('div', {}, el('h3', {}, 'The first kill'), table([{ head: 'First kill', cell: x => x[0] }, ...winColumns], [['Your team', h.first_kill.ours], ['Enemy team', h.first_kill.theirs]].map(([k, v]) => ({ 0: k, ...v })), {})))) : null,
+      o.keystones.length ? el('section', {}, el('h2', {}, 'Main talents'), el('p', {}, 'Your main talent is in every replay, so this works without saved builds. Open one to see how it does against each enemy tank.'),
+        ...o.keystones.map(k => el('details', { class: 'block' }, el('summary', {}, el('b', {}, `${k.name}`), ` on ${k.tank_name}: ${k.games ? `${rateOf(k)} over ${games(k.games)}` : 'no results yet'}, ${num(k.damage)} damage, ${num(k.blocked)} blocked`),
+          table([{ head: 'Enemy has', cell: x => x.tank }, ...winColumns, { head: 'Your damage', num: true, cell: x => num(x.damage) }], k.against)))) : null,
+      el('section', {}, el('h2', {}, 'Momentum and tilt'), el('p', {}, 'Games that follow within 45 minutes of another, and games by their place in a session.'),
+        table([{ head: '', cell: x => x.name }, ...winColumns, { head: 'Against the other', num: true, cell: x => x.diff }],
+          [{ name: 'After a win', ...t.after_win, diff: versus(t.after_win, t.after_loss) }, { name: 'After a loss', ...t.after_loss, diff: versus(t.after_loss, t.after_win) },
+           { name: 'First three of a session', ...t.first_three, diff: versus(t.first_three, t.later) }, { name: 'Later in a session', ...t.later, diff: versus(t.later, t.first_three) }])),
+      el('section', {}, el('h2', {}, 'Sessions'), el('p', {}, 'A session is a run of games with less than 45 minutes between them.'),
+        table([{ head: 'Started', cell: x => day(x.start) }, { head: 'Games', num: true, cell: x => x.played }, { head: 'Won', num: true, cell: x => x.wins }, { head: 'Lost', num: true, cell: x => x.losses },
+          { head: 'Win rate', num: true, cell: rateOf }, { head: 'Damage', num: true, cell: x => num(x.damage) }], o.sessions)),
+      el('div', { class: 'two' },
+        el('section', {}, el('h2', {}, 'Time of day'), table([{ head: 'Hour', cell: x => `${String(x.hour).padStart(2, '0')}:00` }, ...winColumns], o.times.hours)),
+        el('section', {}, el('h2', {}, 'Day of the week'), table([{ head: 'Day', cell: x => x.day }, ...winColumns], o.times.days),
+          el('h2', { style: 'margin-top:24px' }, 'Match length'), table([{ head: 'Length', cell: x => x.band }, ...winColumns], o.lengths))),
+      el('section', {}, el('h2', {}, 'Kills and deaths'), el('p', {}, `From replays: you died ${o.killers.deaths} times and got ${o.killers.kills} kills.`),
+        el('div', { class: 'two' },
+          el('div', {}, el('h3', {}, 'What kills you'), table([{ head: 'Tank', cell: x => x[0] }, { head: 'Times', num: true, cell: x => x[1] }], o.killers.killed_by_tank.slice(0, 8)),
+            el('h3', { style: 'margin-top:20px' }, 'Who kills you'), table([{ head: 'Player', cell: x => x[0] }, { head: 'Times', num: true, cell: x => x[1] }], o.killers.killed_by_player.slice(0, 8))),
+          el('div', {}, el('h3', {}, 'What you kill'), table([{ head: 'Tank', cell: x => x[0] }, { head: 'Times', num: true, cell: x => x[1] }], o.killers.you_killed_tank.slice(0, 8)),
+            el('h3', { style: 'margin-top:20px' }, 'Squad or solo'), table([{ head: '', cell: x => x.name }, ...winColumns], [{ name: 'In a squad', ...o.squad.squad }, { name: 'Alone', ...o.squad.solo }])))),
+    ];
+  },
+
   async match(id) {
     const m = await get('/api/match', { id }), r = m.review, me = m.players.find(p => p.me), you = r.me;
     const side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy', byName = new Map(m.players.map(p => [p.name, p]));

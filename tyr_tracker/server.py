@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, builds, gamedata, importer
+from . import __version__, analytics, builds, gamedata, importer, insights
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -70,6 +70,8 @@ def answer(store, path, query, saved=None):
             for item in found["review"]["fights"] + found["review"]["hits"]:
                 item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
         return {**found, "fit": fit}
+    if path == "/api/insights":
+        return insights.everything(store.db, me) if me else None
     if path == "/api/my-builds":
         return analytics.my_builds(store, me)
     if path == "/api/catalog":
