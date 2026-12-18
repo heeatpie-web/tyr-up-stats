@@ -1,4 +1,5 @@
 """Read-only statistics for the dashboard. Every rate comes with its game count."""
+import copy
 import json
 import math
 import re
@@ -302,10 +303,24 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
             "dealt": dealt_at[:3000], "taken": taken_at[:3000]}
 
 
+_reviews = {}  # (match_id, me, replay, winner) -> match with review; a replay never changes once saved
+
+
 def match(db, me, match_id):
     row = db.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
     if not row:
         return None
+    key = (match_id, me, row["replay_sha256"], row["winning_team"])
+    if key in _reviews:
+        return copy.deepcopy(_reviews[key])
+    found = _match(db, me, match_id, row)
+    if len(_reviews) > 300:
+        _reviews.clear()
+    _reviews[key] = found
+    return copy.deepcopy(found)
+
+
+def _match(db, me, match_id, row):
     parts = {}
     for r in db.execute("SELECT b.name, kind, part, p.tank FROM build_parts b LEFT JOIN match_players p"
                         " USING (match_id, name) WHERE match_id = ?", (match_id,)):
