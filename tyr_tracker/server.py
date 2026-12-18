@@ -233,6 +233,14 @@ def health(store, saved=None):
             "recent_without_replay": one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 20) l"
                                          " WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)"),
             "recent": min(20, one("SELECT COUNT(*) FROM log_matches")),
+            # The days those were played, newest first, so the warning can name them.
+            "missing_days": [r[0] for r in store.db.execute(
+                "SELECT substr(started_at, 1, 10) AS day FROM (SELECT match_id, started_at FROM log_matches ORDER BY started_at DESC LIMIT 20) l"
+                " WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id) GROUP BY day ORDER BY day DESC")],
+            "newest_replay": store.db.execute("SELECT MAX(started_at) FROM matches WHERE replay_sha256 IS NOT NULL").fetchone()[0],
+            # Is replay saving working now? Your newest logged match has a replay.
+            "latest_has_replay": bool(one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 1) l"
+                                          " WHERE EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)")),
             "replay_count": importer.replay_count_setting(saved),
             "last_check": store.setting("last_check")}
 
