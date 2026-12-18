@@ -120,6 +120,11 @@ class Store:
             self._save_detail(match)
         return True
 
+    def forget_log_matches(self, match_ids):
+        """Drop log rows for custom games, which don't count."""
+        with self.db:
+            self.db.executemany("DELETE FROM log_matches WHERE match_id = ?", [(m,) for m in match_ids])
+
     def save_log_matches(self, found):
         """Matches known from the game's log. Returns how many were new."""
         count = lambda: self.db.execute("SELECT COUNT(*) FROM log_matches").fetchone()[0]

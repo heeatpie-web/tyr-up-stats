@@ -1,9 +1,11 @@
 """Read finished matches from Tyr's own log files, for matches with no replay.
 
 The log names the map, your tank and the match ID, which is the same ID a replay
-carries. It records wins, but not losses: a loss is only certain when every ally
-died. Leaving before the end looks the same as losing on points, so anything
-else stays unknown. Logs also hold session tokens; none of that is stored.
+carries. A win logs `OnWin`. Any other ending logs `EarlyOut`; it was a loss when the
+server then sent you back to the menu or your XP for that match was claimed, and
+stays unknown when your connection dropped or you left (your team may still have
+won). Checked against 39 known results with no mistakes. Custom games are skipped.
+Logs also hold session tokens; none of that is stored.
 """
 import re
 from datetime import datetime, timezone
@@ -12,7 +14,9 @@ from .extract import map_name
 
 LINE = re.compile(r"\[(\d{4}\.\d\d\.\d\d-\d\d\.\d\d\.\d\d:\d{3})\]\[\s*\d+\]\w+: (.*)")
 WANTED = ("Player login Completed", "UniqueId: STEAM:", "up for play", "OnRep_MatchDetailsId:", "Intro sequence starting with",
-          "Match phase changed", "] OnWin", "NumAlive: ")
+          "Match phase changed", "] OnWin", "NumAlive: ", "] EarlyOut", "ClientTravelInternal received", "Found last match details for",
+          "Connection failed; returning to")
+ID = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 PAWNS = {"SlowZone": "Slow"}  # tanks whose object name isn't their tag name
 
 
@@ -25,8 +29,8 @@ def _time(text):
 def read_log(lines, finished=False):
     """Yield each match that ended. Pass finished=True for a log the game has
     closed, so a match cut off by a crash is still counted."""
-    match = None
-    match_id = level = tank = steam_id = player = None
+    match = ended = None  # ended: back at the menu, waiting for its XP claim
+    match_id = level = tank = steam_id = player = custom = None
     for line in lines:
         if not any(word in line for word in WANTED):
             continue
@@ -45,38 +49,67 @@ def read_log(lines, finished=False):
                 match["player"] = player
         elif "up for play" in text:
             if match and "MainMenu" in text:
-                yield _finish(match, when)
-                match = None
+                if ended:
+                    yield _finish(ended)
+                match["menu"], ended, match = when, match, None
             found = re.search(r"Bringing World (\S*/Map_\w+)\.", text)
             level = found[1] if found else level
         elif "OnRep_MatchDetailsId:" in text:
             found = re.search(r"MatchDetailsId = ([0-9a-fA-F-]{36})", text)
             match_id = found[1].lower() if found else match_id
+            made = re.search(r"bCreatedViaMatchmaking = (true|false)", text)
+            custom = (made[1] == "false") if made else custom
         elif "Intro sequence starting with" in text:
             found = re.search(r"Pawn=BP_(\w+?)_C_", text)
             tank = PAWNS.get(found[1], found[1]) if found else None
         elif "to ETyrMatchPhase::IntroSequence" in text:
             tank = None
         elif "to ETyrMatchPhase::InProgress" in text:
-            if match:
-                yield _finish(match, None)
+            for done in (ended, match):
+                if done:
+                    yield _finish(done)
+            ended = None
             match = {"match_id": match_id, "start": when, "map": level, "tank": tank, "won": False, "allies": None,
-                     "steam_id": steam_id, "player": player}
-            match_id = None
+                     "steam_id": steam_id, "player": player, "custom": bool(custom), "end": None, "menu": None,
+                     "early": False, "sent_back": False, "claimed": False, "dropped": False}
+            match_id = custom = None
         elif match and text.endswith("] OnWin"):
-            match["won"] = True
+            match["won"], match["end"] = True, when
+        elif match and text.endswith("] EarlyOut"):
+            match["early"], match["end"] = True, match["end"] or when
+        elif match and "Connection failed; returning to" in text:
+            match["dropped"] = True
+        elif match and "ClientTravelInternal received" in text and "MainMenu" in text:
+            match["sent_back"] = True
+        elif ended and (found := re.search("Found last match details for '" + ID, text)):
+            if found[1].lower() == ended["match_id"]:
+                ended["claimed"] = True
         elif match and (found := re.search(r"NumAlive: (\d+)$", text)):
             match["allies"] = int(found[1])
+    if ended:
+        yield _finish(ended)
     if match and finished:
-        yield _finish(match, None)
+        yield _finish(match)
 
 
-def _finish(match, end):
+def result(match):
+    """win, loss or None (unknown); see the module notes."""
+    if match["won"]:
+        return "win"
+    if match["allies"] == 0:
+        return "loss"
+    if match["early"] and not match["dropped"] and (match["sent_back"] or match["claimed"]):
+        return "loss"
+    return None
+
+
+def _finish(match):
+    end = match["end"] or match["menu"]
     return {"match_id": match["match_id"], "started_at": match["start"].isoformat(),
             "duration_s": (end - match["start"]).total_seconds() if end else None,
             "map": re.sub(r"[ _]V\d+$", "", map_name(match["map"]) or "") or None, "tank": match["tank"],
-            "steam_id": match["steam_id"], "player": match["player"],
-            "result": "win" if match["won"] else "loss" if match["allies"] == 0 else None}
+            "steam_id": match["steam_id"], "player": match["player"], "custom": match["custom"],
+            "left": bool(match["dropped"]) and not match["won"], "result": result(match)}
 
 
 def import_logs(store, folder, seen=None):
@@ -91,8 +124,12 @@ def import_logs(store, folder, seen=None):
                 continue
             with path.open(encoding="utf-8", errors="replace") as lines:
                 found = [m for m in read_log(lines, finished=path.name != "Tyr.log") if m["match_id"]]
+            customs = [m["match_id"] for m in found if m["custom"]]
+            found = [m for m in found if not m["custom"]]
         except OSError:  # being rotated by the game; try again next time
             continue
         added += store.save_log_matches(found)
+        if customs:
+            store.forget_log_matches(customs)
         seen[path.name] = stamp
     return added

@@ -23,6 +23,13 @@ def game(number, *events, pawn="SlowZone", who="1", end="/Game/Maps/MainMenu.Mai
 
 WIN = "LogBlueprintUserMessages: [BP_GameInstanceBase_C_1] OnWin"
 ALIVE = "LogBlueprintUserMessages: [Default__GC_OnDeathAlly_Static_C] NumAlive: {}"
+EARLY = "LogBlueprintUserMessages: [BP_GameInstanceBase_C_1] EarlyOut"
+BACK = "LogNet: Browse: ClientTravelInternal received: URL='MainMenu' extra"
+DROP = "LogNet: Connection failed; returning to Entry"
+
+
+def claim(number):
+    return [f"[2026.12.12-{number:02}.30.00:000][  1]LogTyrProgression: X::HandleClaimMatchesResponse: Found last match details for '{ID.format(number)}', setting Hasbeenclaimed = true\n"]
 
 
 class GameLog(unittest.TestCase):
@@ -48,7 +55,19 @@ class GameLog(unittest.TestCase):
     def test_map_tank_and_duration(self):
         match, = read_log(game(1, WIN))
         self.assertEqual((match["map"], match["tank"], match["duration_s"], match["match_id"]),
-                         ("Core", "Slow", 3, ID.format(1)))
+                         ("Core", "Slow", 1, ID.format(1)))  # ends at the result, not the menu
+
+    def test_early_out_is_a_loss_only_when_the_match_really_finished(self):
+        self.assertEqual(self.results(game(1, EARLY, BACK) + game(2, EARLY) + claim(2) + game(3, DROP, EARLY) + claim(3) + game(4, EARLY), finished=True),
+                         ["loss", "loss", None, None])
+        dropped = list(read_log(game(1, DROP, EARLY), finished=True))[0]
+        self.assertTrue(dropped["left"])
+
+    def test_custom_games_are_marked(self):
+        lines = game(1, WIN)
+        lines[2] = lines[2].replace("bCreated = true", "bCreatedViaMatchmaking = false")
+        self.assertTrue(list(read_log(lines))[0]["custom"])
+        self.assertFalse(list(read_log(game(2, WIN)))[0]["custom"])
 
     def test_running_match_waits_until_it_ends(self):
         self.assertEqual(self.results(game(1, WIN, end=None)), [])
