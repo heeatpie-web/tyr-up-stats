@@ -4,6 +4,8 @@
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+// Full path, so a program planted next to the app can't stand in for it.
+const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const RATE = 22050;
 
@@ -39,7 +41,7 @@ function play(folder, won, style, volume) {
   fs.writeFileSync(file, wav(won, style, volume));
   // The path goes in through the environment, never pasted into the command text.
   const script = '(New-Object System.Media.SoundPlayer $env:TYR_CHIME).PlaySync()';
-  return new Promise(done => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+  return new Promise(done => execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script],
     { windowsHide: true, timeout: 10_000, env: { ...process.env, TYR_CHIME: file } }, error => done(!error)));
 }
 

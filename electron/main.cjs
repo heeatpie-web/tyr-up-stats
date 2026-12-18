@@ -17,7 +17,7 @@ const UPDATE_EVERY = 4 * 60 * 60 * 1000;
 const HUD_LOOK = 30 * 1000, HUD_REST = 4 * 60 * 1000, HUD_IDLE = 2 * 60 * 1000;
 const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, dataDir: null, trayNoticeShown: false };
 
-let window, tray, backend, port, quitting = false, restarts = 0;
+let window, tray, backend, port, token, quitting = false, restarts = 0;
 let update = { state: 'idle' };
 
 const configPath = () => path.join(app.getPath('userData'), 'desktop.json');
@@ -55,7 +55,12 @@ function startBackend() {
     child.stdin.on('error', () => {});
     child.stderr.on('data', text => log(`backend: ${String(text).trim()}`));
     readline.createInterface({ input: child.stdout }).on('line', line => {
-      try { port = JSON.parse(line).port; clearTimeout(timer); resolve(); } catch { log(`backend: ${line}`); }
+      let found;
+      try { found = JSON.parse(line); } catch { log(`backend: ${line}`); return; }
+      ({ port, token } = found); clearTimeout(timer);
+      // The page sends the backend's key as a cookie; other programs on this PC don't have it.
+      session.defaultSession.cookies.set({ url: address(), name: 'tyr_token', value: token, httpOnly: true, sameSite: 'strict' })
+        .then(resolve, error => { log(`cookie: ${error.message}`); resolve(); });
     });
     child.on('exit', code => {
       clearTimeout(timer);
@@ -79,6 +84,8 @@ function stopBackend() {
   });
 }
 const address = () => `http://127.0.0.1:${port}/`;
+// Calls to our own backend from here carry its key.
+const api = (url, options = {}) => fetch(url, { ...options, headers: { ...(options.headers ?? {}), 'X-Tyr-Token': token } });
 async function restart() {
   await stopBackend();
   await startBackend();
@@ -95,12 +102,14 @@ function showWindow() {
   if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); return; }
   window = new BrowserWindow({
     width: 1440, height: 960, minWidth: 720, minHeight: 520, icon: ICON, title: 'Tyr Up Stats', backgroundColor: '#0b1113', show: false, autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: !app.isPackaged },
   });
   window.once('ready-to-show', () => window?.show());
   // The window only ever shows our own page.
   window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(address())) event.preventDefault(); });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-redirect', (event, url) => { if (!url.startsWith(address())) event.preventDefault(); });
+  window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => { log(`page stopped: ${details.reason}`); if (!quitting) window?.loadURL(address()); });
   window.on('close', event => {
     if (quitting || !config.keepRunning) return;
@@ -163,7 +172,7 @@ async function pickUpBuild() {
   if (code === lastCode || code.length > 10_000 || !/^TYR01_[\w=-]+$/.test(code)) return;
   lastCode = code;
   try {
-    const answer = await fetch(`${address()}api/builds/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ text: code, source: 'Exported from Tyr' }) });
+    const answer = await api(`${address()}api/builds/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ text: code, source: 'Exported from Tyr' }) });
     const result = await answer.json(), text = result.added ? 'Saved the build you exported' : result.repeated ? 'You already have that build' : 'That build code couldn\'t be read';
     if (window) window.webContents.send('build', text);
     else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
@@ -175,16 +184,16 @@ async function pickUpBuild() {
 // scores of the icons found. No picture is kept or sent anywhere.
 const icons = new Map(); // icon size -> grey icons, made once per screen size
 let reading = false;
-const tyrRunning = () => new Promise(done => execFile('tasklist', ['/FI', 'IMAGENAME eq TyrClient-Win64-Shipping.exe', '/NH', '/FO', 'CSV'],
+const tyrRunning = () => new Promise(done => execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe'), ['/FI', 'IMAGENAME eq TyrClient-Win64-Shipping.exe', '/NH', '/FO', 'CSV'],
   { windowsHide: true }, (error, out) => done(!error && /TyrClient-Win64-Shipping/i.test(out))));
 async function iconsFor(width, height) {
   const sizes = hud.boxes(width, height), key = `${width}x${height}`;
   if (icons.has(key)) return icons.get(key);
-  const catalog = await (await fetch(`${address()}api/catalog`)).json(), made = { ammo: {}, components: {} };
+  const catalog = await (await api(`${address()}api/catalog`)).json(), made = { ammo: {}, components: {} };
   for (const kind of Object.keys(made)) {
     const size = sizes.find(box => box.kind === kind).size;
     for (const [name, item] of Object.entries(catalog[kind])) {
-      const answer = await fetch(`${address()}img/${kind}/${item.id}.png`);
+      const answer = await api(`${address()}img/${kind}/${item.id}.png`);
       if (!answer.ok) continue;
       const image = nativeImage.createFromBuffer(Buffer.from(await answer.arrayBuffer())).resize({ width: size, height: size, quality: 'best' });
       made[kind][name] = hud.icon(image.toBitmap(), size);
@@ -228,7 +237,7 @@ async function readHud() {
   const shot = full.crop(area), { width, height } = shot.getSize();
   const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
   if (!slots) return false;  // no HUD showing
-  await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
   return true;
 }
 
@@ -256,9 +265,9 @@ let knownMatches = null;
 async function watchMatches() {
   if (!port) return;
   try {
-    const status = await (await fetch(`${address()}api/status`)).json();
+    const status = await (await api(`${address()}api/status`)).json();
     if (knownMatches !== null && status.matches > knownMatches) {
-      const l = status.latest, s = await (await fetch(`${address()}api/settings`)).json();
+      const l = status.latest, s = await (await api(`${address()}api/settings`)).json();
       const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}` : 'A new match was imported';
       chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).catch(() => {});
       if (window) window.webContents.send('match', text);
@@ -337,6 +346,8 @@ else {
   app.whenReady().then(async () => {
     loadConfig();
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+    if (app.isPackaged) Menu.setApplicationMenu(null);
     await startBackend();
     makeTray();
     prepareUpdater();

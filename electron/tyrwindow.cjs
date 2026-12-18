@@ -8,6 +8,8 @@
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+// Full path, so a program planted next to the app can't stand in for it.
+const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const PROCESS = 'TyrClient-Win64-Shipping';
 const SCRIPT = `
@@ -35,7 +37,7 @@ $o = New-Object TyrWin+P; [void][TyrWin]::ClientToScreen($h, [ref]$o)
 
 /** { x, y, width, height, front } in physical pixels, or null when Tyr has no visible window. */
 function clientRect() {
-  return new Promise(done => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT],
+  return new Promise(done => execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', SCRIPT],
     { windowsHide: true, timeout: 15_000 }, (error, out) => {
       const m = !error && /^(-?\d+),(-?\d+),(\d+),(\d+),([01])/m.exec(String(out));
       done(m ? { x: +m[1], y: +m[2], width: +m[3], height: +m[4], front: m[5] === '1' } : null);

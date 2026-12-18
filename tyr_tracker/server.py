@@ -1,5 +1,6 @@
 """Local dashboard: a small read-only web server on this PC, plus its window."""
 import json
+import secrets
 import os
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import threading
 import webbrowser
 from datetime import datetime, timezone
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -206,17 +208,41 @@ def health(store, saved=None):
             "last_check": store.setting("last_check")}
 
 
-def make_server(db_path, port=PORT, saved=None):
+def make_server(db_path, port=PORT, saved=None, token=None):
+    """token: when given, /api/ answers only requests carrying it (the app's cookie or the
+    X-Tyr-Token header), so other programs on this PC can't read or change your data."""
     class Handler(BaseHTTPRequestHandler):
+        timeout = 15  # a client that stops sending can't hold a thread for ever
+
         def local(self):
             # Other websites must not be able to read this through the browser.
             return self.headers.get("Host") in (f"127.0.0.1:{self.server.server_port}",
                                                 f"localhost:{self.server.server_port}")
 
+        def allowed(self):
+            if not token:
+                return True
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie") or "")
+            except Exception:
+                return False
+            given = self.headers.get("X-Tyr-Token") or (cookies["tyr_token"].value if "tyr_token" in cookies else "")
+            return secrets.compare_digest(given.encode(), token.encode())
+
         def do_GET(self):
             if not self.local():
                 return self.reply(403, b"", "text/plain")
             url = urlsplit(self.path)
+            if url.path == "/" and token and secrets.compare_digest(parse_qs(url.query).get("token", [""])[0].encode(), token.encode()):
+                # Browser mode opens /?token=...: keep it as a cookie and drop it from the address.
+                self.send_response(303)
+                self.send_header("Set-Cookie", f"tyr_token={token}; HttpOnly; SameSite=Strict; Path=/")
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            if url.path.startswith("/api/") and not self.allowed():
+                return self.reply(403, b"", "text/plain")
             if url.path in FILES:
                 name, kind = FILES[url.path]
                 return self.reply(200, (WEB / name).read_bytes(), kind)
@@ -228,10 +254,13 @@ def make_server(db_path, port=PORT, saved=None):
 
         def do_POST(self):
             # A page on another site can't add this header without our permission.
-            if not self.local() or self.headers.get("X-Tyr-Up-Stats") != "1":
+            if not self.local() or self.headers.get("X-Tyr-Up-Stats") != "1" or not self.allowed():
                 return self.reply(403, b"", "text/plain")
-            size = int(self.headers.get("Content-Length") or 0)
-            if size > MAX_BODY:
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self.reply(400, b"", "text/plain")
+            if size < 0 or size > MAX_BODY:
                 return self.reply(413, b"", "text/plain")
             try:
                 body = json.loads(self.rfile.read(size) or b"{}")
@@ -262,7 +291,8 @@ def make_server(db_path, port=PORT, saved=None):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none';"
+                             " base-uri 'none'; form-action 'none'; object-src 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -296,9 +326,10 @@ def exit_with_parent():
 
 def serve(data_dir, saved, port=0, watch=True):
     """For the desktop app: print the address as one JSON line, then serve."""
-    server = make_server(data_dir / "tyr.db", port, saved)
+    token = secrets.token_urlsafe(32)
+    server = make_server(data_dir / "tyr.db", port, saved, token)
     watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
-    print(json.dumps({"port": server.server_port, "watching": watcher is not None}), flush=True)
+    print(json.dumps({"port": server.server_port, "token": token, "watching": watcher is not None}), flush=True)
     server.serve_forever()
 
 
@@ -310,8 +341,9 @@ def find_edge():
 
 def run(data_dir, saved, window=True, watch=True):
     """Without the desktop app: serve until the browser window closes."""
-    server = make_server(data_dir / "tyr.db", saved=saved)
-    url = f"http://127.0.0.1:{server.server_port}/"
+    token = secrets.token_urlsafe(32)
+    server = make_server(data_dir / "tyr.db", saved=saved, token=token)
+    url = f"http://127.0.0.1:{server.server_port}/?token={token}"
     watcher = start_watcher(data_dir, saved) if watch else None
     try:
         edge = find_edge() if window else None
@@ -320,7 +352,7 @@ def run(data_dir, saved, window=True, watch=True):
             subprocess.run([edge, f"--app={url}", f"--user-data-dir={(data_dir / 'window').resolve()}",
                             "--no-first-run", "--window-size=1440,960"])
         else:
-            print(f"Dashboard: {url}  (Ctrl+C to stop)", flush=True)
+            print(f"Dashboard: http://127.0.0.1:{server.server_port}/  (opening it in your browser; Ctrl+C to stop)", flush=True)
             if window:
                 webbrowser.open(url)
             server.serve_forever()

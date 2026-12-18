@@ -86,7 +86,18 @@ class Dashboard(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         with urllib.request.urlopen(base + "/api/overview") as reply:
             self.assertEqual(json.load(reply)["total"]["wins"], 1)
-        for request, status in ((base + "/api/match?id=none", 404), (base + "/../store.py", 404),
+        locked = make_server(self.path, port=0, saved=Path("nowhere"), token="secret")
+        threading.Thread(target=locked.serve_forever, daemon=True).start()
+        self.addCleanup(locked.server_close)
+        self.addCleanup(locked.shutdown)
+        other = f"http://127.0.0.1:{locked.server_port}"
+        with urllib.request.urlopen(urllib.request.Request(other + "/api/overview", headers={"X-Tyr-Token": "secret"})) as reply:
+            self.assertEqual(reply.status, 200)
+        with urllib.request.urlopen(urllib.request.Request(other + "/api/overview", headers={"Cookie": "tyr_token=secret"})) as reply:
+            self.assertEqual(reply.status, 200)
+        for request, status in ((other + "/api/overview", 403), (urllib.request.Request(other + "/api/overview", headers={"X-Tyr-Token": "wrong"}), 403),
+                                (urllib.request.Request(base + "/api/me", data=b"{}", headers={"X-Tyr-Up-Stats": "1", "Content-Length": "-1"}), 413),
+                                (base + "/api/match?id=none", 404), (base + "/../store.py", 404),
                                 (urllib.request.Request(base + "/api/overview", headers={"Host": "evil.example"}), 403)):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(request)
