@@ -55,22 +55,25 @@ def hits(players, deaths, tracks):
             if after >= before:
                 continue
             where = tracks.at(p["name"], t)
-            source, gap = None, None
+            source, gap, there_at = None, None, None
             if where:
                 for q in players:
                     if q["team"] == p["team"] or not alive(q["name"], t - 1):
                         continue
                     there = tracks.at(q["name"], t)
                     if there and (d := distance(where, there)) <= REACH and (gap is None or d < gap):
-                        source, gap = q["name"], d
+                        source, gap, there_at = q["name"], d, there
             out.append({"t": t, "victim": p["name"], "team": team[p["name"]], "amount": before - after,
                         "x": where[0] if where else None, "y": where[1] if where else None,
-                        "source": source, "source_tank": tank.get(source), "range": round(gap) if gap else None})
+                        "source": source, "source_tank": tank.get(source), "range": round(gap) if gap else None,
+                        "from": [round(there_at[0]), round(there_at[1])] if there_at else None})
     # A kill names its killer exactly; give the killing blow to them.
     for d in deaths:
         for h in out:
             if h["victim"] == d["victim"] and abs(h["t"] - d["t"]) <= 1.5 and d["killer"] in team:
                 h["source"], h["source_tank"], h["exact"] = d["killer"], tank.get(d["killer"]), True
+                there = tracks.at(d["killer"], h["t"])
+                h["from"] = [round(there[0]), round(there[1])] if there else None
     return sorted(out, key=lambda h: h["t"])
 
 

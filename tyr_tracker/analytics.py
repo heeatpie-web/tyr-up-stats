@@ -222,6 +222,27 @@ def death_map(db, me, map_name, fit=None, tank=None):
                               key=lambda s: (-s["me"], -s["seconds"], s["square"]))}
 
 
+def team_map(db, me, map_name, tank=None, limit=60):
+    """Across your matches on one map, from each match review: where the two teams
+    were in contact, where you took damage and from where, and where fights were."""
+    ids = [r["match_id"] for r in db.execute(
+        f"SELECT m.match_id FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
+        f" WHERE m.map = ? AND {REAL_MATCH} AND (? IS NULL OR p.tank = ?) ORDER BY m.started_at DESC LIMIT ?",
+        (me, map_name, tank or None, tank or None, limit))]
+    contact, hurt, fought = [], [], []
+    for match_id in ids:
+        found = match(db, me, match_id)
+        if not found or not found.get("review"):
+            continue
+        r, me_name = found["review"], next((p["name"] for p in found["players"] if p["me"]), None)
+        contact += [[round(x), round(y)] for _, x, y in r["contacts"][::2]]
+        hurt += [{"x": round(h["x"]), "y": round(h["y"]), "amount": h["amount"], "tank": tanks.display_name(h["source_tank"]) if h["source_tank"] else None,
+                  "from": h.get("from"), "exact": bool(h.get("exact")), "match_id": match_id}
+                 for h in r["hits"] if h["victim"] == me_name and h["x"] is not None]
+        fought += [{"x": round(f["x"]), "y": round(f["y"]), "killed": f["killed"], "lost": f["lost"], "match_id": match_id} for f in r["fights"]]
+    return {"matches": len(ids), "contact": contact, "hurt": hurt, "fights": fought}
+
+
 def match(db, me, match_id):
     row = db.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
     if not row:
