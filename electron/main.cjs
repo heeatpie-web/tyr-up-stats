@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
 const HUD_EVERY = 30 * 1000;
-const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, autoBuildOn: true, dataDir: null, trayNoticeShown: false };
+const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, quitting = false, restarts = 0;
 let update = { state: 'idle' };
