@@ -417,7 +417,9 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         el('div', { class: 'tools' }, picker('Map', data.played_maps.map(m => ({ key: m, name: m })), map, m => show('briefing', { map: m })),
           b.tank ? picker('Tank', tankChoices, b.tank, t => show('briefing', { map, tank: t })) : null),
         el('p', {}, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
-        el('div', { class: 'findings' }, b.lines.map(text => el('div', { class: 'finding' }, el('p', {}, text))))),
+        el('div', { class: 'findings' }, b.lines.map(text => el('div', { class: 'finding' }, el('p', {}, text)))),
+        b.build ? el('div', { class: 'tools', style: 'margin-top:14px' }, el('button', { class: 'act main', onclick: () => copy(b.build.code) }, `Copy ${b.build.name}`))
+          : b.tank ? el('p', { class: 'note' }, `No build pick yet: mark the ${b.tank_name} build you run with "I'm using this" on the Builds page, or turn on HUD reading in Settings, and briefings will pick one once it has 3 games with a result.`) : null),
       pos ? el('section', {}, el('h2', {}, `Where ${b.tank_name} does well`),
         el('p', {}, `From every ${b.tank_name} in your replays on ${map}: ${pos.matches} ${pos.matches === 1 ? 'match' : 'matches'}, ${pos.players} ${pos.players === 1 ? 'driver' : 'drivers'}. Squares in your team's colour dealt more damage than they took a minute; squares in the enemy colour took more. Only squares with at least a minute of driving count.`),
           b.fit?.approx ? el('p', { class: 'note' }, 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so squares may be off by up to half a square.') : null,

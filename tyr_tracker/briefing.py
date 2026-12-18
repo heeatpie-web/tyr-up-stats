@@ -1,6 +1,6 @@
 """Briefings: what your matches say about a map before you play it, and a short
 read-out of one match after it. Every line says how much it rests on."""
-from . import analytics, gamedata, tanks, tips
+from . import analytics, builds, gamedata, tanks, tips
 from .analytics import REAL_MATCH, square, summarise, time_spent
 
 ENOUGH = 3  # games before a tank or square is worth naming
@@ -45,6 +45,27 @@ def pick(games, every):
         key = max(usual, key=lambda k: usual[k]["winrate"])
         return {"tank": key, "name": tanks.display_name(key), "why": f"too few of your own games, so the community's best ({_pct(usual[key]['winrate'])} over {usual[key]['games']} games)"}
     return None
+
+
+def build_pick(store, me, map_name, tank):
+    """Which saved build to bring: the best record on this map, else anywhere.
+    A build needs ENOUGH counted games with a result."""
+    every = analytics.all_games(store.db, me)
+    for where, games in (("on this map", analytics.keep(every, map_name=map_name)), ("overall", every)):
+        rows = [b for b in builds.saved(store, me, games, summarise) if b["tank"] == tank and b["record"]]
+        scored = [(s, n, b) for b in rows for s, n in [_smoothed_record(b["record"]) or (None, 0)] if s is not None]
+        if scored:
+            score, n, best = max(scored, key=lambda x: (x[0], x[1]))
+            return {"id": best["id"], "name": best["name"], "code": best["code"],
+                    "why": f"best record {where} of your saved {tanks.display_name(tank)} builds ({_pct(score)} adjusted, {n} games with a result)"}
+    return None
+
+
+def _smoothed_record(record):
+    known = record["games"] - record.get("unknown", 0)
+    if known < ENOUGH:
+        return None
+    return (record["wins"] + 1) / (known + 2), known
 
 
 def map_briefing(db, me, map_name, fit, tank=None):

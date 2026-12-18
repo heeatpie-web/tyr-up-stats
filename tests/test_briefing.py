@@ -34,5 +34,13 @@ class MatchSquaresTest(unittest.TestCase):
         self.assertIsNone(briefing.match_squares({"players": [], "duration_s": 1, "review": {"hits": []}}, None))
 
 
+
+class BuildPickTest(unittest.TestCase):
+    def test_needs_enough_results(self):
+        self.assertIsNone(briefing._smoothed_record({"games": 3, "unknown": 1, "wins": 2}))
+        score, known = briefing._smoothed_record({"games": 4, "unknown": 1, "wins": 3})
+        self.assertEqual((round(score, 2), known), (0.8, 3))
+
+
 if __name__ == "__main__":
     unittest.main()

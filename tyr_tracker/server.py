@@ -81,7 +81,11 @@ def answer(store, path, query, saved=None):
         return {**found, "fit": fit, "breakdown": briefing.match_squares(found, fit),
                 "tips": tips.for_tank(codename), "tips_source": tips.SOURCE}
     if path == "/api/briefing":
-        return briefing.map_briefing(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank") or None)
+        found = briefing.map_briefing(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank") or None)
+        found["build"] = briefing.build_pick(store, me, first("map"), found["tank"]) if found["tank"] else None
+        if found["build"]:
+            found["lines"].append(f"Build: {found['build']['name']}, the {found['build']['why']}.")
+        return found
     if path == "/api/status":
         activity = store.setting("activity")
         try:
