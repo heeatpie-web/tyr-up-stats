@@ -86,3 +86,21 @@ class GameLog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProgressTest(unittest.TestCase):
+    def test_keeps_numbers_and_never_ids(self):
+        lines = [
+            "[2026.12.12-21.16.54:626][ 56]LogTyr: Found leaderboard score for user 11111111-2222-3333-4444-555555555555 on Services-Leaderboard-Queue-Solo: Rank 193, Score 1193.00, Tier Services.Leaderboard.Tier.Fourteen",
+            '[2026.12.12-21.24.14:665][615]LogTyr: HandlingRankingUpdates: Processing ranking update: { "userId":"secret", "updates": [ { "ratingUpdate": { "UserId": "secret2", "OldMmr": 1193, "NewMmr": 1172, "MmrChange": -21, "NewTier": "Fourteen", "OldRank": 194, "NewRank": 194, "SeasonBestMMR": 1193 }, "matchId": "402F7180-117D-44A3-B938-54DA89FAE628" } ] }',
+            "[2026.12.13-04.01.53:500][391]LogTyr: HandleTrackableUpdate: Gameplay.Vehicle.Seeker (Gameplay-Vehicle-Seeker-Progression) L7->L12 XP 10000/11000 (snapshot=active)",
+        ]
+        from tyr_tracker import gamelog
+        found = list(gamelog.read_progress(lines))
+        self.assertEqual([kind for _, kind, _ in found], ["rank", "mmr", "tank_xp"])
+        self.assertEqual(found[0][2], {"queue": "Solo", "rank": 193, "score": 1193, "tier": "Fourteen"})
+        self.assertEqual(found[1][2]["change"], -21)
+        self.assertEqual(found[1][2]["match_id"], "402f7180-117d-44a3-b938-54da89fae628")
+        self.assertEqual(found[2][2]["level"], 12)
+        self.assertNotIn("secret", repr(found))
+        self.assertNotIn("11111111", repr(found))

@@ -112,6 +112,52 @@ def _finish(match):
             "left": bool(match["dropped"]) and not match["won"], "result": result(match)}
 
 
+PROGRESS = ("Found leaderboard score for user", "Processing ranking update", "HandleTrackableUpdate:",
+            "Matchmaking Queued Event", "Matchmaking Match Found Event", "matchmaking search_fields (")
+
+
+def _num(pattern, text, kind=int):
+    found = re.search(pattern, text)
+    return kind(found[1]) if found else None
+
+
+def read_progress(lines):
+    """Rank, MMR, tank levels and queue times from the log, as (time, kind, data).
+    Only numbers, tags and match IDs are kept; user, party and clan IDs never are."""
+    queued = party = None
+    for line in lines:
+        if not any(word in line for word in PROGRESS):
+            continue
+        hit = LINE.match(line)
+        if not hit:
+            continue
+        when, text = _time(hit[1]), hit[2]
+        if "Found leaderboard score for user" in text:
+            found = re.search(r" on Services-Leaderboard-Queue-(\w+): Rank (\d+), Score ([\d.]+), Tier Services\.Leaderboard\.Tier\.(\w+)", text)
+            if found:
+                yield when, "rank", {"queue": found[1], "rank": int(found[2]), "score": round(float(found[3])), "tier": found[4]}
+        elif "Processing ranking update" in text:
+            data = {key: _num(rf'"{field}"\s*:\s*(-?\d+)', text) for key, field in
+                    (("old", "OldMmr"), ("new", "NewMmr"), ("change", "MmrChange"), ("old_rank", "OldRank"), ("new_rank", "NewRank"), ("best", "SeasonBestMMR"))}
+            tier = re.search(r'"NewTier"\s*:\s*"(\w+)"', text)
+            match = re.search(r'"matchId"\s*:\s*"' + ID, text)
+            if data["new"] is not None:
+                yield when, "mmr", {**data, "tier": tier[1] if tier else None, "match_id": match[1].lower() if match else None}
+        elif "HandleTrackableUpdate:" in text:
+            found = re.search(r"Gameplay\.Vehicle\.(\w+) \(\S*-Progression\) L(\d+)->L(\d+) XP (\d+)/(\d+)", text)
+            if found:
+                yield when, "tank_xp", {"tank": found[1], "level_from": int(found[2]), "level": int(found[3]), "xp": int(found[4]), "xp_next": int(found[5])}
+        elif "matchmaking search_fields (" in text:
+            party = "(party request)" in text
+        elif "Matchmaking Queued Event" in text:
+            queued = when
+        elif "Matchmaking Match Found Event" in text and queued:
+            found = re.search(ID, text)
+            yield when, "queue", {"wait_s": round((when - queued).total_seconds()), "party": party,
+                                  "match_id": found[1].lower() if found else None}
+            queued = None
+
+
 def import_logs(store, folder, seen=None):
     """Save matches from new or changed logs. Returns how many were new."""
     seen = {} if seen is None else seen
@@ -129,6 +175,11 @@ def import_logs(store, folder, seen=None):
         except OSError:  # being rotated by the game; try again next time
             continue
         added += store.save_log_matches(found)
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                store.save_log_events(read_progress(lines))
+        except OSError:
+            pass
         if customs:
             store.forget_log_matches(customs)
         seen[path.name] = stamp

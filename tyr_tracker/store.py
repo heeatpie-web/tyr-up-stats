@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS log_matches (
   match_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, duration_s REAL,
   map TEXT, tank TEXT, result TEXT, steam_id TEXT);
 CREATE TABLE IF NOT EXISTS accounts (steam_id TEXT PRIMARY KEY, name TEXT, last_seen TEXT);
+CREATE TABLE IF NOT EXISTS log_events (at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (at, kind));
 CREATE TABLE IF NOT EXISTS builds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, tank TEXT NOT NULL,
   name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
@@ -119,6 +120,12 @@ class Store:
                 [(match["match_id"], *(p[k] for k in PLAYER)) for p in match["players"]])
             self._save_detail(match)
         return True
+
+    def save_log_events(self, events):
+        """Rank, MMR, tank XP and queue events from the log; repeats are ignored."""
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO log_events (at, kind, data) VALUES (?,?,?)",
+                                [(when.isoformat(), kind, json.dumps(data)) for when, kind, data in events])
 
     def forget_log_matches(self, match_ids):
         """Drop log rows for custom games, which don't count."""

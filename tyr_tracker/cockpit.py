@@ -3,6 +3,8 @@ grid, badges, match-length buckets and how you do near or away from your team.
 
 While some results are unknown a win rate is a range (see analytics.summarise). To
 compare slices, `mid` takes the middle of that range; every figure keeps its counts."""
+import json
+
 from . import analytics, tanks
 
 WINDOW = 10          # games in each rolling average
@@ -237,3 +239,22 @@ def drill(db, me, kind, key):
     return {"kind": kind, "key": key, "title": title, "games": len(games), "summary": s, "impact": mid(s) - base if mid(s) is not None and base is not None else None,
             "trend": trend(games), "tanks": split("tank", lambda g: g["tank_name"]), "maps": split("map", None),
             "durations": durations(games), "matches": [{k: g[k] for k in ("match_id", "started_at", "map", "tank_name", "won", "left", "damage", "kills", "blocked", "duration_s", "detail")} for g in games[:40]]}
+
+
+def progress(db):
+    """Rank and MMR over time, tank levels and queue times, from Tyr's log."""
+    rows = [(r["at"], r["kind"], json.loads(r["data"])) for r in db.execute("SELECT * FROM log_events ORDER BY at")]
+    rank = [{"at": at, **d} for at, kind, d in rows if kind == "rank"]
+    mmr = [{"at": at, **d} for at, kind, d in rows if kind == "mmr"]
+    levels = {}
+    for at, kind, d in rows:
+        if kind == "tank_xp":
+            levels[d["tank"]] = {"tank": d["tank"], "name": tanks.display_name(d["tank"]), "level": d["level"],
+                                 "xp": d["xp"], "xp_next": d["xp_next"], "at": at}
+    waits = [{"at": at, **d} for at, kind, d in rows if kind == "queue"]
+    mean = lambda xs: round(sum(xs) / len(xs)) if xs else None
+    return {"rank": rank[-200:], "mmr": mmr[-200:],
+            "tanks": sorted(levels.values(), key=lambda t: (-t["level"], t["name"])),
+            "queue": {"solo": mean([w["wait_s"] for w in waits if w["party"] is False]),
+                      "party": mean([w["wait_s"] for w in waits if w["party"] is True]),
+                      "all": mean([w["wait_s"] for w in waits]), "count": len(waits), "recent": waits[-30:]}}

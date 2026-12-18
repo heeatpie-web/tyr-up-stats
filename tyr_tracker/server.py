@@ -112,6 +112,8 @@ def answer(store, path, query, saved=None):
         if first("kind") not in ("tank", "map", "teammate", "enemy"):
             return None
         return cockpit.drill(store.db, me, first("kind"), first("key")) if me else None
+    if path == "/api/progress":
+        return cockpit.progress(store.db)
     if path == "/api/community":
         found = community.load(Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent)
         return {**found, "on": settings(store)["community"]}
@@ -214,6 +216,11 @@ def health(store, saved=None):
             "failed": [{"sha": r["sha256"][:12], "error": r["error"], "at": r["imported_at"].replace(" ", "T") + "Z"} for r in rows if r["error"]][:10],
             "missing_copy": len(read - copies), "log_matches": one("SELECT COUNT(*) FROM log_matches"),
             "log_only": one("SELECT COUNT(*) FROM log_matches l WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)"),
+            # Of your last 20 matches in Tyr's log, how many left no replay: replay saving may be off.
+            "recent_without_replay": one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 20) l"
+                                         " WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)"),
+            "recent": min(20, one("SELECT COUNT(*) FROM log_matches")),
+            "replay_count": importer.replay_count_setting(saved),
             "last_check": store.setting("last_check")}
 
 
