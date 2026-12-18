@@ -242,7 +242,7 @@ def team_map(db, me, map_name, tank=None, limit=60):
         (me, map_name, tank or None, tank or None, limit))]
     contact, hurt, fought = [], [], []
     for match_id in ids:
-        found = match(db, me, match_id)
+        found = match(db, me, match_id, shared=True)
         if not found or not found.get("review"):
             continue
         r, me_name = found["review"], next((p["name"] for p in found["players"] if p["me"]), None)
@@ -266,7 +266,7 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
     blank = lambda: {"seconds": 0.0, "dealt": 0, "taken": 0, "deaths": 0, "mine": 0.0}
     put = lambda x, y: fit and square(x, y, fit)
     for match_id in ids:
-        found = match(db, me, match_id)
+        found = match(db, me, match_id, shared=True)
         if not found:
             continue
         drivers = {p["name"]: p["me"] for p in found["players"] if p["tank"] == shown}
@@ -307,18 +307,20 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
 _reviews = {}  # (match_id, me, replay, winner) -> match with review; a replay never changes once saved
 
 
-def match(db, me, match_id):
+def match(db, me, match_id, shared=False):
+    """One match with its review. shared=True returns the cached object itself,
+    which is faster for callers that only read it; never change it."""
     row = db.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
     if not row:
         return None
     key = (match_id, me, row["replay_sha256"], row["winning_team"])
     if key in _reviews:
-        return copy.deepcopy(_reviews[key])
+        return _reviews[key] if shared else copy.deepcopy(_reviews[key])
     found = _match(db, me, match_id, row)
     if len(_reviews) > 300:
         _reviews.clear()
     _reviews[key] = found
-    return copy.deepcopy(found)
+    return found if shared else copy.deepcopy(found)
 
 
 def _match(db, me, match_id, row):

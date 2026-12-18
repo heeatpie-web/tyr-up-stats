@@ -157,7 +157,7 @@ def habits(db, me, games, limit=60):
     """Averages from each match's review: how you fight, not just how it ended."""
     rows = []
     for g in [g for g in games if g["detail"]][:limit]:
-        found = analytics.match(db, me, g["match_id"])
+        found = analytics.match(db, me, g["match_id"], shared=True)
         s = found and found["review"]["me"]
         if s:
             rows.append({**s, "kills": g["kills"], "damage": g["damage"], "won": g["won"], "duration": found["duration_s"],
