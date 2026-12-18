@@ -1,6 +1,6 @@
 // Desktop shell: window, tray, startup and updates. All stats live in the Python
 // backend, which this starts as a child process and shows in the window.
-const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, screen, session, shell, utilityProcess } = require('electron');
 const { execFile, spawn } = require('node:child_process');
 const hud = require('./hudreader.cjs');
 const fs = require('node:fs');
@@ -187,6 +187,23 @@ async function iconsFor(width, height) {
   if (Object.values(made).every(set => Object.keys(set).length)) icons.set(key, made);
   return made;
 }
+// The matching itself runs in its own process; one at a time, restarted if it dies.
+let matcher = null, asked = 0;
+const waiting = new Map();
+function match(bitmap, width, height, icons) {
+  if (!matcher) {
+    matcher = utilityProcess.fork(path.join(__dirname, 'hudworker.cjs'), [], { serviceName: 'Tyr Up Stats HUD reader' });
+    matcher.on('message', ({ id, slots, error }) => { const done = waiting.get(id); waiting.delete(id); done?.(error ? Promise.reject(new Error(error)) : slots); });
+    matcher.on('exit', () => { matcher = null; for (const done of waiting.values()) done(Promise.reject(new Error('HUD reader stopped'))); waiting.clear(); });
+  }
+  const id = ++asked;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiting.delete(id); reject(new Error('HUD reader took too long')); }, 20000);
+    waiting.set(id, value => { clearTimeout(timer); Promise.resolve(value).then(resolve, reject); });
+    matcher.postMessage({ id, bitmap, width, height, icons });
+  });
+}
+
 async function readHud() {
   if (!config.readHud || !port || reading) return;
   reading = true;
@@ -199,7 +216,7 @@ async function readHud() {
     const shot = (sources.find(s => s.display_id === String(display.id)) ?? sources[0])?.thumbnail;
     if (!shot || shot.isEmpty()) return;
     const { width, height } = shot.getSize();
-    const slots = hud.read(hud.grey(shot.toBitmap(), width, height), width, height, await iconsFor(width, height));
+    const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
     if (!slots) return;
     await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
   } catch (error) { log(`hud: ${error.message}`); } finally { reading = false; }
@@ -264,7 +281,7 @@ else {
   app.setAppUserModelId('com.alixer.tyrupstats');
   app.on('second-instance', () => { if (port) showWindow(); });
   app.on('window-all-closed', () => { if (!config.keepRunning) { quitting = true; app.quit(); } });
-  app.on('before-quit', () => { quitting = true; });
+  app.on('before-quit', () => { quitting = true; matcher?.kill(); });
   let stopped = false;
   app.on('will-quit', event => {
     if (stopped || !backend || backend.exitCode !== null) return;
