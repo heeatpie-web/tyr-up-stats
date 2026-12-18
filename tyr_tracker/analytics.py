@@ -52,7 +52,8 @@ def my_games(db, me):
     scoreboard, you left before the end."""
     rows = db.execute(
         "SELECT m.match_id, m.started_at, m.duration_s, m.map, m.game_version, m.warnings, m.status, p.name, p.team, p.tank,"
-        " p.kills, p.damage, p.blocked, p.assist, p.main_talent,"
+        " COALESCE(p.kills, b.kills) AS kills, COALESCE(p.damage, b.damage) AS damage, COALESCE(p.blocked, b.blocked) AS blocked,"
+        " COALESCE(p.assist, b.assist) AS assist, p.main_talent,"
         " CASE WHEN m.winning_team IS NULL OR p.team IS NULL THEN NULL ELSE m.winning_team = p.team END AS won,"
         " COALESCE(b.result, l.result) AS logged,"
         " (SELECT MIN(t) FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name) AS died_at"
