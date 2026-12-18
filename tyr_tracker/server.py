@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -94,6 +95,8 @@ def answer(store, path, query, saved=None):
             activity = None
         return {"activity": activity, "last_check": store.setting("last_check"),
                 "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0]}
+    if path == "/api/health":
+        return health(store, saved)
     if path == "/api/insights":
         return insights.everything(store.db, me) if me else None
     if path == "/api/my-builds":
@@ -147,6 +150,27 @@ def act(store, path, body):
         builds.save_hud_read(store, body.get("at"), body.get("slots"))
         return {}
     return None
+
+
+def health(store, saved=None):
+    """Whether importing works: what Tyr's folder holds, what was copied and read,
+    and what failed. Error texts come from this app, never from Tyr's log."""
+    saved = Path(saved) if saved else importer.saved_dir()
+    demos = saved / "Demos"
+    archive_dir = Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent / "replays"
+    copies = {p.stem for p in archive_dir.glob("*.replay")} if archive_dir.exists() else set()
+    rows = store.db.execute("SELECT sha256, match_id, error, imported_at FROM replays").fetchall()
+    read = {r["sha256"] for r in rows}
+    in_game = sorted(demos.glob("*.replay"), key=lambda p: p.stat().st_mtime) if demos.exists() else []
+    one = lambda sql: store.db.execute(sql).fetchone()[0]
+    return {"tyr_folder": demos.exists(), "in_game_folder": len(in_game),
+            "newest_in_game": datetime.fromtimestamp(in_game[-1].stat().st_mtime, timezone.utc).isoformat() if in_game else None,
+            "copied": len(copies), "waiting": len(copies - read),
+            "read": sum(1 for r in rows if r["match_id"]), "no_match": sum(1 for r in rows if not r["match_id"] and not r["error"]),
+            "failed": [{"sha": r["sha256"][:12], "error": r["error"], "at": r["imported_at"].replace(" ", "T") + "Z"} for r in rows if r["error"]][:10],
+            "missing_copy": len(read - copies), "log_matches": one("SELECT COUNT(*) FROM log_matches"),
+            "log_only": one("SELECT COUNT(*) FROM log_matches l WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)"),
+            "last_check": store.setting("last_check")}
 
 
 def make_server(db_path, port=PORT, saved=None):

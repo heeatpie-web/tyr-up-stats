@@ -336,7 +336,7 @@ const views = {
   },
 
   async settings() {
-    const s = await get('/api/settings'), app = await desktop?.get();
+    const [s, h] = await Promise.all([get('/api/settings'), get('/api/health')]), app = await desktop?.get();
     const name = p => `${p.name ?? `Unknown (${p.steam_id.slice(-4)})`} (${games(p.games)})`;
     const group = (title, people) => people.length ? el('optgroup', { label: title }, people.map(p => el('option', { value: p.steam_id, selected: p.steam_id === s.me }, name(p)))) : null;
     const choose = doing(async e => {
@@ -375,6 +375,7 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
           el('button', { class: 'act', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
           el('button', { class: 'act', onclick: doing(() => desktop.checkForUpdate()) }, 'Check for updates'), updateLabel)) : null,
+      importing(h),
       el('section', {}, el('h2', {}, 'About'),
         el('p', {}, `Tyr Up Stats ${s.version}. Game data version ${s.game_data ?? 'unknown'}.${data.last_check ? ` Last looked for new matches ${day(data.last_check)}.` : ''}`),
         el('p', {}, 'Your stats stay on this PC. Game data and images belong to Stoke Games and are used under their GameData licence. Stoke Games doesn\'t make or endorse this app.'))];
@@ -648,6 +649,28 @@ function trend(days) {
     [...new Set([0, Math.round(top / 2), top])].map(v => [svg('line', { x1: L, x2: W, y1: y(v), y2: y(v), stroke: COLORS.line }), label(L - 8, v, 'end', y(v) + 4)]), bars),
     el('details', {}, el('summary', {}, 'Show as a table'), table([{ head: 'Day', cell: d => short(d.day) }, { head: 'Won', num: true, cell: d => d.wins },
       { head: 'Lost', num: true, cell: d => d.losses }, { head: 'Unknown', num: true, cell: d => d.unknown }], days.toReversed())));
+}
+
+function importing(h) {
+  const problems = [
+    !h.tyr_folder && 'Tyr\'s replay folder wasn\'t found. Start Tyr once, and turn on replay saving in its settings if it\'s off.',
+    h.waiting && `${h.waiting} copied ${h.waiting === 1 ? 'replay is' : 'replays are'} waiting to be read. That happens after Tyr closes if "Wait for Tyr to close" is on.`,
+    h.failed.length && `${h.failed.length} ${h.failed.length === 1 ? 'replay' : 'replays'} couldn't be read. Usually a game patch changed the replay format; an app update fixes it.`,
+    h.missing_copy && `${h.missing_copy} read ${h.missing_copy === 1 ? 'replay has' : 'replays have'} no copy in the data folder, so they can't be read again after an update.`,
+  ].filter(Boolean);
+  const row = (label, value) => el('tr', {}, el('td', {}, label), el('td', { class: 'num' }, value));
+  return el('section', {}, el('h2', {}, 'Importing'),
+    el('p', {}, problems.length ? 'Something needs a look:' : 'Working. Every replay Tyr saved has been copied and read.'),
+    problems.length ? el('div', { class: 'findings' }, problems.map(text => el('div', { class: 'finding' }, el('p', {}, text)))) : null,
+    el('table', {}, el('tbody', {},
+      row('Replays in Tyr\'s folder now', h.tyr_folder ? `${num(h.in_game_folder)}${h.newest_in_game ? `, newest ${day(h.newest_in_game)}` : ''}` : 'folder not found'),
+      row('Replays copied to the data folder', num(h.copied)),
+      row('Read into matches', num(h.read)),
+      row('Matches known only from Tyr\'s log', num(h.log_only)),
+      row('Last looked', h.last_check ? day(h.last_check) : 'not yet'))),
+    h.failed.length ? el('details', { class: 'block' }, el('summary', {}, 'Replays that failed'),
+      el('table', {}, el('tbody', {}, h.failed.map(f => row(`${f.sha} · ${day(f.at)}`, f.error))))) : null,
+    el('p', { class: 'note' }, 'Tyr keeps only its newest replays, so this app copies each one as soon as it appears. Copies are what get read, and they stay in the data folder.'));
 }
 
 async function copy(code) {

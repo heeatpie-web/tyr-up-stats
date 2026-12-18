@@ -119,6 +119,22 @@ class Importing(unittest.TestCase):
     def run_import(self, read=lambda p: fake_replay(), **kw):
         return list(importer.import_folder(self.store, self.demos, self.root / "a", read=read, **kw))
 
+    def test_health_counts_copies_reads_and_failures(self):
+        from tyr_tracker import server
+        self.write("TyrReplay1.replay"); self.write("TyrReplay2.replay", body=b"y")
+        reads = iter([fake_replay(), ValueError("bad replay")])
+        def read(path):
+            found = next(reads)
+            if isinstance(found, Exception):
+                raise found
+            return found
+        list(importer.import_folder(self.store, self.demos, self.root / "data" / "replays", read=read))
+        h = server.health(self.store, self.root)
+        self.assertEqual((h["tyr_folder"], h["in_game_folder"], h["copied"], h["read"], h["waiting"], h["missing_copy"]),
+                         (True, 2, 2, 1, 0, 0))
+        self.assertEqual(len(h["failed"]), 1)
+        self.assertTrue(h["failed"][0]["at"].endswith("Z"))
+
     def test_import_once_even_if_renamed(self):
         self.write("TyrReplay1.replay")
         self.assertEqual(len(self.run_import()), 1)
