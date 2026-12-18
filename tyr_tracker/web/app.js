@@ -720,6 +720,7 @@ const updateText = u => ({
   off: 'Updates aren\'t set up for this copy yet.', checking: 'Checking…', current: 'You have the latest version.',
   loading: `Downloading version ${u?.version}…`, ready: `Version ${u?.version} installs when you quit.`, failed: 'Couldn\'t check for updates. Try again later.',
 })[u?.state] ?? '';
+desktop?.onMatch(text => toast(`${text}.`));
 desktop?.onBuild(text => { toast(text); if (document.querySelector('nav [data-view=builds][aria-current]') && !document.querySelector('.tree')) show('builds'); });
 desktop?.onUpdate(u => { if (updateLabel) updateLabel.textContent = updateText(u); if (u.state === 'ready') toast(updateText(u)); });
 
@@ -748,9 +749,10 @@ async function watchStatus() {
     badge.title = a?.since ? `Since ${day(a.since)}` : '';
     if (lastCount !== null && s.matches > lastCount) {
       const l = s.latest, n = s.matches - lastCount;
-      toast(l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${num(l.damage)} damage, ${l.kills ?? 0} kills` : ''}.${n > 1 ? ` ${n} new matches in all.` : ''}`
+      // In the desktop app the main process plays the tune and sends the notice.
+      if (!desktop) toast(l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${num(l.damage)} damage, ${l.kills ?? 0} kills` : ''}.${n > 1 ? ` ${n} new matches in all.` : ''}`
         : n === 1 ? 'A new match was imported.' : `${n} new matches were imported.`);
-      chime(l?.won);
+      if (!desktop) chime(l?.won);
       const here = document.querySelector('nav [aria-current]')?.dataset.view;
       if (['record', 'insights', 'matches', 'deaths', 'people'].includes(here)) show(here);
     }

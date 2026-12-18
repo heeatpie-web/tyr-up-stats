@@ -3,7 +3,9 @@
 const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, screen, session, shell, utilityProcess } = require('electron');
 const { execFile, spawn } = require('node:child_process');
 const hud = require('./hudreader.cjs');
+const chime = require('./chime.cjs');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 
@@ -198,6 +200,7 @@ const waiting = new Map();
 function match(bitmap, width, height, icons) {
   if (!matcher) {
     matcher = utilityProcess.fork(path.join(__dirname, 'hudworker.cjs'), [], { serviceName: 'Tyr Up Stats HUD reader' });
+    matcher.once('spawn', () => { try { os.setPriority(matcher.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* keeps normal priority */ } });
     matcher.on('message', ({ id, slots, error }) => { const done = waiting.get(id); waiting.delete(id); done?.(error ? Promise.reject(new Error(error)) : slots); });
     matcher.on('exit', () => { matcher = null; for (const done of waiting.values()) done(Promise.reject(new Error('HUD reader stopped'))); waiting.clear(); });
   }
@@ -231,6 +234,24 @@ async function readHud() {
 async function hudLoop() {
   const wait = await readHud();
   setTimeout(hudLoop, wait ?? HUD_LOOK);
+}
+
+// Watches for new matches here rather than in the page, so the tune plays and the
+// result shows even while the window is closed or hidden behind a full-screen game.
+let knownMatches = null;
+async function watchMatches() {
+  if (!port) return;
+  try {
+    const status = await (await fetch(`${address()}api/status`)).json();
+    if (knownMatches !== null && status.matches > knownMatches) {
+      const l = status.latest, s = await (await fetch(`${address()}api/settings`)).json();
+      const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}` : 'A new match was imported';
+      chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).catch(() => {});
+      if (window) window.webContents.send('match', text);
+      else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
+    }
+    knownMatches = status.matches;
+  } catch (error) { log(`match watch: ${error.message}`); }
 }
 
 async function chooseData() {
@@ -307,6 +328,7 @@ else {
     prepareUpdater();
     applyStartup();
     setInterval(pickUpBuild, 1000);
+    setInterval(watchMatches, 5000);
     setTimeout(hudLoop, HUD_LOOK);
     if (!process.argv.includes('--hidden')) showWindow();
     if (updater) {

@@ -165,6 +165,12 @@ async function main() {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await new Promise(done => setTimeout(done, 800));
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);
+  // A match arriving while the window is closed still plays the tune.
+  const tune = path.join(home, 'sound', 'chime.wav');
+  python(`import sqlite3; d=sqlite3.connect(r'${path.join(data, 'tyr.db')}'); d.execute("INSERT INTO replays (sha256, archive_path) VALUES ('e2e','e2e')"); d.execute("INSERT INTO matches (match_id, replay_sha256, status, warnings) VALUES ('e2e-match','e2e','complete','[]')"); d.commit()`);
+  for (let i = 0; i < 40 && !fs.existsSync(tune); i++) await new Promise(done => setTimeout(done, 250));
+  assert.ok(fs.existsSync(tune), 'no match-end tune while the window was closed');
+  step('a match imported while the window is closed plays the tune');
   const reopened = app.waitForEvent('window');
   await app.evaluate(({ app: a }) => a.emit('second-instance'));
   page = await reopened; watch();
