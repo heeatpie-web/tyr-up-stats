@@ -1,13 +1,15 @@
 """Read one replay file into a plain dict. No database, no file writes."""
+import functools
 import importlib
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import detail, tags, tanks
+from . import detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 5
+EXTRACTOR_VERSION = 6
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -16,7 +18,47 @@ def _decoder():
     if _VENDOR not in sys.path:
         sys.path.insert(0, _VENDOR)
     # The package also exports a *function* called decode, hence import_module.
-    return importlib.import_module("tyr_replay.decode")
+    decoder = importlib.import_module("tyr_replay.decode")
+    # A pure function of one string, called for every property update.
+    if not hasattr(decoder.class_key, "cache_info"):
+        decoder.class_key = functools.lru_cache(maxsize=65536)(decoder.class_key)
+    return decoder
+
+
+# Combat-event RPCs read here on top of the ones the decoder keeps for itself.
+EXTRA_RPCS = {"StatTags", "TeamTags"}
+
+
+class _FirstSeen(dict):
+    """The decoder's object-path table, also noting when each object first appeared."""
+
+    def __init__(self, state):
+        super().__init__()
+        self.state, self.first = state, {}
+
+    def __setitem__(self, guid, path):
+        if guid not in self.first:
+            self.first[guid] = round(self.state.time, 3)
+        super().__setitem__(guid, path)
+
+
+@contextmanager
+def _fast(decoder):
+    """During decode() only: skip the decoder's own movement reading (detail reads
+    movement itself, and the decoder's copy is only used by its own report), note when
+    objects first appear, and keep the extra RPCs. Everything is put back afterwards."""
+    movement, init, rpcs = decoder.try_decode_rep_movement, decoder.State.__init__, decoder.EVENT_RPC_NAMES
+
+    def state_init(state):
+        init(state)
+        state.guid_paths = _FirstSeen(state)
+    decoder.try_decode_rep_movement = lambda payload, nbits: None
+    decoder.State.__init__ = state_init
+    decoder.EVENT_RPC_NAMES = rpcs | EXTRA_RPCS
+    try:
+        yield
+    finally:
+        decoder.try_decode_rep_movement, decoder.State.__init__, decoder.EVENT_RPC_NAMES = movement, init, rpcs
 
 
 def map_name(level):
@@ -30,7 +72,8 @@ def map_name(level):
 def extract(path):
     decoder = _decoder()
     detail.capture_everything(decoder)
-    res, state, _ = decoder.decode(str(path))
+    with _fast(decoder):
+        res, state, _ = decoder.decode(str(path))
     detail.repair_links(decoder, state)
     winner, _ = decoder.derive_match_result(state)
     # "Last stand" only names the team that was losing when the replay stopped, which is
@@ -39,10 +82,26 @@ def extract(path):
         winner, _ = decoder.derive_last_stand_winner(state)
     match = build_match(res, state, decoder.collect_player_roster(state), winner)
     match["deaths"] = detail.collect(decoder, state, match["players"])
+    stats = detail.add_extras(decoder, state, match)
+    match["loadout"] = loadout.collect(state, match["players"])
+    mine = stats.get(match["loadout"]["player"], []) if match["loadout"] else []
+    match["my_stats"] = [{"t": t, **totals} for t, totals in detail.downsample(mine)]
     lost = sum(d["x"] is None for d in match["deaths"])
     if lost:
         match["warnings"].append(f"no map position for {lost} of {len(match['deaths'])} deaths")
     return match
+
+
+def peek_match_id(path):
+    """The match a replay belongs to, from its first part only (well under a second),
+    or None if that can't be read."""
+    decoder = _decoder()
+    try:
+        with _fast(decoder):
+            _, state, _ = decoder.decode(str(path), max_chunks=1)
+    except Exception:  # anything unreadable is simply decoded in full later
+        return None
+    return state.match_meta.get("matchDetailsId")
 
 
 def build_match(res, state, roster, winner):
@@ -79,6 +138,8 @@ def build_match(res, state, roster, winner):
             "damage": row.get("damage"),
             "blocked": row.get("blocked"),
             "assist": row.get("assist"),
+            "damage_taken": None,
+            "shells": [],
         })
 
     if not table:

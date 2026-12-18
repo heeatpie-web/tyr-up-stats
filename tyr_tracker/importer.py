@@ -11,7 +11,7 @@ import struct
 import time
 from pathlib import Path
 
-from .extract import EXTRACTOR_VERSION, extract
+from .extract import EXTRACTOR_VERSION, extract, peek_match_id
 
 MAGIC = 0x1CA2E27F
 SETTLE_SECONDS = 15
@@ -93,7 +93,17 @@ def game_running():
     return "TyrClient-Win64-Shipping" in out
 
 
-def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None, starting=None, decode=True):
+def skip(store, sha, path, archive_dir, match_id):
+    """Tyr sometimes also writes a short replay of a match it saves in full. Reading
+    that one changes nothing, so it is only recorded as seen."""
+    if not store.fuller_copy(sha, match_id, path.stat().st_size, archive_dir):
+        return None
+    store.save_skipped(sha, path, EXTRACTOR_VERSION, match_id)
+    return {"status": "skipped", "match_id": match_id}
+
+
+def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None, starting=None, decode=True,
+                  peek=peek_match_id):
     """Import new replays, yielding (file name, result). Pass the same `seen`
     dict on every call to skip files that haven't changed."""
     seen = {} if seen is None else seen
@@ -126,7 +136,7 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
     for number, (name, sha, path) in enumerate(waiting, 1):
         if starting:
             starting(f"Reading new replay {name}", number, len(waiting))
-        result = process(store, sha, path, read)
+        result = skip(store, sha, path, archive_dir, peek(path)) or process(store, sha, path, read)
         if result["status"] == "unfinished":
             # The finished file has a new size and time, so it is read again then.
             path.unlink(missing_ok=True)
@@ -142,4 +152,5 @@ def reprocess(store, archive_dir, everything=False, read=extract, starting=None)
             continue
         if starting:
             starting("Updating saved matches with this version's improvements", number, len(rows))
-        yield path.name[:12], process(store, row["sha256"], path, read)
+        yield path.name[:12], (skip(store, row["sha256"], path, archive_dir, row["match_id"])
+                               or process(store, row["sha256"], path, read))

@@ -1,14 +1,14 @@
 """Saved builds, and which one you were using when.
 
-Replays leave out the recording player's own build, so the app can't see yours.
-Instead you mark a saved build as in use, and later matches on that tank count
-toward it until you pick another.
+A replay shows which talents (not how many points), components and shells you took
+(see loadout.py), so a match goes on the saved build that has exactly those talents.
+Otherwise HUD reads decide, or the build you marked as in use, or your main talent.
 """
 import json
 from datetime import datetime, timedelta
 from itertools import permutations
 
-from . import buildcode, gamedata
+from . import buildcode, gamedata, tanks
 
 
 def last(tag):
@@ -205,17 +205,132 @@ def played_keystone(game):
     return tag.split("TalentTree.", 1)[-1] if tag else None
 
 
+def extra(db, match_id):
+    """The replay's extra data for one match (store.EXTRA keys), or {}."""
+    row = db.execute("SELECT data FROM match_extra WHERE match_id=?", (match_id,)).fetchone()
+    return json.loads(row["data"]) if row else {}
+
+
+def replay_loadouts(db):
+    """match id -> the loadout the replay shows for its recording player."""
+    out = {}
+    for row in db.execute("SELECT match_id, data FROM match_extra"):
+        found = json.loads(row["data"]).get("loadout")
+        if found:
+            out[row["match_id"]] = found
+    return out
+
+
+def own_loadout(loadouts, game):
+    """The replay loadout of this match, if the replay was recorded by you in it."""
+    found = loadouts.get(game.get("match_id"))
+    return found if found and game.get("name") and found["player"] == game["name"] else None
+
+
+def _talents(row):
+    """A saved build's (keystone, other talents) as short names like 'Talent011'."""
+    keystones = gamedata.effects()["keystones"]
+    detail = row["detail"]
+    return (last(detail["keystone"]) if detail["keystone"] else None,
+            {last(t["key"]) for t in detail["talents"] if t["key"] not in keystones and t["key"] != detail["keystone"]})
+
+
+def fits(loadout, row):
+    """The replay shows exactly this saved build's talents and main talent."""
+    if row["tank"] != loadout["tank"] or loadout.get("talents") is None or not loadout.get("keystone"):
+        return False
+    keystone, others = _talents(row)
+    return keystone == loadout["keystone"] and others == set(loadout["talents"])
+
+
+def contradicts(loadout, row):
+    """The replay's talents can't be this build's. Talents the replay can't show at all
+    (GameData has no effect for them at spawn) are left out of the comparison."""
+    if not loadout or row["tank"] != loadout["tank"] or loadout.get("talents") is None:
+        return False
+    keystone, others = _talents(row)
+    seen = {last(k) for k in gamedata.effects()["detectable"] if k.startswith(f"{row['tank']}.")}
+    return (keystone is not None and loadout.get("keystone") is not None and keystone != loadout["keystone"]) \
+        or others & seen != set(loadout["talents"])
+
+
+def from_replay(rows, loadout):
+    """The one saved build the replay's loadout is, or None. When several builds share
+    those talents, the shells and components the replay shows must pick out one."""
+    if not loadout:
+        return None
+    found = [r for r in rows if fits(loadout, r)]
+    if len(found) > 1:
+        found = [r for r in found if (not loadout["shells"] or set(r["detail"]["ammo"]) == set(loadout["shells"]))
+                 and set(loadout["components"]) <= set(r["detail"]["components"])]
+    return found[0]["id"] if len(found) == 1 else None
+
+
+def _rows(db):
+    return [{**dict(row), "detail": describe(row["code"])} for row in db.execute("SELECT * FROM builds ORDER BY tank, id DESC")]
+
+
+def _part(tank, kind, key):
+    return {"key": key, "name": gamedata.part_name(tank, kind, key) or key}
+
+
+def match_loadout(db, match):
+    """Your loadout in one match as the replay shows it, for the match page, or None."""
+    me = next((p["name"] for p in match["players"] if p["me"]), None)
+    found = extra(db, match["match_id"]).get("loadout")
+    if not found or not me or found["player"] != me:
+        return None
+    tank, rows = found["tank"], _rows(db)
+    build_id = from_replay(rows, found)
+    build = next((r for r in rows if r["id"] == build_id), None)
+    # Effects that fire later in a match can come from anyone; they count only for your build.
+    used = [c for c in found["event_components"] if build and c in build["detail"]["components"]]
+    return {"shells": [_part(tank, "shell", s) for s in found["shells"]],
+            "talents": None if found["talents"] is None else [_part(tank, "talent", t) for t in found["talents"]],
+            "components": [_part(tank, "component", c) for c in sorted(set(found["components"]) | set(used))],
+            "keystone": _part(tank, "talent", found["keystone"]) if found["keystone"] else None,
+            "matched_build": {"id": build["id"], "name": build["name"]} if build else None}
+
+
+def unsaved(store, me, games, summarise):
+    """Loadouts your replays show you played that no saved build has the talents of,
+    identical ones grouped, most played first."""
+    rows, loadouts, groups = _rows(store.db), replay_loadouts(store.db), {}
+    for game in games:
+        found = own_loadout(loadouts, game)
+        if not found or found["talents"] is None or any(fits(found, r) for r in rows):
+            continue
+        key = (found["tank"], found["keystone"], tuple(found["talents"]), tuple(sorted(found["shells"])), tuple(found["components"]))
+        groups.setdefault(key, []).append(game)
+    out = []
+    for (tank, keystone, talents, shells, components), played in groups.items():
+        out.append({"tank": tank, "tank_name": tanks.display_name(tank),
+                    "keystone": _part(tank, "talent", keystone) if keystone else None,
+                    "talents": [_part(tank, "talent", t) for t in talents],
+                    "components": [_part(tank, "component", c) for c in components],
+                    "shells": [_part(tank, "shell", s) for s in shells],
+                    "games": len(played), "record": summarise(played),
+                    "last_played": max((g["started_at"] or "" for g in played), default=None),
+                    # Saved builds this could still be: they have a talent a replay can't show.
+                    "could_be": [{"id": r["id"], "name": r["name"]} for r in rows if r["tank"] == tank and not contradicts(
+                        {"tank": tank, "keystone": keystone, "talents": list(talents)}, r)],
+                    "match_ids": [g["match_id"] for g in played]})
+    return sorted(out, key=lambda b: (-b["games"], b["tank"] or "", b["last_played"] or ""))
+
+
 def saved(store, me, games, summarise):
     """Saved builds with their record. A match counts toward the build in use unless its
     replay shows a different main talent, which means another build was actually played."""
     uses = store.db.execute("SELECT * FROM build_use WHERE steam_id=? ORDER BY id", (me,)).fetchall()
     current = {u["tank"]: u["build_id"] for u in uses}
-    rows = [{**dict(row), "detail": describe(row["code"])} for row in store.db.execute("SELECT * FROM builds ORDER BY tank, id DESC")]
+    rows = _rows(store.db)
+    by_id = {row["id"]: row for row in rows}
     keystone = {row["id"]: row["detail"]["keystone"] for row in rows}
+    loadouts = replay_loadouts(store.db)
     reads = [{"at": r["at"], "slots": json.loads(r["slots"])} for r in store.db.execute("SELECT * FROM hud_reads ORDER BY at")]
-    groups, skipped, seen, guessed = {}, {}, {}, {}
+    groups, skipped, seen, guessed, replayed = {}, {}, {}, {}, {}
     for game in games:
-        played = played_keystone(game)
+        played, mine = played_keystone(game), own_loadout(loadouts, game)
         candidates = [(row["id"], row["detail"]) for row in rows if row["tank"] == game["tank"]
                       and not (played and row["detail"]["keystone"] and row["detail"]["keystone"] != played)]
         found = from_hud(reads, game, candidates) if reads else None
@@ -225,16 +340,25 @@ def saved(store, me, games, summarise):
             seen[found] = seen.get(found, 0) + 1
             groups.setdefault(found, []).append(game)
             continue
+        build_id = from_replay([r for r in rows if r["tank"] == game["tank"]], mine)
+        if build_id is not None:
+            replayed[build_id] = replayed.get(build_id, 0) + 1
+            groups.setdefault(build_id, []).append(game)
+            continue
         build_id = used_in(uses, game)
-        if build_id is not None and played and keystone.get(build_id) and played != keystone[build_id]:
+        if build_id is not None and ((played and keystone.get(build_id) and played != keystone[build_id])
+                                     or (build_id in by_id and contradicts(mine, by_id[build_id]))):
             skipped[build_id] = skipped.get(build_id, 0) + 1
             build_id = None
         if build_id is None:
             build_id = by_keystone(rows, game["tank"], played)
+            if build_id is not None and contradicts(mine, by_id[build_id]):
+                build_id = None
             if build_id is not None:
                 guessed[build_id] = guessed.get(build_id, 0) + 1
         if build_id is not None:
             groups.setdefault(build_id, []).append(game)
     return [{**row, "in_use": current.get(row["tank"]) == row["id"], "skipped": skipped.get(row["id"], 0),
              "from_hud": seen.get(row["id"], 0), "from_talent": guessed.get(row["id"], 0),
+             "from_replay": replayed.get(row["id"], 0),
              "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]

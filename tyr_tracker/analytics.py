@@ -52,8 +52,10 @@ def my_games(db, me):
     scoreboard, you left before the end."""
     rows = db.execute(
         "SELECT m.match_id, m.started_at, m.duration_s, m.map, m.game_version, m.warnings, m.status, p.name, p.team, p.tank,"
-        " COALESCE(p.kills, b.kills) AS kills, COALESCE(p.damage, b.damage) AS damage, COALESCE(p.blocked, b.blocked) AS blocked,"
-        " COALESCE(p.assist, b.assist) AS assist, p.main_talent,"
+        # Without a scoreboard the replay's numbers stop when it did; the Battles page has the final ones.
+        + "".join(f" CASE WHEN m.status = 'no_scoreboard' THEN COALESCE(b.{c}, p.{c}) ELSE COALESCE(p.{c}, b.{c}) END AS {c},"
+                  for c in ("kills", "damage", "blocked", "assist")) +
+        " p.damage_taken, p.main_talent,"
         " CASE WHEN m.winning_team IS NULL OR p.team IS NULL THEN NULL ELSE m.winning_team = p.team END AS won,"
         " COALESCE(b.result, l.result) AS logged,"
         " (SELECT MIN(t) FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name) AS died_at"
@@ -114,7 +116,7 @@ def builds(db, tank, min_games=MIN_SUGGEST):
     rows = db.execute(
         "SELECT b.kind, b.part, w.winner = p.team AS won FROM build_parts b"
         " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
-        " WHERE p.tank = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL",
+        " WHERE p.tank = ? AND b.kind != 'shell' AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL",
         (tank,)).fetchall()
     out = {"tank": tank, "tank_name": tanks.display_name(tank), "min_games": min_games}
     for kind in ("component", "talent"):
@@ -126,7 +128,7 @@ def builds(db, tank, min_games=MIN_SUGGEST):
     out["matchups"] = matchups(db, tank, min_games)
     out["samples"] = db.execute(
         "SELECT COUNT(*) FROM (SELECT DISTINCT b.match_id, b.name FROM build_parts b JOIN match_players p"
-        " USING (match_id, name) JOIN matches m USING (match_id) WHERE p.tank = ? AND m.status = 'complete')",
+        " USING (match_id, name) JOIN matches m USING (match_id) WHERE p.tank = ? AND b.kind != 'shell' AND m.status = 'complete')",
         (tank,)).fetchone()[0]
     return out
 
@@ -137,7 +139,7 @@ def matchups(db, tank, min_games=MIN_SUGGEST):
     rows = db.execute(
         "SELECT b.kind, b.part, p.match_id, p.team, p.damage, w.winner = p.team AS won FROM build_parts b"
         " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
-        " WHERE p.tank = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL", (tank,)).fetchall()
+        " WHERE p.tank = ? AND b.kind != 'shell' AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL", (tank,)).fetchall()
     foes = {}
     for r in db.execute("SELECT DISTINCT p.match_id, p.team, e.tank FROM match_players p JOIN match_players e"
                         " ON e.match_id = p.match_id AND e.team != p.team WHERE p.tank = ? AND e.tank IS NOT NULL", (tank,)):
@@ -330,13 +332,16 @@ def match(db, me, match_id, shared=False):
     if not row:
         return None
     key = (match_id, me, row["replay_sha256"], row["winning_team"])
-    if key in _reviews:
-        return _reviews[key] if shared else copy.deepcopy(_reviews[key])
-    found = _match(db, me, match_id, row)
-    if len(_reviews) > 300:
-        _reviews.clear()
-    _reviews[key] = found
-    return found if shared else copy.deepcopy(found)
+    if key not in _reviews:
+        if len(_reviews) > 300:
+            _reviews.clear()
+        _reviews[key] = _match(db, me, match_id, row)
+    if shared:
+        return _reviews[key]
+    # Saved builds change while the replay doesn't, so this is never cached.
+    found = copy.deepcopy(_reviews[key])
+    found["loadout"] = saved_builds.match_loadout(db, found)
+    return found
 
 
 def _match(db, me, match_id, row):
@@ -348,9 +353,10 @@ def _match(db, me, match_id, row):
     for p in db.execute("SELECT p.*, t.health, t.track FROM match_players p LEFT JOIN timelines t"
                         " USING (match_id, name) WHERE match_id = ? ORDER BY team, damage DESC", (match_id,)):
         players.append({
-            **{k: p[k] for k in ("name", "team", "kills", "damage", "blocked", "assist")},
+            **{k: p[k] for k in ("name", "team", "kills", "damage", "blocked", "assist", "damage_taken")},
             "me": p["steam_id"] is not None and p["steam_id"] == me, "tank": tanks.display_name(p["tank"]) or "Unknown",
             "components": parts.get((p["name"], "component"), []), "talents": parts.get((p["name"], "talent"), []),
+            "shells": parts.get((p["name"], "shell"), []),
             "health": json.loads(p["health"] or "[]"), "track": json.loads(p["track"] or "[]")})
     deaths = [dict(d) for d in db.execute("SELECT victim, killer, t, x, y FROM deaths WHERE match_id = ? ORDER BY t", (match_id,))]
     found = {"match_id": match_id, "map": row["map"], "started_at": row["started_at"], "duration_s": row["duration_s"],
@@ -358,6 +364,12 @@ def _match(db, me, match_id, row):
              "players": players, "deaths": deaths}
     me_name = next((p["name"] for p in players if p["me"]), None)
     found["review"] = review.review(found, me_name)
+    extra = saved_builds.extra(db, match_id)
+    mine = (extra.get("loadout") or {}).get("player") == me_name and me_name is not None
+    found["review"].update(
+        phase_start=extra.get("phase_start"),  # seconds into the replay when the match proper began
+        team_alive={int(team): line for team, line in (extra.get("team_alive") or {}).items()},
+        my_stats_over_time=(extra.get("my_stats") or []) if mine else [])
     return found
 
 
@@ -422,3 +434,8 @@ def overview(db, me, days=None, tank=None, map_name=None):
 
 def my_builds(store, me):
     return saved_builds.saved(store, me, all_games(store.db, me), summarise)
+
+
+def replay_builds(store, me):
+    """Loadouts your replays show you played that match none of your saved builds."""
+    return saved_builds.unsaved(store, me, all_games(store.db, me), summarise) if me else []

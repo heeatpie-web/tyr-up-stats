@@ -55,12 +55,17 @@ CREATE TABLE IF NOT EXISTS build_use (
   build_id INTEGER REFERENCES builds(id) ON DELETE SET NULL, since TEXT NOT NULL);
 -- Icons read off your HUD by the desktop app: names and scores only, no pictures.
 CREATE TABLE IF NOT EXISTS hud_reads (at TEXT PRIMARY KEY, slots TEXT NOT NULL);
+-- From the replay, as JSON: your own loadout, your running totals, how many tanks each
+-- team had left, and when the match proper began (see extract.py).
+CREATE TABLE IF NOT EXISTS match_extra (
+  match_id TEXT PRIMARY KEY REFERENCES matches(match_id) ON DELETE CASCADE, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 """
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
 PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
-          "kills", "damage", "blocked", "assist")
+          "kills", "damage", "blocked", "assist", "damage_taken")
+EXTRA = ("loadout", "my_stats", "team_alive", "phase_start")
 
 
 # Matches that count as played: the same rule as analytics.my_games.
@@ -76,9 +81,10 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript(SCHEMA)
-        if "steam_id" not in {r["name"] for r in self.db.execute("PRAGMA table_info(log_matches)")}:
-            with self.db:
-                self.db.execute("ALTER TABLE log_matches ADD COLUMN steam_id TEXT")
+        for table, column, kind in (("log_matches", "steam_id", "TEXT"), ("match_players", "damage_taken", "INTEGER")):
+            if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                with self.db:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         with self.db:  # stubs of replays read before the game finished writing them
             stubs = [r[0] for r in self.db.execute(
                 "SELECT replay_sha256 FROM matches WHERE match_id LIKE 'replay:%' AND COALESCE(duration_s, 0) = 0"
@@ -117,7 +123,7 @@ class Store:
             self.db.executemany(
                 f"INSERT INTO match_players (match_id, {', '.join(PLAYER)}) "
                 f"VALUES ({', '.join('?' * (1 + len(PLAYER)))})",
-                [(match["match_id"], *(p[k] for k in PLAYER)) for p in match["players"]])
+                [(match["match_id"], *(p.get(k) for k in PLAYER)) for p in match["players"]])
             self._save_detail(match)
         return True
 
@@ -168,16 +174,39 @@ class Store:
         return saved, lost
 
     def _save_detail(self, match):
-        key = match["match_id"]
-        self.db.executemany("INSERT INTO build_parts VALUES (?,?,?,?)", [
-            (key, p["name"], kind, part) for p in match["players"]
-            for kind, parts in (("talent", p.get("talents", ())), ("component", p.get("components", ())))
-            for part in parts])
+        key, own = match["match_id"], match.get("loadout") or {}
+        for p in match["players"]:
+            # Your own talents aren't sent as tags; the loadout read from the replay has them.
+            if p["name"] == own.get("player") and own.get("talents") is not None and not p.get("talents"):
+                p = {**p, "talents": own["talents"] + [own["keystone"]] * bool(own["keystone"])}
+                p["components"] = p.get("components") or own["components"]
+            self.db.executemany("INSERT OR IGNORE INTO build_parts VALUES (?,?,?,?)", [
+                (key, p["name"], kind, part)
+                for kind, parts in (("talent", p.get("talents", ())), ("component", p.get("components", ())),
+                                    ("shell", p.get("shells", ())))
+                for part in parts])
+        if any(match.get(k) for k in EXTRA):
+            self.db.execute("INSERT INTO match_extra VALUES (?,?)", (key, json.dumps({k: match.get(k) for k in EXTRA})))
         self.db.executemany("INSERT INTO deaths VALUES (?,?,?,?,?,?)", [
             (key, d["victim"], d["killer"], d["t"], d["x"], d["y"]) for d in match.get("deaths", ())])
         self.db.executemany("INSERT INTO timelines VALUES (?,?,?,?)", [
             (key, p["name"], json.dumps(p["health"]), json.dumps(p["track"])) for p in match["players"]
             if p.get("health") or p.get("track")])
+
+    def save_skipped(self, sha, archive_path, version, match_id):
+        """A replay read no further because a fuller one of the same match is saved."""
+        with self.db:
+            self._save_replay(sha, archive_path, match_id, version, None)
+
+    def fuller_copy(self, sha, match_id, size, archive_dir):
+        """Whether the match is already saved from another, larger replay in the archive."""
+        if not match_id:
+            return False
+        row = self.db.execute("SELECT replay_sha256 FROM matches WHERE match_id=?", (match_id,)).fetchone()
+        if not row or row["replay_sha256"] == sha:
+            return False
+        other = Path(archive_dir) / f"{row['replay_sha256']}.replay"
+        return other.exists() and other.stat().st_size > size
 
     def _save_replay(self, sha, archive_path, match_id, version, error):
         self.db.execute(

@@ -123,6 +123,8 @@ def answer(store, path, query, saved=None):
         return insights.everything(store.db, me) if me else None
     if path == "/api/my-builds":
         return analytics.my_builds(store, me)
+    if path == "/api/replay-builds":
+        return analytics.replay_builds(store, me)
     if path == "/api/catalog":
         return gamedata.catalog()
     if path == "/api/settings":

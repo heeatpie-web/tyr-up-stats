@@ -19,6 +19,9 @@ def show(name, result):
     if result["status"] == "unfinished":
         print(f"{name}: still being written by the game")
         return
+    if result["status"] == "skipped":
+        print(f"{name}: a shorter copy of a match already saved from a fuller replay")
+        return
     note = "" if result["stored"] else " (a fuller replay of this match is already saved)"
     print(f"{name}: {result['map']}, {result['status']}{note}")
     for warning in result["warnings"]:

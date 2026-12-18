@@ -42,9 +42,41 @@ def catalog():
 
 
 def part_name(tank, kind, part):
-    """The in-game name of a talent or component, or None if it isn't known."""
-    found = catalog()["components"].get(part) if kind == "component" else catalog()["talents"].get(f"{tank}.{part}")
+    """The in-game name of a talent, component or shell, or None if it isn't known."""
+    if kind == "shell":
+        found = catalog()["ammo"].get(part)
+    else:
+        found = catalog()["components"].get(part) if kind == "component" else catalog()["talents"].get(f"{tank}.{part}")
     return found["name"] if found else None
+
+
+LOADOUT_APPLIED = "Gameplay.Event.LoadoutApplied"
+
+
+@lru_cache(maxsize=1)
+def effects():
+    """Which talents and components each game effect belongs to, keyed by the effect's
+    package path as a replay names it ('/Game/.../GE_MaxHealth'). `loadout` holds the
+    effects a part applies the moment your loadout is applied; `any` every effect.
+    Talents are 'Slow.Talent011', components 'RedirectorGear'. Empty without GameData."""
+    out = {"loadout": {}, "any": {}, "keystones": set(), "detectable": set()}
+    try:
+        data = json.loads((ROOT / "generated" / "runtime.json").read_text(encoding="utf-8"))
+    except OSError:
+        return out
+    for kind in ("talents", "components"):
+        for item in data[kind]:
+            key = item["key"].split("TalentTree.", 1)[-1] if kind == "talents" else item["key"].rsplit(".", 1)[-1]
+            for binding in item.get("effectBindings") or ():
+                path = binding["effectPath"].split(".", 1)[0]
+                out["any"].setdefault(path, set()).add(key)
+                if binding["eventTag"] == LOADOUT_APPLIED:
+                    out["loadout"].setdefault(path, set()).add(key)
+                    out["detectable"].add(key)
+    by_id = {t["id"]: t["key"].split("TalentTree.", 1)[-1] for t in data["talents"]}
+    out["keystones"] = {by_id[n["talentId"]] for tree in data["talentTrees"] for n in tree["nodes"]
+                        if n["isKeystone"] and n["talentId"] in by_id}
+    return out
 
 
 def image(kind, name):

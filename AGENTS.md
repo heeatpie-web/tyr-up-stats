@@ -23,7 +23,9 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   reworded from public Discord build posts. No names or quotes, ever.
 - `tyr_tracker/server.py`, `web/`: local dashboard, no dependencies or build step
 - `tyr_tracker/buildcode.py`: reads and writes Tyr's `TYR01_` codes
-- `tyr_tracker/builds.py`: saved builds, and which one was in use for a match
+- `tyr_tracker/builds.py`: saved builds, which one was in use for a match, and
+  replay loadouts that match no saved build (`/api/replay-builds`)
+- `tyr_tracker/loadout.py`: your own build from the game effects sent when you spawn
 - `tyr_tracker/gamedata.py`: official names, talent trees and images
 - `electron/`: desktop shell only (window, tray, startup, updates). It starts the
   Python backend, reads its port from stdout, and ends it by closing stdin. HUD
@@ -57,10 +59,39 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   can't be picked in Custom Games yet),
   open it in a private Custom Game, screenshot the minimap, and fit the zone icons to
   the `BP_*Zone_C` `ReplicatedMovement` positions in that match's replay (in metres).
-- A replay does hold your own route (since always) but never your own build, only your
-  main talent. uilds.saved puts a match on a build from, in order: HUD reads, the build
-  in use (set by "I'm using this" or by exporting it in Tyr), then the main talent when
-  exactly one of your own loadout builds for that tank has it.
+- A replay holds your own route and, since extractor version 6, your own build
+  (`loadout.py`): which talents (never their points), loadout components and shells.
+  The game sends your loadout's game effects (`GE_*`) when you spawn; GameData's
+  `effectBindings` with `Gameplay.Event.LoadoutApplied` say which part owns each. Only
+  effects first seen within 1 s of your first avatar link count, only your tank's tree,
+  keystones are dropped (the keystone comes from `Keystonetalenttag`), and an effect
+  shared by two of your talents that nothing else explains makes the talents unknown.
+  Component effects seen later can be anyone's: they count only if the matched build has
+  them. 22 of the 54 saved builds have a talent with no loadout effect, so a replay can
+  never match them exactly. `builds.saved` puts a match on a build from, in order: HUD
+  reads, the one saved build with exactly the replay's non-keystone talents and keystone
+  (shells and components only to break a tie), the build in use, then the main talent
+  when exactly one of your own loadout builds for that tank has it. A known replay talent
+  set that disagrees with the build in use counts as `skipped`.
+- Other replay data (`detail.add_extras`, stored in `match_extra` as JSON and
+  `match_players.damage_taken`): every player's shells (`AmmunitionTagContainer` on the
+  PlayerState: packed slot count, per changed slot handle = slot + 1, inner handle, bit
+  size 17, flag bit + packed tag; slot 0, the standard shell, is never sent), kept in
+  `build_parts` as kind `shell` (left out of part win rates); running Damage,
+  DamageTaken, Blocked, AssistDamage, Destroyed per player from the `StatTags` RPC on
+  `BP_PlayerRecord_C` (a stat never sent is 0 once any were; finals equal the
+  scoreboard, and fill it when a replay has none, but the Battles page wins there);
+  each team's tanks still in play from `TeamTags` `Gameplay.Score.PlayerCount` on
+  `TyrTeamPublicInfo` (a removed entry means 0; it also drops when a player leaves);
+  and the time `CurrentMatchPhase` became 3, when the countdown ends. Both RPCs are
+  tag-stack changes: 1 bit, 4 x 32 bits (two keys, removed count, changed count),
+  removed ids, then per entry a 32-bit id and the entry, whose packed tag sits 72 bits
+  before its end with its 32-bit value 32 bits after the tag starts.
+- `extract._fast` speeds decoding about 1.8 times: it stubs the decoder's own movement
+  reading during `decode()` only (it is put back before `detail` reads movement) and
+  caches `class_key`. Output was checked byte for byte on three replays. Tyr sometimes
+  writes a short second replay of a match; the importer records it as read without
+  decoding when the match is already saved from a larger file.
 - Game version 41548 renamed `AbilitySystemComponent` to `TyrAbilitySystemComponent`,
   which hides the player-to-tank links from the decoder. `detail.repair_links` reads
   them. Check that function first when a patch makes routes or killers disappear.

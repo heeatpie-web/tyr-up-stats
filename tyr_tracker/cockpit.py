@@ -115,7 +115,8 @@ def focus(db, me, games, overview):
             # Pulled toward your overall rate, so three lucky games don't beat thirty good ones.
             top = max(good, key=lambda r: ((mid(r) * r["games"] + base * PULL) / (r["games"] + PULL), r["games"]))
             cards.append({"kind": kind, "title": title, "key": top.get("key", top.get(name_key)), "name": top[name_key],
-                          "games": top["games"], "mid": mid(top), "impact": mid(top) - base})
+                          "games": top["games"], "mid": mid(top), "impact": mid(top) - base,
+                          "low": top.get("low"), "high": top.get("high"), "wins": top.get("wins")})
     best("tank", "Best tank", overview["tanks"])
     best("map", "Best map", overview["maps"])
     mates = [{**m, "low": m["low"], "high": m["high"]} for m in overview["teammates"]]
@@ -124,7 +125,8 @@ def focus(db, me, games, overview):
     if hard and base is not None:
         worst = min(hard, key=lambda r: (r["rate"], -r["games"]))
         cards.append({"kind": "enemy", "title": "Toughest enemy tank", "key": worst["key"], "name": worst["name"],
-                      "games": worst["games"], "mid": worst["rate"], "impact": worst["rate"] - base})
+                      "games": worst["games"], "mid": worst["rate"], "impact": worst["rate"] - base,
+                      "low": worst.get("low", worst["rate"]), "high": worst.get("high", worst["rate"]), "wins": worst.get("wins")})
     killers = sorted(overview["against"], key=lambda r: -r["killed_you"])
     if killers and killers[0]["killed_you"] >= 2:
         k = killers[0]
