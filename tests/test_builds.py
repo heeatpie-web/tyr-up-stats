@@ -112,9 +112,9 @@ class Builds(unittest.TestCase):
         def do(path, **body):
             return server.act(self.store, path, body)
         self.assertEqual(do("/api/settings", theme="paper", min_games=3, pause_while_playing=True, check_every=60, sound="soft", volume=40),
-                         {"theme": "paper", "min_games": 3, "pause_while_playing": True, "check_every": 60, "sound": "soft", "volume": 40})
+                         {"theme": "paper", "min_games": 3, "pause_while_playing": True, "check_every": 60, "sound": "soft", "volume": 40, "community": True})
         self.assertEqual(do("/api/settings", check_every=7, pause_while_playing="yes")["check_every"], 60)  # refused, unchanged
-        self.assertEqual(do("/api/settings", theme="nope", min_games=0), {"theme": "paper", "min_games": 3, "pause_while_playing": True, "check_every": 60, "sound": "soft", "volume": 40})
+        self.assertEqual(do("/api/settings", theme="nope", min_games=0), {"theme": "paper", "min_games": 3, "pause_while_playing": True, "check_every": 60, "sound": "soft", "volume": 40, "community": True})
         with self.assertRaises(ValueError):
             do("/api/me", steam_id="unknown")
         do("/api/me", steam_id="9")

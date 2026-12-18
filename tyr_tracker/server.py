@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -13,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, buildcode, builds, cockpit, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, briefing, buildcode, builds, cockpit, community, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -43,7 +44,7 @@ MAP_FIT = {
 
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
 SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_playing": "0", "check_every": "10",
-            "sound": "chime", "volume": "60"}
+            "sound": "chime", "volume": "60", "community": "1"}
 SOUNDS = ("chime", "soft", "off")
 MAX_BODY = 200_000
 
@@ -55,7 +56,8 @@ def settings(store):
             "pause_while_playing": found["pause_while_playing"] == "1",
             "check_every": int(found["check_every"] or SETTINGS["check_every"]),
             "sound": found["sound"] if found["sound"] in SOUNDS else SETTINGS["sound"],
-            "volume": int(found["volume"] or SETTINGS["volume"])}
+            "volume": int(found["volume"] or SETTINGS["volume"]),
+            "community": found["community"] != "0"}
 
 
 def answer(store, path, query, saved=None):
@@ -108,6 +110,9 @@ def answer(store, path, query, saved=None):
         if first("kind") not in ("tank", "map", "teammate", "enemy"):
             return None
         return cockpit.drill(store.db, me, first("kind"), first("key")) if me else None
+    if path == "/api/community":
+        found = community.load(Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent)
+        return {**found, "on": settings(store)["community"]}
     if path == "/api/health":
         return health(store, saved)
     if path == "/api/insights":
@@ -138,6 +143,8 @@ def act(store, path, body):
             store.set_setting("sound", body["sound"])
         if type(body.get("volume")) is int and 0 <= body["volume"] <= 100:
             store.set_setting("volume", str(body["volume"]))
+        if type(body.get("community")) is bool:
+            store.set_setting("community", "1" if body["community"] else "0")
         return settings(store)
     if path == "/api/me":
         if body.get("steam_id") not in {p["steam_id"] for p in store.people()}:
@@ -316,6 +323,26 @@ def start_watcher(data_dir, saved):
         creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def keep_community_fresh(db_path):
+    """Public community data (TyrStats win rates and builds, Steam news and player
+    count), fetched in the background while the app runs; each source keeps its own
+    interval, so this mostly finds nothing due. Off when the setting says so."""
+    def loop():
+        while True:
+            try:
+                store = Store(db_path)
+                try:
+                    on = settings(store)["community"]
+                finally:
+                    store.close()
+                if on:
+                    community.refresh(Path(db_path).parent)
+            except Exception as error:  # never let this stop the app
+                print(f"community: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            time.sleep(10 * 60)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def exit_with_parent():
     """Quit as soon as the program that started us goes away."""
     def wait():
@@ -330,6 +357,7 @@ def serve(data_dir, saved, port=0, watch=True):
     server = make_server(data_dir / "tyr.db", port, saved, token)
     watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
     print(json.dumps({"port": server.server_port, "token": token, "watching": watcher is not None}), flush=True)
+    keep_community_fresh(data_dir / "tyr.db")
     server.serve_forever()
 
 
@@ -345,6 +373,7 @@ def run(data_dir, saved, window=True, watch=True):
     server = make_server(data_dir / "tyr.db", saved=saved, token=token)
     url = f"http://127.0.0.1:{server.server_port}/?token={token}"
     watcher = start_watcher(data_dir, saved) if watch else None
+    keep_community_fresh(data_dir / "tyr.db")
     try:
         edge = find_edge() if window else None
         if edge:

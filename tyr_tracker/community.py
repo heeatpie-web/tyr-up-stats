@@ -16,11 +16,11 @@ import html
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from http.client import HTTPException
 from pathlib import Path
 
 from . import __version__, builds, buildcode, gamedata, tanks
@@ -52,6 +52,7 @@ PAUSE = 2.0          # seconds between TyrStats requests
 TOP_BUILDS = 3       # most popular builds kept per tank
 NEWS_TEXT = 20000    # characters of plain text kept per news item
 USER_AGENT = f"TyrUpStats/{__version__} (personal stats app)"
+_BUSY = threading.Lock()  # one refresh at a time, so two callers never both fetch
 
 
 class BadData(ValueError):
@@ -469,7 +470,17 @@ def _refresh_simple(kind, old, now, fetch):
 def refresh(data_dir, now=None, fetch=None, force=False, pause=None):
     """Fetch whatever is due and save it. `now` is in epoch seconds. `fetch(url) -> bytes`
     can be swapped out for tests; with the real one, TyrStats requests are spaced 2 s
-    apart. Returns, per source, "fetched", "partial", "failed" or "skipped", plus errors."""
+    apart. Returns, per source, "fetched", "partial", "failed" or "skipped", plus errors,
+    or {"busy": True} when another refresh is already running."""
+    if not _BUSY.acquire(blocking=False):
+        return {"busy": True, "errors": []}
+    try:
+        return _refresh(data_dir, now, fetch, force, pause)
+    finally:
+        _BUSY.release()
+
+
+def _refresh(data_dir, now, fetch, force, pause):
     now = time.time() if now is None else now
     real = fetch is None
     fetch = fetch or get

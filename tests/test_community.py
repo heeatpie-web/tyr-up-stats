@@ -267,6 +267,18 @@ class Refresh(unittest.TestCase):
         self.assertNotIn(community.VEHICLES + "?maps=12", community.URLS)
         self.assertEqual(len(community.URLS), 15)
 
+    def test_one_refresh_at_a_time(self):
+        inner = []
+
+        def fetch(url):
+            if not inner:
+                inner.append(community.refresh(self.dir, now=1000, fetch=Fetcher()))
+            return Fetcher()(url)
+
+        community.refresh(self.dir, now=1000, fetch=fetch)
+        self.assertEqual(inner, [{"busy": True, "errors": []}])
+        self.assertEqual(community.refresh(self.dir, now=1000, fetch=Fetcher(), force=True)["players"], "fetched")
+
     def test_damaged_cache_file_reads_as_empty(self):
         (self.dir / "community").mkdir()
         (self.dir / "community" / "news.json").write_text("{not json", encoding="utf-8")
