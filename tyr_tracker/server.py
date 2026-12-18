@@ -1,5 +1,6 @@
 """Local dashboard: a small read-only web server on this PC, plus its window."""
 import json
+import re
 import secrets
 import os
 import shutil
@@ -47,6 +48,7 @@ SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_p
             "sound": "chime", "volume": "60", "community": "1"}
 SOUNDS = ("chime", "soft", "off")
 MAX_BODY = 200_000
+WEB_PART = re.compile(r"/((?:[a-z0-9-]+/)?[a-z0-9-]+\.(js|css))")
 
 
 def settings(store):
@@ -253,6 +255,9 @@ def make_server(db_path, port=PORT, saved=None, token=None):
             if url.path in FILES:
                 name, kind = FILES[url.path]
                 return self.reply(200, (WEB / name).read_bytes(), kind)
+            if (part := WEB_PART.fullmatch(url.path)) and (WEB / part[1]).is_file():
+                # The page's own modules and styles: plain names only, inside web/.
+                return self.reply(200, (WEB / part[1]).read_bytes(), "text/javascript" if part[2] == "js" else "text/css")
             if url.path.startswith("/img/") and url.path.count("/") == 3:
                 path = gamedata.image(*url.path[5:].removesuffix(".png").split("/"))
                 return self.reply(200, path.read_bytes(), "image/png", "max-age=86400") if path else self.reply(404, b"", "text/plain")
