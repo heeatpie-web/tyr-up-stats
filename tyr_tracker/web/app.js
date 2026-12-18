@@ -89,7 +89,7 @@ const recordColumns = [
   { head: 'Range (line is 50%)', cell: range }];
 const everyone = { head: 'Everyone', num: true, cell: r => r.community ? pct(r.community.winrate) : '–' };
 const legend = (...items) => el('div', { class: 'key' }, items.map(([color, text]) => el('span', {}, el('i', { style: `background:${color}` }), text)));
-const result = (won, left) => won == null ? (left ? el('span', { title: 'The replay stops before the end-of-match scoreboard, so you left before the end.' }, 'Left early') : 'Unknown') : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
+const result = (won, left) => won == null ? (left ? el('span', { title: 'The replay stops before the end-of-match scoreboard, so you left before the end.' }, 'Left early') : el('span', { title: 'Tyr\'s log records wins but not losses, and this match has no win in it. It was most likely a loss, or you left before the end.' }, 'No win recorded')) : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
 const picker = (label, options, value, change) => el('select', { 'aria-label': label, onchange: e => change(e.target.value) },
   options.map(o => el('option', { value: o.key, selected: o.key === value }, o.name)));
 
