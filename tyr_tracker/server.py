@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, builds, gamedata, importer, insights
+from . import __version__, analytics, briefing, builds, gamedata, importer, insights, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -63,6 +63,9 @@ def answer(store, path, query, saved=None):
         return analytics.builds(store.db, first("tank"), settings(store)["min_games"])
     if path == "/api/deaths":
         return {**analytics.death_map(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank")), "fit": MAP_FIT.get(first("map"))}
+    if path == "/api/positions":
+        fit = MAP_FIT.get(first("map"))
+        return {**analytics.positions(store.db, me, first("map"), first("tank"), fit), "fit": fit}
     if path == "/api/team-map":
         return {**analytics.team_map(store.db, me, first("map"), first("tank")), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/match":
@@ -73,7 +76,12 @@ def answer(store, path, query, saved=None):
         if fit:  # name places the way the in-game minimap does
             for item in found["review"]["fights"] + found["review"]["hits"]:
                 item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
-        return {**found, "fit": fit}
+        row = store.db.execute("SELECT tank FROM match_players WHERE match_id = ? AND steam_id = ?", (found["match_id"], me)).fetchone()
+        codename = row["tank"] if row else None
+        return {**found, "fit": fit, "breakdown": briefing.match_squares(found, fit),
+                "tips": tips.for_tank(codename), "tips_source": tips.SOURCE}
+    if path == "/api/briefing":
+        return briefing.map_briefing(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank") or None)
     if path == "/api/status":
         activity = store.setting("activity")
         try:

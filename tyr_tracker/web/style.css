@@ -140,3 +140,5 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--me); }
 .node button:disabled { opacity: .35; }
 td img { width: 24px; height: 24px; vertical-align: middle; margin-right: 8px; }
 @media (max-width: 900px) { .build { grid-template-columns: 1fr; } .build .tools { justify-content: flex-start; } }
+.note { color: var(--soft); font-size: 13px; margin-top: 10px; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent, var(--me)); font: inherit; text-decoration: underline; cursor: pointer; }

@@ -157,6 +157,15 @@ def matchups(db, tank, min_games=MIN_SUGGEST):
     return sorted(out, key=lambda r: (-r["games"], r["label"]))
 
 
+def _tally_list(items):
+    """[(item, count)], most common first, skipping empty items."""
+    counts = {}
+    for item in items:
+        if item:
+            counts[item] = counts.get(item, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
 def _group_by(rows, keys):
     out = {}
     for r in rows:
@@ -241,6 +250,56 @@ def team_map(db, me, map_name, tank=None, limit=60):
                  for h in r["hits"] if h["victim"] == me_name and h["x"] is not None]
         fought += [{"x": round(f["x"]), "y": round(f["y"]), "killed": f["killed"], "lost": f["lost"], "match_id": match_id} for f in r["fights"]]
     return {"matches": len(ids), "contact": contact, "hurt": hurt, "fights": fought}
+
+
+def positions(db, me, map_name, tank, fit, limit=80, least=60):
+    """Where a tank does well on one map, from every player of that tank in your
+    replays: for each map square, time spent there, damage dealt from there (the
+    shooter is the likely source of each hit), damage taken and deaths there."""
+    shown = tanks.display_name(tank)
+    ids = [r["match_id"] for r in db.execute(
+        f"SELECT DISTINCT m.match_id FROM matches m JOIN match_players p USING (match_id)"
+        f" WHERE m.map = ? AND p.tank = ? AND {REAL_MATCH} ORDER BY m.started_at DESC LIMIT ?", (map_name, tank, limit))]
+    cells, dealt_at, taken_at, players = {}, [], [], 0
+    blank = lambda: {"seconds": 0.0, "dealt": 0, "taken": 0, "deaths": 0, "mine": 0.0}
+    put = lambda x, y: fit and square(x, y, fit)
+    for match_id in ids:
+        found = match(db, me, match_id)
+        if not found:
+            continue
+        drivers = {p["name"]: p["me"] for p in found["players"] if p["tank"] == shown}
+        players += len(drivers)
+        for p in found["players"]:
+            if p["name"] in drivers:
+                for x, y, seconds in time_spent(p["track"]):
+                    if (name := put(x, y)):
+                        cell = cells.setdefault(name, blank())
+                        cell["seconds"] += seconds
+                        cell["mine"] += seconds if p["me"] else 0
+        for h in found["review"]["hits"]:
+            if h["source"] in drivers and h.get("from"):
+                dealt_at.append(h["from"] + [h["amount"]])
+                if (name := put(*h["from"])):
+                    cells.setdefault(name, blank())["dealt"] += h["amount"]
+            if h["victim"] in drivers and h["x"] is not None:
+                taken_at.append([round(h["x"]), round(h["y"]), h["amount"]])
+                if (name := put(h["x"], h["y"])):
+                    cells.setdefault(name, blank())["taken"] += h["amount"]
+        for d in found["deaths"]:
+            if d["victim"] in drivers and d["x"] is not None and (name := put(d["x"], d["y"])):
+                cells.setdefault(name, blank())["deaths"] += 1
+    squares = []
+    for name, c in cells.items():
+        if c["seconds"] < least:
+            continue
+        minutes = c["seconds"] / 60
+        squares.append({"square": name, "minutes": round(minutes, 1), "your_minutes": round(c["mine"] / 60, 1),
+                        "dealt": c["dealt"], "taken": c["taken"], "deaths": c["deaths"],
+                        "dealt_per_min": round(c["dealt"] / minutes), "taken_per_min": round(c["taken"] / minutes),
+                        "net_per_min": round((c["dealt"] - c["taken"]) / minutes)})
+    squares.sort(key=lambda s: -s["net_per_min"])
+    return {"map": map_name, "tank": shown, "matches": len(ids), "players": players, "squares": squares,
+            "dealt": dealt_at[:3000], "taken": taken_at[:3000]}
 
 
 def match(db, me, match_id):

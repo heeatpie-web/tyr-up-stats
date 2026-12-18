@@ -141,6 +141,20 @@ function drawSquares(p, fit) {
   p.g.stroke(); p.g.fillStyle = COLORS.soft; p.g.font = `12px ${css('--sans')}`;
   for (let i = 0; i < 10; i++) { const [x, y] = at(0, i / 10), [u, v] = at(i / 10, 0); p.g.fillText('ABCDEFGHIJ'[i], x - 16, y + cell / 2 + 4); p.g.fillText('1234567890'[i], u + cell / 2 - 3, v + 13); }
 }
+// Shade map squares: [['E9', value], ...], positive in the ally colour, negative in the enemy colour.
+function shadeSquares(p, fit, values) {
+  const most = Math.max(1, ...values.map(([, v]) => Math.abs(v))), cell = fit.size * p.k / 10;
+  for (const [name, value] of values) {
+    const row = 'ABCDEFGHIJ'.indexOf(name[0]), col = '1234567890'.indexOf(name[1]);
+    if (row < 0 || col < 0 || !value) continue;
+    const [x, y] = p.at((col / 10 - fit.x) * fit.size, (row / 10 - fit.y) * fit.size);
+    p.g.globalAlpha = .15 + .45 * Math.abs(value) / most; p.g.fillStyle = value > 0 ? COLORS.ally : COLORS.enemy;
+    p.g.fillRect(x + 1, y + 1, cell - 2, cell - 2); p.g.globalAlpha = 1;
+  }
+}
+function tipList(list, source) {
+  return list?.length ? [el('ul', { class: 'lessons' }, list.map(text => el('li', {}, text))), el('p', { class: 'note' }, source)] : [el('div', { class: 'empty' }, 'No tips for this tank yet.')];
+}
 function dot(g, x, y, r, color) {
   g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.lineWidth = 2; g.strokeStyle = COLORS.ground; g.stroke();
 }
@@ -385,6 +399,41 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         data.games, { open: r => show('match', r.match_id), can: r => r.detail }) : el('div', { class: 'empty' }, 'No finished matches yet.'))];
   },
 
+  async briefing({ map, tank } = {}) {
+    map ??= data.played_maps.includes(data.death_maps[0]) ? data.death_maps[0] : data.played_maps[0];
+    if (!map) return [el('section', {}, el('h1', {}, 'Briefing'), el('div', { class: 'empty' }, 'Play a match and a briefing for its map appears here.'))];
+    const b = await get('/api/briefing', { map, tank: tank ?? '' }), pos = b.positions, image = b.fit && await loadImage(b.fit.image);
+    const tankChoices = [...b.tanks.map(t => ({ key: t.key, name: `${t.name} (${games(t.games)})` })), ...data.all_tanks.filter(t => !b.tanks.some(x => x.key === t.key))];
+    const canvas = pos && b.fit ? el('canvas', { role: 'img', 'aria-label': `${b.tank_name} on ${map}: squares shaded by damage dealt minus taken a minute` }) : null;
+    const draw = () => {
+      if (!canvas) return;
+      const p = plot(canvas, [], b.fit, image);
+      if (!p.pictured) return;
+      shadeSquares(p, b.fit, pos.squares.map(s => [s.square, s.net_per_min])); drawSquares(p, b.fit);
+    };
+    const rateOf = r => r.rate == null ? (r.low == null ? '–' : `${pct(r.low)}–${pct(r.high)}`) : pct(r.rate);
+    return [
+      el('section', {}, el('h1', {}, `Briefing: ${map}`),
+        el('div', { class: 'tools' }, picker('Map', data.played_maps.map(m => ({ key: m, name: m })), map, m => show('briefing', { map: m })),
+          b.tank ? picker('Tank', tankChoices, b.tank, t => show('briefing', { map, tank: t })) : null),
+        el('p', {}, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
+        el('div', { class: 'findings' }, b.lines.map(text => el('div', { class: 'finding' }, el('p', {}, text))))),
+      pos ? el('section', {}, el('h2', {}, `Where ${b.tank_name} does well`),
+        el('p', {}, `From every ${b.tank_name} in your replays on ${map}: ${pos.matches} ${pos.matches === 1 ? 'match' : 'matches'}, ${pos.players} ${pos.players === 1 ? 'driver' : 'drivers'}. Squares in your team's colour dealt more damage than they took a minute; squares in the enemy colour took more. Only squares with at least a minute of driving count.`),
+          b.fit?.approx ? el('p', { class: 'note' }, 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so squares may be off by up to half a square.') : null,
+          el('div', { class: 'two' }, canvas ?? el('div', { class: 'empty' }, 'No minimap for this map yet.'),
+            pos.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Minutes', num: true, cell: s => s.minutes }, { head: 'Dealt a min', num: true, cell: s => num(s.dealt_per_min) },
+              { head: 'Taken a min', num: true, cell: s => num(s.taken_per_min) }, { head: 'Deaths', num: true, cell: s => s.deaths }], pos.squares)
+              : el('div', { class: 'empty' }, `Not enough ${b.tank_name} driving on ${map} yet.`))) : null,
+      el('div', { class: 'two' },
+        el('section', {}, el('h2', {}, 'Your tanks here'), b.tanks.length ? table([{ head: 'Tank', cell: t => t.name }, { head: 'Games', num: true, cell: t => t.games }, { head: 'Win rate', num: true, cell: rateOf },
+          { head: 'Damage', num: true, cell: t => num(t.damage) }], b.tanks, { open: t => show('briefing', { map, tank: t.key }) }) : el('div', { class: 'empty' }, 'None yet.')),
+        el('section', {}, el('h2', {}, 'Where and what kills you'), el('p', {}, `${b.deaths} ${b.deaths === 1 ? 'death' : 'deaths'} here in replays.`),
+          table([{ head: 'Square', cell: x => x[0] }, { head: 'Deaths', num: true, cell: x => x[1] }], b.death_squares.slice(0, 6)),
+          el('h3', { style: 'margin-top:20px' }, 'Killed by'), table([{ head: 'Tank', cell: x => x[0] }, { head: 'Times', num: true, cell: x => x[1] }], b.killers.slice(0, 6)))),
+      b.tank ? el('section', {}, el('h2', {}, `Playing ${b.tank_name}`), ...tipList(b.tips, b.tips_source)) : null,
+      draw];
+  },
   async insights() {
     const o = await get('/api/insights');
     if (!o || !o.games) return [el('section', {}, el('h2', {}, 'Insights'), el('div', { class: 'empty' }, 'Play a few matches with replays on, and patterns show up here.'))];
@@ -521,6 +570,15 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         tile('Damage taken', num(you.taken)), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null),
         tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null),
       r.lessons.length ? el('section', {}, el('h2', {}, 'What happened'), el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
+      m.breakdown ? el('section', {}, el('h2', {}, 'Your match by square and phase'),
+        el('div', { class: 'two' },
+          m.breakdown.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Time there', num: true, cell: s => clock(s.seconds) }, { head: 'Dealt from there', num: true, cell: s => num(s.dealt) }, { head: 'Taken there', num: true, cell: s => num(s.taken) }], m.breakdown.squares)
+            : el('div', { class: 'empty' }, 'No minimap squares for this map yet.'),
+          table([{ head: 'Part of the match', cell: x => x.name }, { head: 'Dealt', num: true, cell: x => num(x.dealt) }, { head: 'Taken', num: true, cell: x => num(x.taken) }],
+            m.breakdown.thirds.map((x, i) => ({ name: ['Opening third', 'Middle third', 'Last third'][i], ...x })))),
+        el('p', { class: 'note' }, 'Damage dealt counts hits whose likely source was you, placed where you were when they landed. ',
+          m.map ? el('button', { class: 'link', onclick: () => show('briefing', { map: m.map }) }, `Open the ${m.map} briefing`) : null)) : null,
+      m.tips?.length ? el('section', {}, el('details', { class: 'block' }, el('summary', {}, el('b', {}, `Tips for ${me?.tank ?? 'your tank'}`)), ...tipList(m.tips, m.tips_source))) : null,
       el('section', {}, el('h2', {}, 'On the map'), m.fit?.approx ? el('p', {}, 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null, controls, keys, el('div', { class: 'tools' }, play, slider, time), canvas),
       r.fights.length ? el('section', {}, el('h2', {}, 'Fights'), el('p', {}, 'A fight is a stretch where tanks of both teams were close, grouped by time and place.'),
         table([{ head: 'When', cell: f => `${clock(f.start)}–${clock(f.end)}` }, { head: 'Square', cell: f => f.square ?? '–' },
