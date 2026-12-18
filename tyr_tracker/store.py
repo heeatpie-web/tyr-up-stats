@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS timelines (
   match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
   name TEXT NOT NULL, health TEXT NOT NULL, track TEXT NOT NULL,
   PRIMARY KEY (match_id, name));
+CREATE VIEW IF NOT EXISTS match_winner AS
+  -- The replay's winner, or else your result from the Battles page or the log.
+  SELECT m.match_id, COALESCE(m.winning_team, (
+    SELECT CASE COALESCE(b.result, l.result) WHEN 'win' THEN y.team WHEN 'loss' THEN 1 - y.team END
+    FROM match_players y LEFT JOIN battles b ON b.match_id = y.match_id AND b.steam_id = y.steam_id
+    LEFT JOIN log_matches l ON l.match_id = y.match_id AND l.steam_id = y.steam_id
+    WHERE y.match_id = m.match_id AND y.team IS NOT NULL AND COALESCE(b.result, l.result) IS NOT NULL LIMIT 1)) AS winner
+  FROM matches m;
 CREATE TABLE IF NOT EXISTS battles (
     match_id TEXT PRIMARY KEY, steam_id TEXT, result TEXT, damage INTEGER, assist INTEGER,
     blocked INTEGER, kills INTEGER, xp INTEGER);

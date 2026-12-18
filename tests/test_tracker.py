@@ -195,6 +195,17 @@ class Importing(unittest.TestCase):
         self.assertEqual(importer.replay_count_setting(self.root), 0)
         self.assertIsNone(importer.replay_count_setting(self.root / "nowhere"))
 
+class Winner(unittest.TestCase):
+    def test_a_left_match_counts_once_the_log_knows_the_result(self):
+        temp = tempfile.mkdtemp()
+        store = Store(Path(temp) / "t.db")
+        self.addCleanup(store.close)
+        store.save_match("s1", "x", 1, {**fake_replay(scoreboard=False), "winning_team": None})
+        winner = lambda: store.db.execute("SELECT winner FROM match_winner WHERE match_id='m1'").fetchone()[0]
+        self.assertIsNone(winner())
+        store.save_log_matches([{"match_id": "m1", "started_at": "2026-11-26T10:24:07", "duration_s": 190, "map": "Wind Valley",
+                                 "tank": None, "result": "loss", "steam_id": "7", "player": "Me"}])
+        self.assertEqual(winner(), 0)  # "Me" was on team 1 and lost
 
 if __name__ == "__main__":
     unittest.main()

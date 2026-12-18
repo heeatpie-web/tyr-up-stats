@@ -96,11 +96,11 @@ def summarise(rows):
 
 def teammates(db, me, only=None):
     rows = db.execute(
-        "SELECT m.match_id, o.steam_id, o.name, m.winning_team = p.team AS won, p.damage, m.started_at,"
+        "SELECT m.match_id, o.steam_id, o.name, w.winner = p.team AS won, p.damage, m.started_at,"
         " o.party_id IS NOT NULL AND o.party_id = p.party_id AS squad"
-        " FROM match_players p JOIN matches m USING (match_id)"
+        " FROM match_players p JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
         " JOIN match_players o ON o.match_id = p.match_id AND o.team = p.team AND o.steam_id != p.steam_id"
-        " WHERE p.steam_id = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL"
+        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL"
         " ORDER BY m.started_at DESC", (me,)).fetchall()
     rows = [r for r in rows if only is None or r["match_id"] in only]
     people = [{"name": g[0]["name"], "squad": any(r["squad"] for r in g),
@@ -112,9 +112,9 @@ def teammates(db, me, only=None):
 def builds(db, tank, min_games=MIN_SUGGEST):
     """Parts used on one tank by every player in the saved matches."""
     rows = db.execute(
-        "SELECT b.kind, b.part, m.winning_team = p.team AS won FROM build_parts b"
-        " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id)"
-        " WHERE p.tank = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL",
+        "SELECT b.kind, b.part, w.winner = p.team AS won FROM build_parts b"
+        " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
+        " WHERE p.tank = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL",
         (tank,)).fetchall()
     out = {"tank": tank, "tank_name": tanks.display_name(tank), "min_games": min_games}
     for kind in ("component", "talent"):
@@ -135,9 +135,9 @@ def matchups(db, tank, min_games=MIN_SUGGEST):
     """Each talent and component on this tank: damage, and how it does against each
     enemy tank. Every player of the tank in your matches counts."""
     rows = db.execute(
-        "SELECT b.kind, b.part, p.match_id, p.team, p.damage, m.winning_team = p.team AS won FROM build_parts b"
-        " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id)"
-        " WHERE p.tank = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL", (tank,)).fetchall()
+        "SELECT b.kind, b.part, p.match_id, p.team, p.damage, w.winner = p.team AS won FROM build_parts b"
+        " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
+        " WHERE p.tank = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND p.team IS NOT NULL", (tank,)).fetchall()
     foes = {}
     for r in db.execute("SELECT DISTINCT p.match_id, p.team, e.tank FROM match_players p JOIN match_players e"
                         " ON e.match_id = p.match_id AND e.team != p.team WHERE p.tank = ? AND e.tank IS NOT NULL", (tank,)):
@@ -358,9 +358,9 @@ def keep(games, days=None, tank=None, map_name=None, now=None):
 def against(db, me, only):
     """Your record when each tank is on the enemy team, and who kills whom."""
     rows = db.execute(
-        "SELECT DISTINCT m.match_id, e.tank, m.winning_team = p.team AS won FROM match_players p"
-        " JOIN matches m USING (match_id) JOIN match_players e ON e.match_id = p.match_id AND e.team != p.team"
-        " WHERE p.steam_id = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND e.tank IS NOT NULL", (me,))
+        "SELECT DISTINCT m.match_id, e.tank, w.winner = p.team AS won FROM match_players p"
+        " JOIN matches m USING (match_id) JOIN match_winner w USING (match_id) JOIN match_players e ON e.match_id = p.match_id AND e.team != p.team"
+        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND e.tank IS NOT NULL", (me,))
     groups = _group([r for r in rows if r["match_id"] in only], "tank")
     kills = db.execute(
         "SELECT d.match_id, v.steam_id = :me AS lost, CASE WHEN v.steam_id = :me THEN k.tank ELSE v.tank END AS tank"
