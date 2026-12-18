@@ -315,7 +315,25 @@ def unsaved(store, me, games, summarise):
                     "could_be": [{"id": r["id"], "name": r["name"]} for r in rows if r["tank"] == tank and not contradicts(
                         {"tank": tank, "keystone": keystone, "talents": list(talents)}, r)],
                     "match_ids": [g["match_id"] for g in played]})
+    for b in out:
+        b["label"] = _label(b, [o for o in out if o is not b and o["tank"] == b["tank"]])
     return sorted(out, key=lambda b: (-b["games"], b["tank"] or "", b["last_played"] or ""))
+
+
+def _label(build, others):
+    """A short name from what sets this loadout apart from your other ones on the tank:
+    its parts and shells, plus talents the others don't have."""
+    names = lambda items: [i["name"] for i in items if i and i.get("name")]
+    common = set.intersection(*[set(names(o["talents"])) for o in others]) if others else set()
+    own = [t for t in names(build["talents"]) if t not in common] if others else []
+    bits = [build["tank_name"]]
+    if build["components"]:
+        bits.append(" + ".join(names(build["components"])[:3]))
+    if build["shells"]:
+        bits.append("/".join(names(build["shells"])))
+    if own:
+        bits.append("with " + ", ".join(own[:2]) + (" +" if len(own) > 2 else ""))
+    return " · ".join(b for b in bits if b)
 
 
 def saved(store, me, games, summarise):

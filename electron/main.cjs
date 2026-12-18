@@ -223,20 +223,32 @@ function match(bitmap, width, height, icons) {
 
 // One HUD read of Tyr's own drawing area (it often runs in a window). Returns true when
 // the HUD was found and the read was kept.
+// What the last tries found, for Settings: reads kept, and why the last one failed.
+const hudStatus = { reads: 0, last_read_at: null, last_attempt_at: null, last_result: null };
 async function readHud() {
+  hudStatus.last_attempt_at = Date.now();
+  const kept = await readHudOnce();
+  hudStatus.last_result = kept === true ? 'read' : kept;
+  if (kept === true) { hudStatus.reads++; hudStatus.last_read_at = Date.now(); }
+  if (kept !== true) log(`hud: ${kept}`);
+  return kept === true;
+}
+async function readHudOnce() {
   const rect = await tyrWindow.clientRect();
-  if (!rect || !rect.front || !hud.fits(rect.width, rect.height)) return false;  // covered, minimised or an odd shape
+  if (!rect) return 'Tyr has no window open';
+  if (!rect.front) return 'Tyr was not the window in front';
+  if (!hud.fits(rect.width, rect.height)) return `Tyr's window is ${rect.width}×${rect.height}, a shape the reader doesn't know`;
   const display = screen.getAllDisplays().map(d => ({ d, x: Math.round(d.bounds.x * d.scaleFactor), y: Math.round(d.bounds.y * d.scaleFactor),
     width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }))
     .find(s => rect.x >= s.x && rect.y >= s.y && rect.x + rect.width <= s.x + s.width + 2 && rect.y + rect.height <= s.y + s.height + 2);
-  if (!display) return false;
+  if (!display) return 'Tyr spans more than one screen';
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: display.width, height: display.height } });
   const full = (sources.find(s => s.display_id === String(display.d.id)) ?? sources[0])?.thumbnail;
-  if (!full || full.isEmpty()) return false;
+  if (!full || full.isEmpty()) return 'The screen capture came back empty';
   const area = { x: rect.x - display.x, y: rect.y - display.y, width: Math.min(rect.width, display.width - (rect.x - display.x)), height: Math.min(rect.height, display.height - (rect.y - display.y)) };
   const shot = full.crop(area), { width, height } = shot.getSize();
   const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
-  if (!slots) return false;  // no HUD showing
+  if (!slots) return 'No loadout HUD found on screen';
   await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
   return true;
 }
@@ -305,7 +317,7 @@ function handle(name, work) {
     return work(...args);
   });
 }
-handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, readHud: config.readHud, update }));
+handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, readHud: config.readHud, update, hud: hudStatus }));
 handle('set', changes => {
   const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate', 'pickUpBuilds', 'readHud'].includes(k) && typeof v === 'boolean'));
   saveConfig(allowed);

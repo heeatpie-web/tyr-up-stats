@@ -87,9 +87,49 @@ def advice(db, me, found, fit):
                                                  "but you dealt no damage in the opening third. Getting an angle on the first fight helps your team take it."})
         elif s.get("died") and s.get("lasted_after_first_hit") is not None and s["lasted_after_first_hit"] < 30:
             out.append({"tone": "warn", "text": f"You lasted {round(s['lasted_after_first_hit'])} s after the first hit on you. Backing off to cover when the first shell lands keeps you in the fight."})
-    if not out and found.get("result") == "win":
-        out.append({"tone": "good", "text": "Nothing stood out against your usual pattern. Keep doing this."})
+    out += _fallback(db, me, found, fit, mine, s, codename, tank, len(out))
     return out[:3]
+
+
+def _clock(t):
+    return f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+def _fallback(db, me, found, fit, mine, s, codename, tank, have):
+    """Lines that always have something to say, used to fill up to two lines: the
+    fight that decided it, who hurt you most and from how far, and the best known
+    ground for this tank on this map."""
+    if have >= 2:
+        return []
+    review, extra, won = found.get("review") or {}, [], found.get("result") == "win"
+    fights = review.get("fights") or []
+    if fights:
+        key = (lambda f: f["killed"] - f["lost"]) if won else (lambda f: f["lost"] - f["killed"])
+        fight = max(fights, key=lambda f: (key(f), f["taken"] + f["dealt"]))
+        where = fight["square"] or "the open"
+        if won and fight["killed"] > fight["lost"] and not (have and fight["start"] < found["duration_s"] / 3):
+            extra.append({"tone": "good", "text": f"Your team won the fight at {_clock(fight['start'])} in {where}, "
+                                                  f"{fight['killed']} kills for {fight['lost']}. Being there early for fights like that is what won this."})
+        elif not won and fight["lost"] > fight["killed"]:
+            extra.append({"tone": "warn", "text": f"The fight at {_clock(fight['start'])} in {where} cost your team {fight['lost']} tank{'s' if fight['lost'] != 1 else ''} for "
+                                                  f"{fight['killed']}. When a fight turns like that, falling back to your team's next cover saves tanks."})
+    if not won and s.get("taken_by"):
+        who, amount = s["taken_by"][0]
+        share = amount / max(1, sum(a for _, a in s["taken_by"]))
+        hits = sorted(h["range"] for h in review.get("hits") or [] if h["victim"] == mine["name"] and h.get("source_tank") == who and h.get("range"))
+        far = f", usually from about {round(hits[len(hits) // 2] / 100)} m" if hits else ""
+        if share >= 0.3:
+            extra.append({"tone": "info", "text": f"{who} did {round(share * 100)}% of the damage you took{far}. "
+                                                  "Knowing where it sits and fighting it from cover is the biggest saving here."})
+    if fit and codename and len(extra) + have < 2:
+        ground = [q for q in analytics.positions(db, me, found["map"], codename, fit)["squares"] if q["minutes"] >= ENOUGH_MIN]
+        if ground:
+            best = max(ground, key=lambda q: q["net_per_min"])
+            extra.append({"tone": "info", "text": f"On {found['map']}, {tank} has done best around {best['square']} in your replays "
+                                                  f"({best['net_per_min']:+,} damage a minute, over {best['minutes']:g} min of tank time)."})
+    if not extra and won and not have:
+        extra.append({"tone": "good", "text": "Nothing stood out against your usual pattern. Keep doing this."})
+    return extra[:2 - have]
 
 
 def _my_replays(db, me, tank=None, result=None):
@@ -128,7 +168,9 @@ def death_summary(db, me, tank=None, result=None):
         if s.get("killer_tank"):
             killers[s["killer_tank"]] = killers.get(s["killer_tank"], 0) + 1
         gap = s.get("ally_gap_at_death_m")
-        if gap is not None:
+        if gap is None:
+            gaps["Unknown"] = gaps.get("Unknown", 0) + 1
+        else:
             gap_values.append(gap)
             gaps["Within 60 m" if gap < cockpit.CLOSE else "Over 120 m" if gap > cockpit.FAR else "60-120 m"] += 1
     return {"deaths": deaths,
