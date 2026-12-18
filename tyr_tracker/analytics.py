@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 from . import builds as saved_builds
 from . import gamedata, tanks
+from .store import REAL_MATCH
 
 PRIOR_GAMES = 10  # pulls small samples toward 50% when ranking
 MIN_SUGGEST = 5   # games before a part may be suggested
@@ -45,22 +46,32 @@ def _group(rows, key):
 
 
 def my_games(db, me):
-    """Finished matches with a known result, newest first."""
+    """Your replay matches, newest first. When the replay has no winner, the game's
+    log may still know; if neither does and the replay never got the end-of-match
+    scoreboard, you left before the end."""
     rows = db.execute(
-        "SELECT m.match_id, m.started_at, m.duration_s, m.map, m.game_version, m.warnings, p.name, p.team, p.tank,"
-        " p.kills, p.damage, p.blocked, p.assist, p.main_talent, m.winning_team = p.team AS won,"
+        "SELECT m.match_id, m.started_at, m.duration_s, m.map, m.game_version, m.warnings, m.status, p.name, p.team, p.tank,"
+        " p.kills, p.damage, p.blocked, p.assist, p.main_talent,"
+        " CASE WHEN m.winning_team IS NULL OR p.team IS NULL THEN NULL ELSE m.winning_team = p.team END AS won,"
+        " COALESCE(b.result, l.result) AS logged,"
         " (SELECT MIN(t) FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name) AS died_at"
         " FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
-        " WHERE m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL"
-        " ORDER BY m.started_at DESC", (me,)).fetchall()
-    return [{**dict(r), "won": bool(r["won"]), "tank_name": tanks.display_name(r["tank"]) or "Unknown", "detail": True,
-             "warnings": json.loads(r["warnings"])} for r in rows]
+        " LEFT JOIN log_matches l ON l.match_id = m.match_id LEFT JOIN battles b ON b.match_id = m.match_id"
+        f" WHERE {REAL_MATCH} ORDER BY m.started_at DESC", (me,)).fetchall()
+    out = []
+    for r in rows:
+        won = bool(r["won"]) if r["won"] is not None else {"win": True, "loss": False}.get(r["logged"])
+        game = {**dict(r), "won": won, "left": won is None and r["status"] == "no_scoreboard",
+                "tank_name": tanks.display_name(r["tank"]) or "Unknown", "detail": True, "warnings": json.loads(r["warnings"])}
+        del game["logged"], game["status"]
+        out.append(game)
+    return out
 
 
 def log_games(db, me, known):
     """Matches with no replay: from the game's log, plus its Battles page where that
     was read. `won` is None when neither says."""
-    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "detail": False, "main_talent": None,
+    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "left": False, "detail": False, "main_talent": None,
              "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
             for r in db.execute(
                 "SELECT l.match_id, l.started_at, l.duration_s, l.map, l.tank, l.steam_id, COALESCE(b.result, l.result) AS result,"
@@ -76,7 +87,7 @@ def summarise(rows):
     out = rate(wins, len(rows))
     if unknown:
         out.update(rate=None, low=wins / len(rows), high=(wins + unknown) / len(rows))
-    return {**out, "losses": len(rows) - wins - unknown, "unknown": unknown, "detailed": len(detailed),
+    return {**out, "losses": len(rows) - wins - unknown, "unknown": unknown, "left": sum(bool(r.get("left")) for r in rows), "detailed": len(detailed),
             "scored": sum(r["damage"] is not None for r in rows), **{k: _mean(r[k] for r in rows) for k in ("kills", "damage", "blocked", "assist")},
             "survived": sum(r["died_at"] is None for r in detailed)}
 

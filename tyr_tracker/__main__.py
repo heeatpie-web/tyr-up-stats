@@ -16,6 +16,9 @@ def show(name, result):
     if result["status"] == "failed":
         print(f"{name}: could not be read ({result['error']}). The original is archived.")
         return
+    if result["status"] == "unfinished":
+        print(f"{name}: still being written by the game")
+        return
     note = "" if result["stored"] else " (a fuller replay of this match is already saved)"
     print(f"{name}: {result['map']}, {result['status']}{note}")
     for warning in result["warnings"]:
@@ -89,12 +92,27 @@ def main():
             check_saving(saved)
             print(f"Watching {demos}. Press Ctrl+C to stop.")
             seen, seen_logs = {}, {}
-            while True:
-                gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
-                for item in importer.import_folder(store, demos, archive_dir, seen=seen):
+
+            def starting(text, number, total):
+                store.set_setting("activity", json.dumps({"text": text, "number": number, "total": total,
+                                                          "since": datetime.now().isoformat(timespec="seconds")}))
+            try:
+                # Matches saved by an older version are read again with this one's fixes.
+                for item in importer.reprocess(store, archive_dir, starting=starting):
                     show(*item)
-                store.set_setting("last_check", datetime.now().isoformat(timespec="seconds"))
-                time.sleep(10)
+                while True:
+                    try:
+                        starting("Checking the game's log", 1, 1)
+                        gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
+                        for item in importer.import_folder(store, demos, archive_dir, seen=seen, starting=starting):
+                            show(*item)
+                    except Exception as error:  # nobody restarts this process, so never let it die
+                        print(f"import pass failed: {type(error).__name__}: {error}", file=sys.stderr)
+                    store.set_setting("activity", "")
+                    store.set_setting("last_check", datetime.now().isoformat(timespec="seconds"))
+                    time.sleep(10)
+            finally:
+                store.set_setting("activity", "")
         elif args.command == "history":
             history(store)
         elif args.command == "me":

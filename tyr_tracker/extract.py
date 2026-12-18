@@ -7,7 +7,7 @@ from pathlib import Path
 from . import detail, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 5
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -33,7 +33,9 @@ def extract(path):
     res, state, _ = decoder.decode(str(path))
     detail.repair_links(decoder, state)
     winner, _ = decoder.derive_match_result(state)
-    if winner is None:
+    # "Last stand" only names the team that was losing when the replay stopped, which is
+    # the result only if the replay reached the end. The scoreboard proves that it did.
+    if winner is None and state.endgame_stats:
         winner, _ = decoder.derive_last_stand_winner(state)
     match = build_match(res, state, decoder.collect_player_roster(state), winner)
     match["deaths"] = detail.collect(decoder, state, match["players"])
@@ -90,9 +92,11 @@ def build_match(res, state, roster, winner):
     if players and missing:
         warnings.append(f"tank unknown for {missing} of {len(players)} players")
 
+    # The end-of-match scoreboard only reaches a replay if you stayed to the end, but
+    # the winner can still be known without it (for example when a team was wiped out).
     if sandbox:
         status = "sandbox"
-    elif scoreboard:
+    elif scoreboard or winner is not None:
         status = "complete"
     else:
         status = "no_scoreboard"

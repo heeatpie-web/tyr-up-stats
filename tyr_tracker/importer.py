@@ -63,11 +63,14 @@ def process(store, sha, path, read=extract):
         message = f"{type(error).__name__}: {error}"
         store.save_failure(sha, path, EXTRACTOR_VERSION, message)
         return {"status": "failed", "error": message}
+    if not match.get("duration_s") and not match.get("players"):
+        # Tyr writes a small stub when a match starts and the rest when it ends.
+        return {"status": "unfinished"}
     match["stored"] = store.save_match(sha, path, EXTRACTOR_VERSION, match)
     return match
 
 
-def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None):
+def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None, starting=None):
     """Import new replays, yielding (file name, result). Pass the same `seen`
     dict on every call to skip files that haven't changed."""
     seen = {} if seen is None else seen
@@ -86,12 +89,23 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
         if not store.has_replay(copied[0]):
             waiting.append((source.name, *copied))
     # Every copy is safe before any slow decoding starts.
-    for name, sha, path in waiting:
-        yield name, process(store, sha, path, read)
+    for number, (name, sha, path) in enumerate(waiting, 1):
+        if starting:
+            starting(f"Reading new replay {name}", number, len(waiting))
+        result = process(store, sha, path, read)
+        if result["status"] == "unfinished":
+            # The finished file has a new size and time, so it is read again then.
+            path.unlink(missing_ok=True)
+        yield name, result
 
 
-def reprocess(store, archive_dir, everything=False, read=extract):
+def reprocess(store, archive_dir, everything=False, read=extract, starting=None):
     """Looks in the current archive folder, so moving the app folder is safe."""
-    for row in store.outdated(EXTRACTOR_VERSION, everything):
+    rows = store.outdated(EXTRACTOR_VERSION, everything)
+    for number, row in enumerate(rows, 1):
         path = archive_dir / f"{row['sha256']}.replay"
+        if not path.exists():
+            continue
+        if starting:
+            starting("Updating saved matches with this version's improvements", number, len(rows))
         yield path.name[:12], process(store, row["sha256"], path, read)

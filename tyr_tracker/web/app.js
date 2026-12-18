@@ -89,7 +89,7 @@ const recordColumns = [
   { head: 'Range (line is 50%)', cell: range }];
 const everyone = { head: 'Everyone', num: true, cell: r => r.community ? pct(r.community.winrate) : '–' };
 const legend = (...items) => el('div', { class: 'key' }, items.map(([color, text]) => el('span', {}, el('i', { style: `background:${color}` }), text)));
-const result = won => won == null ? 'Unknown' : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
+const result = (won, left) => won == null ? (left ? el('span', { title: 'The replay stops before the end-of-match scoreboard, so you left before the end.' }, 'Left early') : 'Unknown') : el('span', { class: won ? 'win' : 'loss' }, won ? 'Win' : 'Loss');
 const picker = (label, options, value, change) => el('select', { 'aria-label': label, onchange: e => change(e.target.value) },
   options.map(o => el('option', { value: o.key, selected: o.key === value }, o.name)));
 
@@ -163,7 +163,7 @@ const views = {
       filters,
       el('section', { class: 'hero' },
         el('div', {}, el('h1', {}, t.unknown ? 'Win rate, at least' : 'Win rate'), el('div', { class: 'big' }, pct(t.unknown ? t.low : t.rate)),
-          el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown. Tyr's log records most wins, but few losses and no games you left early.`
+          el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost, ${t.unknown} unknown${t.left ? ` (${t.left} left early)` : ''}. Matches from before replays were saved only have Tyr's log, which records wins but not losses.`
             : `${t.wins} of ${games(t.games)}. ${t.games ? `True rate is likely ${pct(t.low)} to ${pct(t.high)}.` : ''}`)),
         el('div', { class: 'tiles' }, [[num(t.damage), 'Damage'], [num(t.blocked), 'Blocked'], [num(t.assist), 'Assist'], [one(t.kills), 'Kills'], [t.detailed ? `${t.survived}/${t.detailed}` : '–', 'Survived']]
           .map(([value, name]) => el('div', {}, el('strong', {}, value), el('span', {}, name === 'Survived' ? name : name + ' per game'))))),
@@ -333,7 +333,7 @@ const views = {
 
   matches() {
     return [el('section', {}, el('h2', {}, 'Matches'), el('p', {}, 'Matches with a replay open to show health, movement and builds. The rest come from Tyr\'s log, which only knows the map, your tank and wins.'),
-      data.games.length ? table([{ head: 'Played', cell: r => day(r.started_at) }, { head: 'Result', cell: r => result(r.won) }, { head: 'Map', cell: r => r.map ?? 'Unknown' }, { head: 'Tank', cell: r => r.tank_name },
+      data.games.length ? table([{ head: 'Played', cell: r => day(r.started_at) }, { head: 'Result', cell: r => result(r.won, r.left) }, { head: 'Map', cell: r => r.map ?? 'Unknown' }, { head: 'Tank', cell: r => r.tank_name },
         ...['kills', 'damage', 'blocked', 'assist'].map(k => ({ head: k[0].toUpperCase() + k.slice(1), num: true, cell: r => num(r[k]) })), { head: 'Died', num: true, cell: r => !r.detail ? '–' : r.died_at == null ? 'Survived' : clock(r.died_at) }, { head: 'Source', cell: r => r.detail ? 'Replay' : 'Log' }],
         data.games, { open: r => show('match', r.match_id), can: r => r.detail }) : el('div', { class: 'empty' }, 'No finished matches yet.'))];
   },

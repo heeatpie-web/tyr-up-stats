@@ -37,8 +37,18 @@ class Dashboard(unittest.TestCase):
 
     def test_unknown_results_and_sandbox_are_not_losses(self):
         mine = [player("Me", "1", 1)]
-        self.save(game(1, 1, mine), game(2, None, mine), game(3, 0, mine, status="sandbox"))
-        self.assertEqual(analytics.overview(self.store.db, "1")["total"]["games"], 1)
+        self.save(game(1, 1, mine), game(2, None, mine), game(3, 0, mine, status="sandbox"),
+                  game(4, None, mine, status="no_scoreboard"))
+        total = analytics.overview(self.store.db, "1")["total"]
+        self.assertEqual((total["games"], total["wins"], total["losses"], total["unknown"], total["left"]), (3, 1, 0, 2, 1))
+
+    def test_the_log_fills_in_a_result_the_replay_lacks(self):
+        mine = [player("Me", "1", 1)]
+        self.save(game(5, None, mine, status="no_scoreboard"))
+        with self.store.db:
+            self.store.db.execute("INSERT INTO log_matches (match_id, started_at, map, tank, result, steam_id) VALUES ('m5', '2026-01-01', 'Fields', 'Slow', 'win', '1')")
+        g = analytics.all_games(self.store.db, "1")
+        self.assertEqual((len(g), g[0]["won"], g[0]["left"]), (1, True, False))
 
     def test_teammates_exclude_enemies_and_one_win_ranks_below_many(self):
         for n in range(1, 10):

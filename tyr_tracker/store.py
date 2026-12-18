@@ -54,6 +54,8 @@ PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
           "kills", "damage", "blocked", "assist")
 
 
+# Matches that count as played: the same rule as analytics.my_games.
+REAL_MATCH = "m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND m.duration_s > 0"
 BATTLE_WINDOW = 150  # seconds; the Battles page only shows minutes
 
 
@@ -68,6 +70,13 @@ class Store:
         if "steam_id" not in {r["name"] for r in self.db.execute("PRAGMA table_info(log_matches)")}:
             with self.db:
                 self.db.execute("ALTER TABLE log_matches ADD COLUMN steam_id TEXT")
+        with self.db:  # stubs of replays read before the game finished writing them
+            stubs = [r[0] for r in self.db.execute(
+                "SELECT replay_sha256 FROM matches WHERE match_id LIKE 'replay:%' AND COALESCE(duration_s, 0) = 0"
+                " AND NOT EXISTS (SELECT 1 FROM match_players p WHERE p.match_id = matches.match_id AND p.tank IS NOT NULL)")]
+            for sha in stubs:
+                self.db.execute("DELETE FROM matches WHERE replay_sha256=?", (sha,))
+                self.db.execute("DELETE FROM replays WHERE sha256=?", (sha,))
 
     def close(self):
         self.db.close()
@@ -194,9 +203,10 @@ class Store:
             "SELECT steam_id, MAX(local) AS local, SUM(games) AS games FROM ("
             " SELECT steam_id, 1 AS local, 0 AS games FROM accounts UNION ALL"
             " SELECT steam_id, 0, COUNT(*) FROM match_players p JOIN matches m USING (match_id) WHERE steam_id IS NOT NULL"
-            " AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL GROUP BY steam_id UNION ALL"
-            " SELECT steam_id, 0, COUNT(*) FROM log_matches WHERE steam_id IS NOT NULL AND match_id NOT IN"
-            " (SELECT match_id FROM matches WHERE status = 'complete' AND winning_team IS NOT NULL) GROUP BY steam_id) GROUP BY steam_id"
+            f" AND {REAL_MATCH} GROUP BY steam_id UNION ALL"
+            " SELECT l.steam_id, 0, COUNT(*) FROM log_matches l WHERE l.steam_id IS NOT NULL AND NOT EXISTS"
+            f" (SELECT 1 FROM matches m JOIN match_players p USING (match_id) WHERE m.match_id = l.match_id AND p.steam_id = l.steam_id AND {REAL_MATCH})"
+            " GROUP BY l.steam_id) GROUP BY steam_id"
             " ORDER BY local DESC, games DESC").fetchall()
         return [{"steam_id": r["steam_id"], "local": bool(r["local"]), "games": r["games"],
                  "name": self.name_of(r["steam_id"])} for r in rows]

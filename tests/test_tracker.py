@@ -55,7 +55,8 @@ class Extraction(unittest.TestCase):
 
     def test_missing_scoreboard_is_unknown_not_zero(self):
         match = fake_replay(scoreboard=False)
-        self.assertEqual(match["status"], "no_scoreboard")
+        # The winner is still known, so the result counts; the scoreboard numbers don't.
+        self.assertEqual(match["status"], "complete")
         self.assertIsNone(match["players"][0]["blocked"])
 
     def test_suspicious_data_is_flagged(self):
@@ -130,6 +131,17 @@ class Importing(unittest.TestCase):
         self.run_import(seen=seen)
         self.write("TyrReplay1.replay", b"two", age=30)
         self.assertEqual(len(self.run_import(seen=seen)), 1)
+
+    def test_a_stub_written_at_match_start_is_skipped_then_read_when_finished(self):
+        seen, stub = {}, lambda p: {**fake_replay(), "duration_s": 0.0, "players": []}
+        self.write("TyrReplay1.replay", b"header only", age=60)
+        result = self.run_import(read=stub, seen=seen)
+        self.assertEqual([r["status"] for _, r in result], ["unfinished"])
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 0)
+        self.assertEqual(list((self.root / "a").glob("*.replay")), [])
+        self.assertEqual(self.run_import(read=stub, seen=seen), [])  # unchanged, not decoded again
+        self.write("TyrReplay1.replay", b"the whole match", age=30)
+        self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
 
     def test_unfinished_and_foreign_files_are_skipped(self):
         self.write("a.replay", age=0)
