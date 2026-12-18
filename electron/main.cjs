@@ -22,11 +22,15 @@ let update = { state: 'idle' };
 
 const configPath = () => path.join(app.getPath('userData'), 'desktop.json');
 let config = { ...DEFAULTS };
+// Kept in the desktop settings file, so a restart doesn't wipe the evidence.
+const hudStatus = { reads: 0, last_read_at: null, last_attempt_at: null, last_result: null };  // loadConfig fills in the saved one
+
 function loadConfig() {
   try { config = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(configPath(), 'utf8')) }; } catch { /* first run, or damaged: use defaults */ }
   // From 0.3.8 the build in use is worked out automatically, so both are switched on once
   // for older installs. Turning either off afterwards is kept.
   if (!config.autoBuildOn) saveConfig({ pickUpBuilds: true, readHud: true, autoBuildOn: true });
+  Object.assign(hudStatus, config.hudStatus ?? {});
 }
 function saveConfig(changes) {
   config = { ...config, ...changes };
@@ -224,12 +228,12 @@ function match(bitmap, width, height, icons) {
 // One HUD read of Tyr's own drawing area (it often runs in a window). Returns true when
 // the HUD was found and the read was kept.
 // What the last tries found, for Settings: reads kept, and why the last one failed.
-const hudStatus = { reads: 0, last_read_at: null, last_attempt_at: null, last_result: null };
 async function readHud() {
   hudStatus.last_attempt_at = Date.now();
   const kept = await readHudOnce();
   hudStatus.last_result = kept === true ? 'read' : kept;
   if (kept === true) { hudStatus.reads++; hudStatus.last_read_at = Date.now(); }
+  saveConfig({ hudStatus: { ...hudStatus } });
   if (kept !== true) log(`hud: ${kept}`);
   return kept === true;
 }

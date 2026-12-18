@@ -95,6 +95,50 @@ def _clock(t):
     return f"{int(t // 60)}:{int(t % 60):02d}"
 
 
+def _where_at(track, t):
+    """Your position at time t, from the track's nearest earlier point."""
+    point = None
+    for p in track:
+        if p[0] > t:
+            break
+        point = p
+    return point
+
+
+def _share_in(track, name, fit):
+    """Share of your recorded time spent in one map square."""
+    if not track:
+        return 0.0
+    inside = sum(1 for _, x, y in track if square(x, y, fit) == name)
+    return inside / len(track)
+
+
+def _role_in(fight, mine, review, fit):
+    """Second sentences for a fight, from what you did in it: how far you were, what
+    you dealt, and which enemy tanks did the damage."""
+    start, end = fight["start"], fight["end"]
+    here = _where_at(mine.get("track") or [], start)
+    gap = round(((here[1] - fight["x"]) ** 2 + (here[2] - fight["y"]) ** 2) ** 0.5 / 100) if here else None
+    window = [h for h in review.get("hits") or [] if start <= h["t"] <= end]
+    dealt = sum(h["amount"] for h in window if h["source"] == mine["name"])
+    against = {}
+    for h in window:
+        if h["team"] == mine["team"] and h.get("source_tank"):
+            against[h["source_tank"]] = against.get(h["source_tank"], 0) + h["amount"]
+    top = [t for t, _ in sorted(against.items(), key=lambda kv: -kv[1])[:2]]
+    who = f" Your team took most of its damage there from {' and '.join(top)}." if top else ""
+    if gap is not None and gap > 150:
+        lost = f"You were about {gap} m away when it started; joining it sooner, or pulling back with your team, keeps fights even.{who}"
+        won = f"You were about {gap} m away when it started, so your team won it without you; arriving earlier makes wins like that safer."
+    elif dealt:
+        lost = f"You were in it and dealt {dealt:,} damage there.{who}"
+        won = f"You were in it and dealt {dealt:,} damage there."
+    else:
+        lost = f"You were close but dealt no damage there; an angle on that fight would have helped.{who}"
+        won = "You were close but dealt no damage there; finding a shot in fights like that adds up."
+    return {"lost": lost, "won": won}
+
+
 def _fallback(db, me, found, fit, mine, s, codename, tank, have):
     """Lines that always have something to say, used to fill up to two lines: the
     fight that decided it, who hurt you most and from how far, and the best known
@@ -107,26 +151,36 @@ def _fallback(db, me, found, fit, mine, s, codename, tank, have):
         key = (lambda f: f["killed"] - f["lost"]) if won else (lambda f: f["lost"] - f["killed"])
         fight = max(fights, key=lambda f: (key(f), f["taken"] + f["dealt"]))
         where = fight["square"] or "the open"
+        role = _role_in(fight, mine, review, fit)
         if won and fight["killed"] > fight["lost"] and not (have and fight["start"] < found["duration_s"] / 3):
             extra.append({"tone": "good", "text": f"Your team won the fight at {_clock(fight['start'])} in {where}, "
-                                                  f"{fight['killed']} kills for {fight['lost']}. Being there early for fights like that is what won this."})
+                                                  f"{fight['killed']} kills for {fight['lost']}. {role['won']}"})
         elif not won and fight["lost"] > fight["killed"]:
             extra.append({"tone": "warn", "text": f"The fight at {_clock(fight['start'])} in {where} cost your team {fight['lost']} tank{'s' if fight['lost'] != 1 else ''} for "
-                                                  f"{fight['killed']}. When a fight turns like that, falling back to your team's next cover saves tanks."})
+                                                  f"{fight['killed']}. {role['lost']}"})
     if not won and s.get("taken_by"):
         who, amount = s["taken_by"][0]
         share = amount / max(1, sum(a for _, a in s["taken_by"]))
         hits = sorted(h["range"] for h in review.get("hits") or [] if h["victim"] == mine["name"] and h.get("source_tank") == who and h.get("range"))
         far = f", usually from about {round(hits[len(hits) // 2] / 100)} m" if hits else ""
         if share >= 0.3:
-            extra.append({"tone": "info", "text": f"{who} did {round(share * 100)}% of the damage you took{far}. "
-                                                  "Knowing where it sits and fighting it from cover is the biggest saving here."})
+            middle = hits[len(hits) // 2] / 100 if hits else None
+            how = ("It hit you from long range, so breaking its line of sight beats trading shots with it."
+                   if middle and middle > 120 else
+                   "It got close, so keep your distance from it unless a teammate is with you."
+                   if middle and middle < 50 else
+                   "Keeping a rock or ridge between you and it would have saved most of that.")
+            extra.append({"tone": "info", "text": f"{who} did {round(share * 100)}% of the damage you took{far}. {how}"})
     if fit and codename and len(extra) + have < 2:
         ground = [q for q in analytics.positions(db, me, found["map"], codename, fit)["squares"] if q["minutes"] >= ENOUGH_MIN]
         if ground:
             best = max(ground, key=lambda q: q["net_per_min"])
-            extra.append({"tone": "info", "text": f"On {found['map']}, {tank} has done best around {best['square']} in your replays "
-                                                  f"({best['net_per_min']:+,} damage a minute, over {best['minutes']:g} min of tank time)."})
+            spent = _share_in(mine.get("track") or [], best["square"], fit)
+            # Only worth saying when you didn't already play there this match.
+            if spent < 0.15:
+                extra.append({"tone": "info", "text": f"On {found['map']}, {tank} has done best around {best['square']} in your replays "
+                                                      f"({best['net_per_min']:+,} damage a minute over {best['minutes']:g} min); "
+                                                      f"you spent {round(spent * 100)}% of this match there."})
     if not extra and won and not have:
         extra.append({"tone": "good", "text": "Nothing stood out against your usual pattern. Keep doing this."})
     return extra[:2 - have]
