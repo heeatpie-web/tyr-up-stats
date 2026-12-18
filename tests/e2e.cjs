@@ -49,15 +49,16 @@ async function main() {
   }
 
   if (all && await page.evaluate(async () => (await (await fetch('/api/overview')).json()).death_maps.length)) {
-    await page.click('nav [data-view=deaths]'); await page.waitForSelector('select[aria-label=Show]');
+    await page.click('nav [data-view=deaths]'); await page.waitForSelector('[role=radiogroup][aria-label=Show]');
+    const choose = (group, value) => page.click(`[role=radiogroup][aria-label=${group}] [data-value=${value}]`);
     for (const map of await page.locator('select[aria-label=Map] option').evaluateAll(l => l.map(o => o.value))) {
       await page.selectOption('select[aria-label=Map]', map); await page.waitForSelector(`canvas[aria-label^="${map}:"]`);
       for (const [layer, who] of [['deaths', 'me'], ['deaths', 'all'], ['time', 'me'], ['time', 'enemy']]) {
-        await page.selectOption('select[aria-label=Show]', layer); await page.waitForTimeout(250);
-        await page.selectOption('select[aria-label=Whose]', who); await page.waitForTimeout(250); await shot(`heat-${map}-${layer}-${who}`);
+        await choose('Show', layer); await page.waitForSelector(`[aria-label=Show] [data-value=${layer}][aria-checked=true]`);
+        await choose('Whose', who); await page.waitForSelector(`[aria-label=Whose] [data-value=${who}][aria-checked=true]`); await page.waitForTimeout(150); await shot(`heat-${map}-${layer}-${who}`);
       }
-      await page.selectOption('select[aria-label=Show]', 'deaths'); await page.waitForTimeout(200);
-      await page.selectOption('select[aria-label=Whose]', 'me'); await page.waitForTimeout(200);
+      await choose('Show', 'deaths'); await page.waitForSelector('[aria-label=Show] [data-value=deaths][aria-checked=true]');
+      await choose('Whose', 'me'); await page.waitForSelector('[aria-label=Whose] [data-value=me][aria-checked=true]');
     }
     step('heatmaps draw for every map');
   }

@@ -1,0 +1,100 @@
+// Patterns across matches: when you play best, how sessions and losses change you, how you fight.
+import { el, get, state, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
+import { card, empty, tile, note, rateTip } from '../ui.js';
+import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
+
+const LABELS = { tilt: 'After a loss', sessions: 'Through a session', squad: 'Squad or solo', alone: 'Dying alone', first: 'First kill', threat: 'Biggest threat', nemesis: 'Nemesis', keystone: 'Main talent matchup' };
+const TONES = { tilt: 'warn', alone: 'warn', threat: 'warn', nemesis: 'warn', squad: 'good', first: 'info', sessions: 'info', keystone: 'info' };
+const GLYPHS = { good: '▲', warn: '!', info: '●' };
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export default async function insights() {
+  const [o, c] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null)]);
+  if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
+  const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
+  const rows = list => list.map(([label, r, sub]) => ({ label, r, sub }));
+
+  const findings = card({ eyebrow: 'Findings', title: 'What stands out', cls: 'span-2',
+    summary: `From ${games(o.games)}. A pattern needs at least 5 games behind it before it shows. These are patterns, not proof of cause.` },
+  o.findings.length ? el('div', { class: 'findings' }, o.findings.map(([kind, text]) => {
+    const tone = TONES[kind] ?? 'info', n = text.match(/(\d+)\s+(?:games|matches)/)?.[1];
+    return el('div', { class: `finding tone-${tone}` }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPHS[tone]),
+      el('div', {}, el('b', {}, LABELS[kind] ?? kind, n ? el('small', {}, `n=${n}`) : null), el('p', {}, text)));
+  })) : empty('Nothing stands out yet.', 'Findings appear as more matches come in.'));
+
+  const form = card({ eyebrow: 'Form', title: 'Streaks and recent form', cls: 'span-2', summary: `${s.current ? `You're on ${plural(s.current, s.current_won ? 'win' : 'loss', s.current_won ? 'wins' : 'losses')} in a row.` : ''} Longest run: ${plural(s.longest_win, 'win')}.` },
+    el('div', { class: 'tiles six' },
+      tile('Current streak', s.current ? `${s.current} ${s.current_won ? 'won' : 'lost'}` : '–', null, { tone: s.current ? (s.current_won ? 'good' : 'bad') : null }),
+      tile('Longest winning run', String(s.longest_win || '–')), tile('Longest losing run', String(s.longest_loss || '–')),
+      tile('Last 10', rateText(p.last_ten), sampleText(honest(p.last_ten).n)), tile('This week', rateText(p.this_week), sampleText(honest(p.this_week).n)),
+      tile('Week before', rateText(p.last_week), honest(p.last_week).n ? sampleText(honest(p.last_week).n) : 'no games')),
+    c?.streak?.length > 1 ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Runs of wins and losses, oldest to newest')), streakChart(c.streak, { height: 120 })] : null);
+
+  // Weekday × hour, from every match (local time). Unknown results widen each cell's range.
+  const grid = {}, hours = new Set();
+  for (const g of state.data.games) {
+    const at = new Date(g.started_at); if (isNaN(at)) continue;
+    const dow = (at.getDay() + 6) % 7, band = Math.floor(at.getHours() / 3); hours.add(band);
+    const cell = grid[`${dow}.${band}`] ??= { games: 0, wins: 0, losses: 0, unknown: 0 };
+    cell.games++; g.won === true ? cell.wins++ : g.won === false ? cell.losses++ : cell.unknown++;
+  }
+  for (const v of Object.values(grid)) { v.low = v.wins / v.games; v.high = (v.wins + v.unknown) / v.games; v.rate = v.unknown ? null : v.low; v.mid = (v.low + v.high) / 2; }
+  const bands = [...hours].sort((a, b) => a - b).map(b => ({ key: b, label: `${String(b * 3).padStart(2, '0')}–${String(b * 3 + 3).padStart(2, '0')}` }));
+  const when = card({ eyebrow: 'When', title: 'Day and time', cls: 'span-2', summary: whenSummary(grid, base) },
+    heatKey(),
+    heatGrid({ rows: DAYS.map((d, i) => ({ key: i, label: d })).filter(r => bands.some(b => grid[`${r.key}.${b.key}`])), cols: bands, label: 'Win rate by weekday and time of day',
+      cell: (r, b) => { const v = grid[`${r.key}.${b.key}`]; return v && { n: v.games, mid: v.mid, text: shortRate(v), tip: rateTip(`${r.label} ${b.label}:00`, v, base) }; } }),
+    note('Times are your PC\'s local time. Each square is three hours.'),
+    tableView([{ head: 'Hour', cell: x => `${String(x.hour).padStart(2, '0')}:00` }, { head: 'Games', num: true, cell: x => honest(x).n }, { head: 'Win rate', num: true, cell: rateText }, { head: 'Range', cell: rangeDot }], o.times.hours, 'By hour as a table'),
+    tableView([{ head: 'Day', cell: x => x.day }, { head: 'Games', num: true, cell: x => honest(x).n }, { head: 'Win rate', num: true, cell: rateText }, { head: 'Range', cell: rangeDot }], o.times.days, 'By weekday as a table'));
+
+  const lengths = card({ eyebrow: 'Match length', title: 'How long games go', summary: 'Win rate by match length.' }, rangeRows(o.lengths.map(x => ({ label: x.band, r: x, sub: x.damage != null ? `${num(x.damage)} dmg` : null })), { base }));
+  const tilt = card({ eyebrow: 'Momentum', title: 'After a win or a loss',
+    summary: tiltSummary(t) },
+  rangeRows(rows([['After a win', t.after_win], ['After a loss', t.after_loss], ['First three of a session', t.first_three], ['Later in a session', t.later]]), { base }),
+  note('Games that follow within 45 minutes of another.'));
+
+  const sessions = o.sessions.length ? card({ eyebrow: 'Sessions', title: 'Your sessions', cls: 'span-2', summary: 'A session is a run of games with less than 45 minutes between them. Newest on the right.' },
+    legend([['win', 'Won'], ['loss', 'Lost'], ['dim', 'No result']]),
+    columns({ rows: [...o.sessions].reverse(), stack: [{ get: x => x.wins, cls: 'win' }, { get: x => x.losses, cls: 'loss' }, { get: x => x.played - x.wins - x.losses, cls: 'dim' }],
+      label: x => date(x.start), tip: x => [`${day(x.start)}`, `${plural(x.played, 'game')}: ${x.wins} won, ${x.losses} lost, ${x.played - x.wins - x.losses} no result`, `Win rate ${rateText(x)}`, `${num(x.damage)} damage a game`], height: 170 }),
+    tableView([{ head: 'Started', cell: x => day(x.start) }, { head: 'Games', num: true, cell: x => x.played }, { head: 'Won', num: true, cell: x => x.wins }, { head: 'Lost', num: true, cell: x => x.losses },
+      { head: 'Win rate', num: true, cell: rateText }, { head: 'Damage', num: true, cell: x => num(x.damage) }], o.sessions)) : null;
+
+  const fight = h ? card({ eyebrow: 'Habits', title: 'How you fight', cls: 'span-2', summary: `Averages over the reviews of your last ${games(h.matches)} with a replay. Open any match for its own breakdown.` },
+    el('div', { class: 'tiles seven' }, tile('Damage taken', num(h.taken), 'per match'), tile('Time alive', pct(h.alive_share), 'of each match'),
+      tile('Nearest teammate', h.ally_gap_m == null ? '–' : `${Math.round(h.ally_gap_m)} m`, 'on average'), tile('Died far from help', `${h.died_alone} of ${h.died}`, 'over 120 m from a teammate', { tone: h.died && h.died_alone / h.died > .4 ? 'bad' : null }),
+      tile('After the first hit', h.lasted_after_first_hit == null ? '–' : `${Math.round(h.lasted_after_first_hit)} s`, 'until you died'), tile('Fights', `${h.fights_ahead}–${h.fights_behind}`, `ahead–behind of ${h.fights}`),
+      tile('Hit range', h.hit_range_m == null ? '–' : `${h.hit_range_m} m`, h.hit_range_won_m != null && h.hit_range_lost_m != null ? `${h.hit_range_won_m} m in wins, ${h.hit_range_lost_m} m in losses` : 'middle distance of your hits')),
+    el('div', { class: 'two', style: 'margin-top:20px' },
+      el('div', {}, el('h3', {}, 'Who hurts you'), hbars(h.taken_by.map(([tank, v]) => ({ label: tank, value: v, text: pct(v), cls: 'enemy', tip: [tank, `${pct(v)} of the damage you take`] })))),
+      el('div', {}, el('h3', {}, 'The first kill'), rangeRows(rows([['Your team got it', h.first_kill.ours], ['The enemy got it', h.first_kill.theirs]]), { base }),
+        el('h3', { style: 'margin-top:20px' }, 'Squad or solo'), rangeRows(rows([['In a squad', o.squad.squad], ['Alone', o.squad.solo]]), { base })))) : null;
+
+  const keystones = o.keystones.length ? card({ eyebrow: 'Main talents', title: 'Your main talents', cls: 'span-2', summary: 'Your main talent is in every replay, so this works without saved builds. Open one to see how it does against each enemy tank.' },
+    rangeRows(o.keystones.map(k => ({ label: k.name, sub: k.tank_name, r: k }))),
+    ...o.keystones.map(k => el('details', { class: 'table-view' }, el('summary', {}, `${k.name} on ${k.tank_name}, against each enemy tank`),
+      rangeRows(k.against.map(x => ({ label: x.tank, r: x, sub: x.damage != null ? `${num(x.damage)} dmg` : null })), { base: honest(k)?.mid })))) : null;
+
+  const kills = card({ eyebrow: 'Kills and deaths', title: 'What kills you and what you kill', cls: 'span-2', summary: `From replays: you died ${plural(o.killers.deaths, 'time')} and got ${plural(o.killers.kills, 'kill')}.` },
+    el('div', { class: 'three' },
+      el('div', {}, el('h3', {}, 'What kills you'), hbars(o.killers.killed_by_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
+      el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
+      el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
+
+  return [el('div', { class: 'grid' }, findings, form, when, tilt, lengths, sessions, fight, keystones, kills)];
+}
+
+function whenSummary(grid, base) {
+  const cells = Object.entries(grid).filter(([, v]) => v.games >= 5);
+  if (cells.length < 2) return 'Win rate by weekday and three-hour block. Few games in each square yet, so treat it as a hint.';
+  const [bk, best] = cells.reduce((a, b) => b[1].mid > a[1].mid ? b : a), [, worst] = cells.reduce((a, b) => b[1].mid < a[1].mid ? b : a);
+  const [d, b] = bk.split('.').map(Number);
+  return `Your best block with 5 or more games is ${DAYS[d]} ${String(b * 3).padStart(2, '0')}:00–${String(b * 3 + 3).padStart(2, '0')}:00 (${pointsText(points(best.mid, base))}, n=${best.games}); your worst is ${pointsText(points(worst.mid, base))}.`;
+}
+function tiltSummary(t) {
+  const w = honest(t.after_win), l = honest(t.after_loss);
+  if (!w?.n || !l?.n) return 'How a win or a loss carries into the next game.';
+  const diff = Math.round((w.mid - l.mid) * 100);
+  return diff > 5 ? `You win about ${diff} points more after a win than after a loss. A short break after a loss may help.` : diff < -5 ? `Oddly, you do better after a loss (${-diff} points). Losses seem to focus you.` : 'A loss doesn\'t seem to carry into your next game.';
+}

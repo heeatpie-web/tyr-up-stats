@@ -1,0 +1,50 @@
+// A map briefing: which tank and build to bring, where that tank does well, what kills you.
+import { el, get, state, show, drill, copy, games, num, plural, honest, table } from '../core.js';
+import { card, picker, empty, note } from '../ui.js';
+import { rangeRows, hbars } from '../charts.js';
+import { loadImage, plot, drawSquares, shadeSquares } from '../maps.js';
+
+export default async function briefing({ map, tank } = {}) {
+  const d = state.data;
+  map ??= d.played_maps.includes(d.death_maps[0]) ? d.death_maps[0] : d.played_maps[0];
+  if (!map) return [card({ eyebrow: 'Briefing', title: 'Briefing' }, empty('Play a match and a briefing for its map appears here.'))];
+  const b = await get('/api/briefing', { map, tank: tank ?? '' }), pos = b.positions, image = b.fit && await loadImage(b.fit.image);
+  const tankChoices = [...b.tanks.map(t => ({ key: t.key, name: `${t.name} (${games(t.games)})` })), ...d.all_tanks.filter(t => !b.tanks.some(x => x.key === t.key))];
+  const canvas = pos && b.fit ? el('canvas', { role: 'img', 'aria-label': `${b.tank_name} on ${map}: squares shaded by damage dealt minus taken a minute` }) : null;
+  const draw = () => {
+    if (!canvas) return;
+    const p = plot(canvas, [], b.fit, image);
+    if (!p.pictured) return;
+    shadeSquares(p, b.fit, pos.squares.map(s => [s.square, s.net_per_min])); drawSquares(p, b.fit);
+  };
+  const base = honest(d.total)?.mid;
+  return [
+    el('div', { class: 'tools filterbar' }, picker('Map', d.played_maps.map(m => ({ key: m, name: m })), map, m => show('briefing', { map: m })),
+      b.tank ? picker('Tank', tankChoices, b.tank, t => show('briefing', { map, tank: t })) : null,
+      el('button', { class: 'act ghost', type: 'button', onclick: () => drill('map', map) }, `All ${map} numbers`)),
+    el('section', { class: 'card brief-head' },
+      el('div', { class: 'eyebrow' }, 'Briefing'), el('h1', {}, map),
+      el('p', { class: 'summary' }, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
+      b.lines.length ? el('div', { class: 'findings' }, b.lines.map((text, i) => el('div', { class: 'finding tone-info' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, String(i + 1)), el('p', {}, text))))
+        : empty('Nothing to brief yet.', 'Play this map a few times with replays on.'),
+      b.build ? el('div', { class: 'tools', style: 'margin-top:16px' }, el('button', { class: 'act main', type: 'button', onclick: () => copy(b.build.code) }, `Copy ${b.build.name}`))
+        : b.tank ? note(`No build pick yet: none of your ${b.tank_name} builds has 3 games with a result. Matches are put on a build by HUD reading, by the build you last exported in Tyr, or by the main talent when only one of your builds has it.`) : null),
+    el('div', { class: 'grid' },
+      pos ? card({ eyebrow: 'Positions', title: `Where ${b.tank_name} does well`, cls: 'span-2',
+        summary: `From every ${b.tank_name} in your replays on ${map}: ${plural(pos.matches, 'match', 'matches')}, ${plural(pos.players, 'driver')}. Squares in your team's colour dealt more damage than they took a minute; the enemy colour took more. Only squares with at least a minute of driving count.` },
+      b.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so squares may be off by up to half a square.') : null,
+      el('div', { class: 'two' }, canvas ?? empty('No minimap for this map yet.'),
+        pos.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Minutes', num: true, cell: s => s.minutes }, { head: 'Dealt a min', num: true, cell: s => num(s.dealt_per_min) },
+          { head: 'Taken a min', num: true, cell: s => num(s.taken_per_min) }, { head: 'Deaths', num: true, cell: s => s.deaths }], pos.squares, { dense: true })
+          : empty(`Not enough ${b.tank_name} driving on ${map} yet.`))) : null,
+      card({ eyebrow: 'Tank pick', title: 'Your tanks here', summary: 'Click a tank to brief it for this map.' },
+        rangeRows(b.tanks.map(t => ({ label: t.name, r: t, sub: `${num(t.damage)} dmg`, open: () => show('briefing', { map, tank: t.key }) })), { base, empty: 'None yet.' })),
+      card({ eyebrow: 'Threats', title: 'Where and what kills you', summary: `${plural(b.deaths, 'death')} here in replays.` },
+        el('div', { class: 'eyebrow sub' }, 'Squares'),
+        hbars(b.death_squares.slice(0, 6).map(([sq, n]) => ({ label: sq, value: n, text: String(n), cls: 'loss' })), { empty: 'No deaths in a known square.' }),
+        el('div', { class: 'eyebrow sub' }, 'Killed by'),
+        hbars(b.killers.slice(0, 6).map(([t, n]) => ({ label: t, value: n, text: String(n), cls: 'enemy' })), { empty: 'Nobody has killed you here yet.' })),
+      b.tank ? card({ eyebrow: 'Tips', title: `Playing ${b.tank_name}`, cls: 'span-2' },
+        b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
+    draw];
+}
