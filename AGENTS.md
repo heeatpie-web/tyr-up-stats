@@ -57,7 +57,10 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   can't be picked in Custom Games yet),
   open it in a private Custom Game, screenshot the minimap, and fit the zone icons to
   the `BP_*Zone_C` `ReplicatedMovement` positions in that match's replay (in metres).
-- A replay does hold your own route (since always) but never your own build.
+- A replay does hold your own route (since always) but never your own build, only your
+  main talent. uilds.saved puts a match on a build from, in order: HUD reads, the build
+  in use (set by "I'm using this" or by exporting it in Tyr), then the main talent when
+  exactly one of your own loadout builds for that tank has it.
 - Game version 41548 renamed `AbilitySystemComponent` to `TyrAbilitySystemComponent`,
   which hides the player-to-tank links from the decoder. `detail.repair_links` reads
   them. Check that function first when a patch makes routes or killers disappear.

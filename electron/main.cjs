@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
 const HUD_EVERY = 30 * 1000;
-const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: false, readHud: false, dataDir: null, trayNoticeShown: false };
+const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, autoBuildOn: true, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, quitting = false, restarts = 0;
 let update = { state: 'idle' };
@@ -20,6 +20,9 @@ const configPath = () => path.join(app.getPath('userData'), 'desktop.json');
 let config = { ...DEFAULTS };
 function loadConfig() {
   try { config = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(configPath(), 'utf8')) }; } catch { /* first run, or damaged: use defaults */ }
+  // From 0.3.8 the build in use is worked out automatically, so both are switched on once
+  // for older installs. Turning either off afterwards is kept.
+  if (!config.autoBuildOn) saveConfig({ pickUpBuilds: true, readHud: true, autoBuildOn: true });
 }
 function saveConfig(changes) {
   config = { ...config, ...changes };
@@ -147,7 +150,7 @@ function applyStartup() {
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: config.startWithWindows, args: ['--hidden'] });
 }
 
-// Off unless the user turns it on. Only text that is exactly one Tyr build code is
+// On by default (it can be turned off). Only text that is exactly one Tyr build code is
 // looked at further; anything else on the clipboard is dropped at once.
 let lastCode = null;
 async function pickUpBuild() {
@@ -163,7 +166,7 @@ async function pickUpBuild() {
   } catch (error) { lastCode = null; log(`build pickup: ${error.message}`); }
 }
 
-// Off unless the user turns it on. While Tyr is running, looks at five small boxes of
+// On by default (it can be turned off). While Tyr is running, looks at five small boxes of
 // its HUD (shell and component icons) every 30 seconds and sends only the names and
 // scores of the icons found. No picture is kept or sent anywhere.
 const icons = new Map(); // icon size -> grey icons, made once per screen size

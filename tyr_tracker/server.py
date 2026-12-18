@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, builds, gamedata, importer, insights, tips
+from . import __version__, analytics, briefing, buildcode, builds, gamedata, importer, insights, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -128,7 +128,14 @@ def act(store, path, body):
         store.set_setting("me", body["steam_id"])
         return {"me": body["steam_id"]}
     if path == "/api/builds/add":
-        added, repeated, errors = builds.add(store, str(body.get("text", "")), str(body.get("source", "")))
+        text, source = str(body.get("text", "")), str(body.get("source", ""))
+        added, repeated, errors = builds.add(store, text, source)
+        if source == "Exported from Tyr" and me and not errors:
+            # Exporting a build in Tyr means it's the one on your tank now.
+            for code in buildcode.find_codes(text)[:1]:
+                row = store.db.execute("SELECT id FROM builds WHERE code=?", (code,)).fetchone()
+                if row:
+                    builds.use(store, me, row["id"])
         return {"added": added, "repeated": repeated, "errors": errors}
     if path == "/api/builds/make":
         try:

@@ -369,7 +369,7 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
       desktop ? el('section', {}, el('h2', {}, 'App'),
         tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
         tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
-        tick('Save builds I export', 'While on, checks the clipboard for Tyr build codes, so pressing Export in Tyr saves the build here. Anything else you copy is ignored.', 'pickUpBuilds'),
+        tick('Save builds I export', 'While on, checks the clipboard for Tyr build codes, so pressing Export in Tyr saves the build here and counts your next matches on that tank toward it. Anything else you copy is ignored.', 'pickUpBuilds'),
         tick('Read my build from the HUD', 'While Tyr is running, looks at the shell and component icons on your HUD every 30 seconds, so each match counts toward the saved build you really used. Only the icon names are kept, never a picture.', 'readHud'),
         tick('Update automatically', 'Downloads updates in the background and installs them when you quit.', 'autoUpdate'),
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
@@ -420,7 +420,7 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         el('p', {}, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
         el('div', { class: 'findings' }, b.lines.map(text => el('div', { class: 'finding' }, el('p', {}, text)))),
         b.build ? el('div', { class: 'tools', style: 'margin-top:14px' }, el('button', { class: 'act main', onclick: () => copy(b.build.code) }, `Copy ${b.build.name}`))
-          : b.tank ? el('p', { class: 'note' }, `No build pick yet: mark the ${b.tank_name} build you run with "I'm using this" on the Builds page, or turn on HUD reading in Settings, and briefings will pick one once it has 3 games with a result.`) : null),
+          : b.tank ? el('p', { class: 'note' }, `No build pick yet: none of your ${b.tank_name} builds has 3 games with a result. Matches are put on a build by HUD reading, by the build you last exported in Tyr, or by the main talent when only one of your builds has it.`) : null),
       pos ? el('section', {}, el('h2', {}, `Where ${b.tank_name} does well`),
         el('p', {}, `From every ${b.tank_name} in your replays on ${map}: ${pos.matches} ${pos.matches === 1 ? 'match' : 'matches'}, ${pos.players} ${pos.players === 1 ? 'driver' : 'drivers'}. Squares in your team's colour dealt more damage than they took a minute; squares in the enemy colour took more. Only squares with at least a minute of driving count.`),
           b.fit?.approx ? el('p', { class: 'note' }, 'This map is lined up from where tanks drove, not yet checked against the in-game minimap, so squares may be off by up to half a square.') : null,
@@ -688,6 +688,7 @@ function savedBuild(x, again) {
     el('div', {}, el('h3', {}, d.name || 'Unnamed build'),
       el('p', {}, r ? `${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.` : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '',
         x.from_hud ? ` ${x.from_hud} of these ${x.from_hud === 1 ? 'was' : 'were'} recognised from your HUD.` : '',
+        x.from_talent ? ` ${x.from_talent} of these ${x.from_talent === 1 ? 'was' : 'were'} known from the replay: it's your only build for this tank with that main talent.` : '',
         x.skipped ? ` ${x.skipped} ${x.skipped === 1 ? 'match' : 'matches'} not counted: the replay shows a different main talent, so another build was in use.` : '')),
     el('div', { class: 'tools' },
       x.in_use ? act('In use (stop)', async () => { await post('/api/builds/stop', { tank: x.tank }); await again(); }, true)

@@ -185,6 +185,20 @@ def from_hud(reads, game, candidates):
     return build_id if score >= HUD_MIN and near and lead >= HUD_LEAD else "other"
 
 
+LOADOUT_SOURCES = ("your Tyr loadout screen", "Exported from Tyr")
+
+
+def by_keystone(rows, tank, played):
+    """The one saved build a match must have been, when the replay shows your main
+    talent and exactly one of your own builds (from Tyr's loadout screen or exported
+    from Tyr) for that tank has it. None when that's not certain."""
+    if not played:
+        return None
+    mine = [r for r in rows if r["tank"] == tank and r["source"] in LOADOUT_SOURCES and r["detail"]["keystone"]]
+    fits = [r["id"] for r in mine if r["detail"]["keystone"] == played]
+    return fits[0] if len(fits) == 1 else None
+
+
 def played_keystone(game):
     """The main talent a replay saw you take, as a talent key, or None when unknown."""
     tag = game.get("main_talent")
@@ -199,7 +213,7 @@ def saved(store, me, games, summarise):
     rows = [{**dict(row), "detail": describe(row["code"])} for row in store.db.execute("SELECT * FROM builds ORDER BY tank, id DESC")]
     keystone = {row["id"]: row["detail"]["keystone"] for row in rows}
     reads = [{"at": r["at"], "slots": json.loads(r["slots"])} for r in store.db.execute("SELECT * FROM hud_reads ORDER BY at")]
-    groups, skipped, seen = {}, {}, {}
+    groups, skipped, seen, guessed = {}, {}, {}, {}
     for game in games:
         played = played_keystone(game)
         candidates = [(row["id"], row["detail"]) for row in rows if row["tank"] == game["tank"]
@@ -214,8 +228,13 @@ def saved(store, me, games, summarise):
         build_id = used_in(uses, game)
         if build_id is not None and played and keystone.get(build_id) and played != keystone[build_id]:
             skipped[build_id] = skipped.get(build_id, 0) + 1
-            continue
-        groups.setdefault(build_id, []).append(game)
+            build_id = None
+        if build_id is None:
+            build_id = by_keystone(rows, game["tank"], played)
+            if build_id is not None:
+                guessed[build_id] = guessed.get(build_id, 0) + 1
+        if build_id is not None:
+            groups.setdefault(build_id, []).append(game)
     return [{**row, "in_use": current.get(row["tank"]) == row["id"], "skipped": skipped.get(row["id"], 0),
-             "from_hud": seen.get(row["id"], 0),
+             "from_hud": seen.get(row["id"], 0), "from_talent": guessed.get(row["id"], 0),
              "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]

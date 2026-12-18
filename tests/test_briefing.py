@@ -42,5 +42,22 @@ class BuildPickTest(unittest.TestCase):
         self.assertEqual((round(score, 2), known), (0.8, 3))
 
 
+
+class ByKeystoneTest(unittest.TestCase):
+    def rows(self, *items):
+        return [{"id": i, "tank": t, "source": s, "detail": {"keystone": k}} for i, t, s, k in items]
+
+    def test_only_one_own_build_with_that_talent(self):
+        from tyr_tracker import builds
+        rows = self.rows((1, "Slow", "your Tyr loadout screen", "Slow.Talent026"),
+                         (2, "Slow", "your Tyr loadout screen", "Slow.Talent027"),
+                         (3, "Slow", "your Tyr loadout screen", "Slow.Talent027"),
+                         (4, "Slow", "Tyr Discord: x", "Slow.Talent026"))
+        self.assertEqual(builds.by_keystone(rows, "Slow", "Slow.Talent026"), 1)  # Discord builds don't count
+        self.assertIsNone(builds.by_keystone(rows, "Slow", "Slow.Talent027"))   # two fit: not certain
+        self.assertIsNone(builds.by_keystone(rows, "Slow", None))
+        self.assertIsNone(builds.by_keystone(rows, "Ram", "Slow.Talent026"))
+
+
 if __name__ == "__main__":
     unittest.main()

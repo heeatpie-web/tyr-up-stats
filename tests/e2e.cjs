@@ -108,7 +108,10 @@ async function main() {
   await page.waitForTimeout(500);
   step('themes and settings');
 
-  // Again a stand-in clipboard: first off, then on.
+  // Again a stand-in clipboard: on by default, then off, then on again.
+  assert.equal(await page.isChecked('label:has-text("Save builds I export") input'), true, 'export pick-up must start on');
+  await page.click('label:has-text("Save builds I export") input');
+  await page.waitForFunction(() => window.tyrDesktop.get().then(s => !s.pickUpBuilds));
   await app.evaluate(({ clipboard }, code) => { globalThis.reads = 0; clipboard.readText = () => { globalThis.reads++; return code; }; }, codes);
   await page.waitForTimeout(1500);
   assert.equal(await app.evaluate(() => globalThis.reads), 0, 'clipboard read while the option is off');
@@ -120,15 +123,16 @@ async function main() {
   await app.evaluate(({ clipboard }, code) => { clipboard.readText = () => `${code}\r\n`; }, python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','Exported build',['CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))"));
   await page.waitForSelector('#toast:has-text("Saved the build you exported")');
   await open('builds', 'Exported build');
+  assert.ok(await page.isVisible('.build:has-text("Exported build") button:has-text("In use")'), 'an exported build must become the build in use');
   step('exported builds are picked up only when the option is on');
 
   await open('settings', 'Read my build from the HUD');
   const hudBox = 'label:has-text("Read my build from the HUD") input';
-  assert.equal(await page.isChecked(hudBox), false, 'HUD reading must start off');
+  assert.equal(await page.isChecked(hudBox), true, 'HUD reading must start on');
   await page.click(hudBox);
-  await page.waitForFunction(() => window.tyrDesktop.get().then(s => s.readHud));
+  await page.waitForFunction(() => window.tyrDesktop.get().then(s => !s.readHud));
   await page.click(hudBox);
-  assert.equal((await page.evaluate(() => window.tyrDesktop.get())).readHud, false);
+  assert.equal((await page.evaluate(() => window.tyrDesktop.get())).readHud, true);
   const slots = [['ammo', 'HighExplosive'], ['ammo', 'Mobility'], ['components', 'RedirectorGear'], ['components', 'AdaptiveHardening'], ['components', 'KineticAbsorber']]
     .map(([kind, key]) => ({ kind, scores: [[key, 0.9], ['Standard', 0.4]] }));
   assert.equal(await page.evaluate(async body => (await fetch('/api/hud', { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify(body) })).status, { at: Date.now(), slots }), 200);
