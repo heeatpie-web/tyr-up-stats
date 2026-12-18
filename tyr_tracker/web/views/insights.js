@@ -1,5 +1,5 @@
 // Patterns across matches: when you play best, how sessions and losses change you, how you fight.
-import { el, get, state, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
+import { el, get, state, getCommunity, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
 
@@ -9,7 +9,7 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default async function insights() {
-  const [o, c] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null)]);
+  const [o, c, community] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity()]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
   const rows = list => list.map(([label, r, sub]) => ({ label, r, sub }));
@@ -22,10 +22,11 @@ export default async function insights() {
       el('div', {}, el('b', {}, LABELS[kind] ?? kind, n ? el('small', {}, `n=${n}`) : null), el('p', {}, text)));
   })) : empty('Nothing stands out yet.', 'Findings appear as more matches come in.'));
 
-  const form = card({ eyebrow: 'Form', title: 'Streaks and recent form', cls: 'span-2', summary: `${s.current ? `You're on ${plural(s.current, s.current_won ? 'win' : 'loss', s.current_won ? 'wins' : 'losses')} in a row.` : ''} Longest run: ${plural(s.longest_win, 'win')}.` },
+  const form = card({ eyebrow: 'Form', title: 'Streaks and recent form', cls: 'span-2', summary: `${s.current ? `You're on ${plural(s.current, s.current_won ? 'win' : 'loss', s.current_won ? 'wins' : 'losses')} in a row.` : ''} Longest run: ${plural(s.longest_win, 'win')}${upTo(s.longest_win, s.longest_win_max, 'wins')}. A match without a result ends a run.` },
     el('div', { class: 'tiles six' },
       tile('Current streak', s.current ? `${s.current} ${s.current_won ? 'won' : 'lost'}` : '–', null, { tone: s.current ? (s.current_won ? 'good' : 'bad') : null }),
-      tile('Longest winning run', String(s.longest_win || '–')), tile('Longest losing run', String(s.longest_loss || '–')),
+      tile('Longest winning run', String(s.longest_win || '–'), upToSub(s.longest_win, s.longest_win_max, 'wins')),
+      tile('Longest losing run', String(s.longest_loss || '–'), upToSub(s.longest_loss, s.longest_loss_max, 'losses')),
       tile('Last 10', rateText(p.last_ten), sampleText(honest(p.last_ten).n)), tile('This week', rateText(p.this_week), sampleText(honest(p.this_week).n)),
       tile('Week before', rateText(p.last_week), honest(p.last_week).n ? sampleText(honest(p.last_week).n) : 'no games')),
     c?.streak?.length > 1 ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Runs of wins and losses, oldest to newest')), streakChart(c.streak, { height: 120 })] : null);
@@ -82,7 +83,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, form, when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function whenSummary(grid, base) {
@@ -97,4 +98,27 @@ function tiltSummary(t) {
   if (!w?.n || !l?.n) return 'How a win or a loss carries into the next game.';
   const diff = Math.round((w.mid - l.mid) * 100);
   return diff > 5 ? `You win about ${diff} points more after a win than after a loss. A short break after a loss may help.` : diff < -5 ? `Oddly, you do better after a loss (${-diff} points). Losses seem to focus you.` : 'A loss doesn\'t seem to carry into your next game.';
+}
+
+// "up to 23 if the unknowns were wins", only when counting unknowns changes the run.
+const upTo = (run, max, what) => max != null && max !== run ? ` (up to ${max} if the unknowns were ${what})` : '';
+const upToSub = (run, max, what) => max != null && max !== run ? `up to ${max} if the unknowns were ${what}` : null;
+
+// Your win range on each tank you've played 3+ times against TyrStats' overall rate for it.
+function versus(community) {
+  const theirs = new Map((community?.tanks?.overall ?? []).filter(r => r.win_rate != null).map(r => [r.tank, r]));
+  if (!community?.on || !theirs.size) return null;
+  const mine = (state.data?.tanks ?? []).filter(r => r.games >= 3 && theirs.has(r.key))
+    .map(r => { const o = theirs.get(r.key), h = honest(r); return { r, o, h, diff: points(h.mid, o.win_rate) }; })
+    .sort((a, b) => b.h.n - a.h.n);
+  const lead = mine.filter(x => !few(x.h.n)).sort((a, b) => b.diff - a.diff)[0];
+  return card({ eyebrow: 'Community', title: 'Community vs you', cls: 'span-2',
+    summary: mine.length ? `${lead ? `Against other players you stand out most on ${lead.r.name} (${pointsText(lead.diff)}). ` : ''}The diamond is the TyrStats overall rate for that tank; points compare it with the middle of your range.`
+      : 'Play a tank 3 or more times to compare it with other players.' },
+  mine.length ? [legend([['me', 'You (range and middle)', 'band'], ['ink', 'TyrStats', 'diamond']]),
+    rangeRows(mine.map(x => ({ label: x.r.name, r: x.r, sub: `TyrStats ${pct(x.o.win_rate)} · ${pointsText(x.diff)}${few(x.h.n) ? ' · few games' : ''}` })), { compare: row => theirs.get(row.r.key)?.win_rate, compareLabel: 'TyrStats' }),
+    tableView([{ head: 'Tank', cell: x => x.r.name }, { head: 'You', num: true, cell: x => rateText(x.r) }, { head: 'n', num: true, cell: x => x.h.n },
+      { head: 'TyrStats', num: true, cell: x => pct(x.o.win_rate) }, { head: 'Their games', num: true, cell: x => num(x.o.games) }, { head: 'Difference', num: true, cell: x => pointsText(x.diff) }], mine)]
+    : empty('No tank with 3 games yet.'),
+  el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)'));
 }

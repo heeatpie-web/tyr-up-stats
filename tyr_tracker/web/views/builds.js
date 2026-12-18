@@ -1,12 +1,14 @@
 // Saved builds, adding them from codes, the build maker, and what works on each tank.
-import { el, get, post, state, show, toast, doing, copy, picture, getCatalog, games, num, pct, rateText, table } from '../core.js';
-import { card, picker, empty } from '../ui.js';
+import { el, get, post, state, show, toast, doing, copy, picture, getCatalog, games, num, pct, rateText, table, honest, rankBuilds, MIN_GAMES, sampleText, few, points, pointsText, plural, date } from '../core.js';
+import { card, picker, empty, note, rateLine } from '../ui.js';
 import { rangeRows, rangeDot } from '../charts.js';
 
 const winColumns = [{ head: 'Games', num: true, cell: r => r.games }, { head: 'Win rate', num: true, cell: r => rateText(r) }, { head: 'Range (line is 50%)', cell: rangeDot }];
 
 export async function builds(tank = state.data.tanks[0]?.key ?? state.data.all_tanks[0]?.key) {
-  const [b, mine, catalog] = await Promise.all([get('/api/builds', { tank }), get('/api/my-builds'), getCatalog()]);
+  const [b, mine, catalog, replay] = await Promise.all([get('/api/builds', { tank }), get('/api/my-builds'), getCatalog(), get('/api/replay-builds').catch(() => [])]);
+  const base = honest(state.data.total)?.mid, tankName = k => catalog.tanks[k]?.name ?? state.data.all_tanks.find(t => t.key === k)?.name ?? k;
+  const ranked = rankBuilds(mine, replay, { base, games: state.data.games, tankName });
   const idOf = { talents: r => catalog.talents[`${tank}.${r.part}`]?.id, components: r => catalog.components[r.part]?.id };
   const parts = (title, kind, rows) => card({ eyebrow: kind === 'talents' ? 'Talents' : 'Components', title, summary: 'From other players\' builds in your matches.' },
     rows.length ? rangeRows(rows.map(r => ({ label: r.label, r, icon: picture(kind, idOf[kind](r)) }))) : empty('None recorded for this tank yet.'));
@@ -30,8 +32,9 @@ export async function builds(tank = state.data.tanks[0]?.key ?? state.data.all_t
   return [
     el('div', { class: 'tools filterbar' }, picker('Tank', state.data.all_tanks, tank, t => show('builds', t)),
       el('button', { class: 'act', type: 'button', onclick: () => show('edit', { tank }) }, 'Make a build')),
+    rankedCard(ranked, base, tank),
     card({ eyebrow: 'Saved builds', title: `Your ${b.tank_name} builds`,
-      summary: 'Replays leave out your own build. Mark the one you\'re running, or turn on HUD reading in Settings, and your matches on this tank count toward it.' },
+      summary: 'Matches count toward a build when its replay shows that build\'s talents, when HUD reading spots it, or while you\'ve marked it as the one you\'re running.' },
     sources.length > 2 ? el('div', { class: 'seg small', role: 'group', 'aria-label': 'Where builds came from', style: 'margin:0 0 12px' }, sources.map(([k, label]) =>
       el('button', { type: 'button', class: state.buildSource === k ? 'act main' : 'act', 'aria-pressed': String(state.buildSource === k), onclick: () => { state.buildSource = k; again(); } }, `${label} (${counts[k]})`))) : null,
     here.length ? el('div', { class: 'build-list' }, here.map(x => savedBuild(x, again, catalog))) : empty('No saved builds for this tank.', 'Make one, paste a code below, or press Export in Tyr with "Save builds I export" on.')),
@@ -48,6 +51,7 @@ export async function builds(tank = state.data.tanks[0]?.key ?? state.data.all_t
         { head: 'Damage', num: true, cell: x => num(x.damage) },
         { head: 'Best against', cell: x => x.best ? `${x.best.tank} ${pct(x.best.rate)} (${x.best.games})` : '–' },
         { head: 'Worst against', cell: x => x.worst ? `${x.worst.tank} ${pct(x.worst.rate)} (${x.worst.games})` : '–' }], b.matchups)) : null,
+      unsavedCard(replay, tank, tankName),
       card({ eyebrow: 'Import', title: 'Add builds from codes', cls: 'span-2', summary: 'These are the same codes Tyr\'s loadout screen imports and exports.' }, paste,
         el('div', { class: 'tools', style: 'margin:12px 0 0' }, el('button', { class: 'act main', type: 'button', onclick: addCodes }, 'Add builds'))))];
 }
@@ -93,7 +97,7 @@ function savedBuild(x, again, catalog) {
   const n = r ? r.wins + r.losses + r.unknown : 0;
   return el('div', { class: 'build' + (x.in_use ? ' in-use' : '') },
     el('div', {}, el('h3', {}, d.name || 'Unnamed build', x.in_use ? el('span', { class: 'pill' }, 'In use') : null),
-      el('p', {}, r && n ? [el('b', {}, rateText({ games: n, wins: r.wins, losses: r.losses, unknown: r.unknown, rate: r.unknown ? null : r.wins / n, low: r.wins / n, high: (r.wins + r.unknown) / n })),
+      el('p', {}, r && n ? [el('b', {}, rateText(r)),
         ` · ${r.wins} won, ${r.losses} lost, ${r.unknown} unknown while in use.`] : 'No matches counted yet.', x.source ? ` From ${x.source}.` : '',
       x.from_hud ? ` ${x.from_hud} of these ${x.from_hud === 1 ? 'was' : 'were'} recognised from your HUD.` : '',
       x.from_talent ? ` ${x.from_talent} of these ${x.from_talent === 1 ? 'was' : 'were'} known from the replay: it's your only build for this tank with that main talent.` : '',
@@ -108,4 +112,39 @@ function savedBuild(x, again, catalog) {
     el('details', { style: 'grid-column:1/-1' }, el('summary', {}, 'Talents'),
       el('div', { class: 'chips', style: 'margin-top:12px' }, d.talents.map(t => chip('talents', catalog.talents[t.key]?.id, `${t.name} ${t.points}`, t.text)))),
     d.problems.length ? el('p', { class: 'problem', style: 'grid-column:1/-1' }, d.problems.join('. ') + '.') : null);
+}
+
+// Every build you've played, all tanks, best first by evidence.
+function rankedCard(rows, base, tank) {
+  if (!rows.length) return card({ eyebrow: 'Ranking', title: 'Your builds' },
+    empty('No build has a counted match yet.', 'Play with a saved build, or let replays show your loadout, and builds are ranked here.'));
+  const top = rows.find(r => r.n >= MIN_GAMES);
+  const stop = work => e => { e.stopPropagation(); work(); };
+  return card({ eyebrow: 'Ranking', title: 'Your builds',
+    summary: `${top ? `${top.name} on ${top.tankName} leads. ` : ''}Ranked by evidence: each win rate is pulled toward your overall rate by a few games, so a build needs games to rank high. Click a row for that tank.` },
+  table([
+    { head: '#', num: true, cell: r => String(rows.indexOf(r) + 1) },
+    { head: 'Build', cell: r => el('span', { class: 'build-name' }, el('b', {}, r.name), el('span', { class: 'src-tag ' + (r.kind === 'replay' ? 'unsaved' : '') }, r.source)) },
+    { head: 'Tank', cell: r => r.tankName },
+    { head: 'Record', cell: r => rateLine(r.record, base) },
+    { head: 'Damage', num: true, cell: r => num(r.record.damage) },
+    { head: 'Best map', cell: r => r.map ? `${r.map.name} (${r.map.wins}/${r.map.games})` : '–' },
+    { head: '', cell: r => r.code ? el('button', { class: 'act small', type: 'button', onclick: stop(() => copy(r.code)) }, 'Copy')
+      : el('button', { class: 'act small', type: 'button', disabled: true, title: 'Not saved, so there is no build code. Save it from Tyr\'s loadout screen.' }, 'Copy') }],
+  rows, { open: r => show('builds', r.tank), mark: r => r.tank === tank && r.kind === 'saved' && r.raw.in_use }),
+  note('Best map is the map with the highest win rate over 2 or more games with that build (wins/games). Saved builds show it once their matches are listed by the app.'));
+}
+
+// Loadouts your replays show that no saved build has.
+function unsavedCard(list, tank, tankName) {
+  const here = (list ?? []).filter(x => x.tank === tank);
+  if (!here.length) return null;
+  const chips = items => items.map(x => el('span', { class: 'chip' }, x.name));
+  return card({ eyebrow: 'From replays', title: 'Loadouts you played but haven\'t saved', cls: 'span-2',
+    summary: `Your ${tankName(tank)} replays show these talent sets, which none of your saved builds have. There's no code for them: save the build from Tyr's loadout screen to copy it.` },
+  el('div', { class: 'loadouts' }, here.map(x => el('div', { class: 'loadout' },
+    el('div', { class: 'lo-head' }, el('b', {}, x.keystone?.name ?? 'No keystone'), rateLine(x.record), el('small', {}, x.last_played ? `last ${date(x.last_played)}` : '')),
+    el('div', { class: 'chips' }, chips(x.components ?? []), chips(x.shells ?? [])),
+    el('details', {}, el('summary', {}, `${plural(x.talents.length, 'talent')}`), el('div', { class: 'chips', style: 'margin-top:8px' }, chips(x.talents))),
+    x.could_be?.length ? el('small', { class: 'note' }, `Could still be ${x.could_be.map(c => c.name).join(' or ')}: those have a talent a replay can't show.`) : null))));
 }

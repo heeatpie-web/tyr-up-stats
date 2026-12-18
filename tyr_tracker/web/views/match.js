@@ -1,5 +1,5 @@
 // One match: what happened, the map with playback, fights, damage and health over time.
-import { el, get, show, num, clock, day, state, nav, pct, showTip, hideTip, table } from '../core.js';
+import { el, get, show, num, clock, day, state, nav, pct, showTip, hideTip, table, picture, getCatalog } from '../core.js';
 import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt } from '../maps.js';
@@ -7,7 +7,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt }
 const timeTicks = end => Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => [i * 60, clock(i * 60)]);
 
 export default async function match(id) {
-  const m = await get('/api/match', { id }), r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
+  const [m, catalog] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null)]), r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
   const side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy', byName = new Map(m.players.map(p => [p.name, p]));
   const teamSide = team => me ? (team === me.team ? 'ally' : 'enemy') : team === 0 ? 'ally' : 'enemy';
   const image = m.fit && await loadImage(m.fit.image);
@@ -82,7 +82,9 @@ export default async function match(id) {
           : el('p', { class: 'summary' }, 'Each circle is a fight: your team\'s colour when it killed more, the enemy\'s when it lost more. Bigger circles saw more damage.'));
     draw();
   };
-  const won = me && m.winning_team != null ? me.team === m.winning_team : null;
+  // The server's result, which falls back to the Battles page or the log like the Matches list does.
+  const won = m.result === 'win' ? true : m.result === 'loss' ? false : 'result' in m ? null : me && m.winning_team != null ? me.team === m.winning_team : null;
+  const est = r.thirds_scaled ?? m.breakdown?.thirds_scaled ? '' : '≈';
   const hitsOnMe = r.hits.filter(h => h.victim === me?.name);
   const end = m.duration_s;
 
@@ -114,13 +116,15 @@ export default async function match(id) {
         tile('Damage taken', num(you.taken)), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null, { tone: you.died ? null : 'good' }),
         tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null),
     el('div', { class: 'grid' },
+      buildCard(m.loadout, me, catalog), adviceCard(r.advice),
       r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened', cls: m.breakdown ? null : 'span-2' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.breakdown ? card({ eyebrow: 'Breakdown', title: 'By square and phase', cls: r.lessons.length ? null : 'span-2' },
         m.breakdown.lines.length ? el('ul', { class: 'lessons' }, m.breakdown.lines.map(text => el('li', {}, text))) : null,
         el('div', { class: 'eyebrow sub' }, 'Thirds of the match'),
-        hbars(m.breakdown.thirds.flatMap((x, i) => [{ label: `${['Opening', 'Middle', 'Last'][i]}: dealt`, value: x.dealt ?? 0, text: num(x.dealt), cls: 'ally' }, { label: `${['Opening', 'Middle', 'Last'][i]}: taken`, value: x.taken ?? 0, text: num(x.taken), cls: 'enemy' }])),
-        m.breakdown.squares.length ? tableView([{ head: 'Square', cell: s => s.square }, { head: 'Time there', num: true, cell: s => clock(s.seconds) }, { head: 'Likely dealt', num: true, cell: s => num(s.dealt) }, { head: 'Taken', num: true, cell: s => num(s.taken) }], m.breakdown.squares, 'By square') : null,
-        note('Damage dealt counts hits whose likely source was you, placed where you were when they landed.')) : null,
+        hbars(m.breakdown.thirds.flatMap((x, i) => [{ label: `${['Opening', 'Middle', 'Last'][i]}: dealt`, value: x.dealt ?? 0, text: x.dealt == null ? '–' : est + num(x.dealt), cls: 'ally', tip: [`${['Opening', 'Middle', 'Last'][i]} third`, est ? `About ${num(x.dealt)} dealt, estimated from hits you likely made` : `${num(x.dealt)} dealt`] }, { label: `${['Opening', 'Middle', 'Last'][i]}: taken`, value: x.taken ?? 0, text: num(x.taken), cls: 'enemy' }])),
+        m.breakdown.squares.length ? tableView([{ head: 'Square', cell: s => s.square }, { head: 'Time there', num: true, cell: s => clock(s.seconds) }, { head: est ? 'Likely dealt (≈)' : 'Dealt', num: true, cell: s => s.dealt == null ? '–' : est + num(s.dealt) }, { head: 'Taken', num: true, cell: s => num(s.taken) }], m.breakdown.squares, 'By square') : null,
+        note(est ? '≈ marks estimates: damage dealt counts hits whose likely source was you, placed where you were when they landed. Damage taken comes from your own health.'
+          : 'Damage dealt is scaled to your scoreboard total and placed where you were when your hits landed.')) : null,
       card({ eyebrow: 'Map', title: 'On the map', cls: 'span-2' }, m.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null,
         controls, keys, el('div', { class: 'tools player' }, play, slider, time), canvas),
       r.fights.length ? card({ eyebrow: 'Fights', title: `${r.fights.length} fights`, cls: 'span-2', summary: 'A fight is a stretch where tanks of both teams were close, grouped by time and place. Click one to see it on the map.' },
@@ -139,4 +143,31 @@ export default async function match(id) {
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'span-2' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
       players('Your team', p => side(p) !== 'enemy'), players('Enemy team', p => side(p) === 'enemy')),
     redraw];
+}
+
+// Your build in this match, as the replay shows it.
+function buildCard(l, me, catalog) {
+  if (!l) return null;
+  // Talent keys come without the tank; the catalog keys them by codename, so find it by name.
+  const tank = catalog && Object.entries(catalog.tanks ?? {}).find(([, v]) => v.name === me?.tank)?.[0];
+  const icon = (kind, key) => !catalog ? null : kind === 'talents' ? (tank ? picture('talents', catalog.talents[`${tank}.${key}`]?.id) : null) : picture(kind, catalog[kind]?.[key]?.id);
+  const chips = (kind, list) => el('div', { class: 'chips' }, list.map(x => el('span', { class: 'chip' }, icon(kind, x.key), x.name)));
+  const row = (label, body) => el('div', { class: 'build-row' }, el('div', { class: 'eyebrow' }, label), body);
+  const b = l.matched_build;
+  return card({ eyebrow: 'Loadout', title: 'Your build', summary: b ? `This matches your saved build ${b.name}.` : 'Not a saved build. Save it from Tyr\'s loadout screen to track how it does.' },
+    el('div', { class: 'build-rows' },
+      row('Saved build', b ? el('span', { class: 'chip text on' }, b.name) : el('span', { class: 'chip text' }, 'Not a saved build')),
+      l.keystone ? row('Keystone', chips('talents', [l.keystone])) : null,
+      l.shells?.length ? row('Shells', chips('ammo', l.shells)) : null,
+      row('Talents', l.talents == null ? el('span', { class: 'note' }, 'Unknown: two of your talents share an effect, so the replay can\'t tell them apart.') : l.talents.length ? chips('talents', l.talents) : el('span', { class: 'note' }, 'None seen')),
+      l.components?.length ? row('Components', chips('components', l.components)) : null),
+    note('From the game effects your tank got when it spawned. Talent points aren\'t in the replay.'));
+}
+
+// Short, specific advice for next time.
+function adviceCard(advice) {
+  if (!advice?.length) return null;
+  const glyph = { good: '▲', warn: '!', info: '●' };
+  return card({ eyebrow: 'Next time', title: 'What to do next time' },
+    el('ul', { class: 'advice' }, advice.map(a => el('li', { class: `tone-${a.tone ?? 'info'}` }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, glyph[a.tone] ?? '●'), el('span', {}, a.text)))));
 }

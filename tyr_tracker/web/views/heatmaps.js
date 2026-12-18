@@ -1,5 +1,5 @@
 // Heatmaps: where you die, where you spend time, where the teams meet, where you get hurt.
-import { el, get, state, show, num, clock, games, plural, pct, showTip, hideTip, table } from '../core.js';
+import { el, get, state, show, num, clock, games, plural, pct, showTip, hideTip, table, tipOn, few } from '../core.js';
 import { card, segmented, picker, empty, note } from '../ui.js';
 import { hbars, legend } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, ramp, hitAt } from '../maps.js';
@@ -8,15 +8,38 @@ const SHOW = [['deaths', 'Deaths'], ['time', 'Time spent'], ['met', 'Teams met']
 const WHO = { me: 'You', ally: 'Your team', enemy: 'Enemies', all: 'Everyone' };
 const RESULT = [['', 'All'], ['win', 'Wins'], ['loss', 'Losses']];
 
-export default async function heatmaps(map = state.data.death_maps[0]) {
+export default async function heatmaps(asked) {
   const d0 = state.data, heat = state.heat, C = state.colors;
+  // Games per map for this tank and result, most first; without it, the maps with deaths.
+  const [counts, summary] = await Promise.all([get('/api/heat-maps', { tank: heat.tank, result: heat.result }).catch(() => null),
+    get('/api/death-summary', { tank: heat.tank, result: heat.result }).catch(() => null)]);
+  const known = counts ? [...counts].sort((a, b) => b.games - a.games) : d0.death_maps.map(m => ({ map: m, games: null }));
+  const withGames = known.filter(x => x.games == null || x.games > 0);
+  const map = asked ?? withGames[0]?.map ?? d0.death_maps[0];
   if (!map) return [card({ eyebrow: 'Heatmaps', title: 'Where you die' }, empty('No deaths recorded yet.', 'They appear after your first match with a replay.'))];
+  const listed = withGames.some(x => x.map === map) ? withGames : [...withGames, known.find(x => x.map === map) ?? { map, games: 0 }];
+  const mapPicker = picker('Map', listed.map(x => ({ key: x.map, name: x.games == null ? x.map : `${x.map} (${x.games})` })), map, m => show('deaths', m));
+  const option = list => list.map(([key, name]) => ({ key, name }));
+  const setFilter = key => value => { heat[key] = value; show('deaths', map); };
+  const filters = count => el('div', { class: 'tools filterbar' }, mapPicker,
+    picker('Your tank', option([['', 'Any tank'], ...d0.played_tanks]), heat.tank, setFilter('tank')),
+    segmented('Result', RESULT, heat.result, setFilter('result'), { small: true }), count != null ? el('span', { class: 'count' }, count) : null);
+  const hereGames = counts ? (known.find(x => x.map === map)?.games ?? 0) : null;
+  if (hereGames === 0) {
+    const other = withGames.find(x => x.map !== map);
+    const what = [heat.tank && (d0.played_tanks.find(([k]) => k === heat.tank)?.[1] ?? heat.tank), heat.result && (heat.result === 'win' ? 'wins' : 'losses')].filter(Boolean).join(', ');
+    return [filters('0 games'), el('div', { class: 'grid heat-layout' },
+      card({ eyebrow: map, title: 'Nothing to draw here', cls: 'map-card' },
+        empty(`No ${map} games with a replay${what ? ` for ${what}` : ''}.`, other ? `${other.map} has the most: ${games(other.games)}.` : 'Remove a filter to see more.'),
+        other ? el('div', { class: 'tools', style: 'margin-top:14px' }, el('button', { class: 'act main', type: 'button', onclick: () => show('deaths', other.map) }, `Show ${other.map}`)) : null),
+      el('div', { class: 'side-stack' }, summaryCard(summary)))];
+  }
   const teams = ['met', 'hurt', 'fights'].includes(heat.show), inTime = heat.show === 'time';
   const [d, tm] = await Promise.all([get('/api/deaths', { map, tank: heat.tank, result: heat.result }), teams ? get('/api/team-map', { map, tank: heat.tank, result: heat.result }) : null]);
   const image = d.fit && await loadImage(d.fit.image);
   const chosen = x => heat.who === 'all' || x.side === heat.who;
   const deaths = d.deaths.filter(chosen), time = d.time.filter(chosen), seconds = time.reduce((sum, c) => sum + c.seconds, 0);
-  const set = key => value => { heat[key] = value; show('deaths', map); };
+  const set = setFilter;
   const what = teams ? { met: 'where the teams met', hurt: 'where you took damage', fights: 'fights' }[heat.show] : inTime ? `${clock(seconds)} of time spent` : plural(deaths.length, 'death');
   const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${what}, ${WHO[heat.who]}${heat.result ? `, ${heat.result === 'win' ? 'wins' : 'losses'} only` : ''}` });
   let spots = [];
@@ -52,7 +75,7 @@ export default async function heatmaps(map = state.data.death_maps[0]) {
   canvas.addEventListener('click', e => {
     const hit = hitAt(canvas, spots, e), id = hit?.h?.match_id ?? hit?.f?.match_id ?? hit?.x?.match_id; if (id) { hideTip(); show('match', id); }
   });
-  const mine = d.deaths.filter(x => x.side === 'me'), option = list => list.map(([key, name]) => ({ key, name }));
+  const mine = d.deaths.filter(x => x.side === 'me');
   const byTank = teams && heat.show === 'hurt' ? Object.entries(tm.hurt.reduce((a, h) => { const k = h.tank ?? 'No enemy seen in range'; a[k] = (a[k] ?? 0) + h.amount; return a; }, {})).sort((a, b) => b[1] - a[1]) : [];
   const hurtTotal = byTank.reduce((s, [, v]) => s + v, 0) || 1;
   const key = teams ? { met: ramp('Less contact', 'More contact'), hurt: legend([['me', 'Where you lost health (bigger is more)'], ['enemy', 'Line to the likely source', 'line']]),
@@ -65,9 +88,7 @@ export default async function heatmaps(map = state.data.death_maps[0]) {
   const top = Math.max(1, ...d.squares.map(s => s.me));
 
   return [
-    el('div', { class: 'tools filterbar' }, picker('Map', d0.death_maps.map(m => ({ key: m, name: m })), map, m => show('deaths', m)),
-      picker('Your tank', option([['', 'Any tank'], ...d0.played_tanks]), heat.tank, set('tank')),
-      segmented('Result', RESULT, heat.result, set('result'), { small: true }), el('span', { class: 'count' }, count)),
+    filters(count),
     el('div', { class: 'grid heat-layout' },
       card({ eyebrow: map, title: teams ? 'Red against blue' : 'Where you die', cls: 'map-card', summary: explain },
         el('div', { class: 'tools' }, segmented('Show', SHOW, heat.show, set('show'), { small: true }), teams ? null : segmented('Whose', Object.entries(WHO), heat.who, set('who'), { small: true })),
@@ -77,9 +98,33 @@ export default async function heatmaps(map = state.data.death_maps[0]) {
         byTank.length ? card({ eyebrow: 'Sources', title: 'Damage you took here', summary: 'By likely source.' },
           hbars(byTank.map(([tank, v]) => ({ label: tank, value: v, text: pct(v / hurtTotal), cls: 'enemy', tip: [tank, `${num(v)} damage, ${pct(v / hurtTotal)} of what you took here`] })))) : null,
         d.squares.length ? card({ eyebrow: 'Squares', title: 'Most dangerous squares', summary: 'Letters and numbers match Tyr\'s minimap. Time there shows whether a square is risky or just busy.' },
-          hbars(d.squares.filter(s => s.me).slice(0, 8).map(s => ({ label: s.square, value: s.me, text: `${s.me} · ${clock(s.seconds)}`, cls: 'loss', tip: [`Square ${s.square}`, `You died here ${plural(s.me, 'time')}`, `You spent ${clock(s.seconds)} here`, `Team deaths ${s.ally}, enemy deaths ${s.enemy}`] })), { max: top, empty: 'You haven\'t died in a known square.' })) : null,
+          squareList(d.squares.filter(s => s.me).slice(0, 8), top)) : null,
+        summaryCard(summary),
         card({ eyebrow: 'Deaths', title: 'Your deaths', summary: mine.length ? 'Click one to open its match.' : null },
           mine.length ? table([{ head: 'Tank', cell: r => r.tank ?? 'Unknown' }, { head: 'Square', cell: r => r.square ?? '–' }, { head: 'Time', num: true, cell: r => clock(r.t) }], mine, { open: r => show('match', r.match_id), dense: true })
             : empty('You haven\'t died in these matches.')))),
     draw];
+}
+
+// Bars only once some square has 3 or more deaths; before that, plain counts say it better.
+function squareList(rows, top) {
+  const tip = s => [`Square ${s.square}`, `You died here ${plural(s.me, 'time')}`, `You spent ${clock(s.seconds)} here`, `Team deaths ${s.ally}, enemy deaths ${s.enemy}`];
+  if (!rows.length) return empty('You haven\'t died in a known square.');
+  if (top > 2) return hbars(rows.map(s => ({ label: s.square, value: s.me, text: `${s.me} · ${clock(s.seconds)}`, cls: 'loss', tip: tip(s) })), { max: top });
+  return [el('ul', { class: 'counts' }, rows.map(s => el('li', { tabindex: 0, ...tipOn(tip(s)) }, el('b', {}, s.square), el('span', {}, plural(s.me, 'death')), el('small', {}, `${clock(s.seconds)} there`)))),
+    note('No square has more than 2 of your deaths yet, so none stands out.')];
+}
+
+// Every map at once: when in the match you die, who kills you, how far from your team.
+function summaryCard(s) {
+  if (!s) return null;
+  if (!s.deaths) return card({ eyebrow: 'All maps', title: 'Your deaths everywhere' }, empty('No deaths with a replay for this tank and result.'));
+  const bars = (rows, cls, label) => rows?.length ? [el('div', { class: 'eyebrow sub' }, label), hbars(rows.map(r => ({ label: r.name, value: r.deaths, text: `${r.deaths} · ${pct(r.deaths / s.deaths)}`, cls,
+    tip: [r.name, `${plural(r.deaths, 'death')}, ${pct(r.deaths / s.deaths)} of ${s.deaths}`] })), { max: Math.max(...rows.map(r => r.deaths), 1) })] : null;
+  const phase = (s.by_phase ?? []).reduce((a, b) => b.deaths > (a?.deaths ?? -1) ? b : a, null);
+  return card({ eyebrow: 'All maps', title: 'Your deaths everywhere',
+    summary: `${plural(s.deaths, 'death')} with a replay${phase?.deaths ? `; most in the ${phase.name.toLowerCase()}` : ''}${s.avg_gap_m != null ? `. On average your nearest teammate was ${num(s.avg_gap_m)} m away` : ''}.${few(s.deaths) ? ' Few deaths, so these are hints.' : ''}` },
+  bars(s.by_phase, 'loss', 'When in the match'),
+  bars((s.by_killer ?? []).slice(0, 6).map(k => ({ name: k.name ?? k.tank ?? 'Unknown', deaths: k.deaths })), 'enemy', 'Killed by'),
+  s.by_gap ? bars(s.by_gap, 'ally', 'Nearest teammate when you died') : note('Distance to your team isn\'t known for these deaths.'));
 }

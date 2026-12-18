@@ -12,8 +12,8 @@ export default function people() {
       summary: 'Best first. Players with few games sit closer to the middle, because one win says little. Click a name for your games together.' },
     again.length ? rangeRows(again.map(mate), { base }) : empty('You haven\'t had the same teammate twice yet.', 'Teammates appear from matches with a replay.'),
     once.length ? el('details', { class: 'table-view' }, el('summary', {}, `Played with once (${once.length})`), rangeRows(once.map(mate), { base })) : null),
-    card({ eyebrow: 'Enemies', title: 'Enemy tanks', summary: 'Your record when each tank is on the other team, toughest first. Click a tank for those games.' },
-      d.against.length ? rangeRows([...d.against].sort((a, b) => (honest(a).mid ?? 0) - (honest(b).mid ?? 0)).map(r => ({ label: r.name, r, sub: `killed you ${r.killed_you} · you killed ${r.you_killed}`, open: () => drill('enemy', r.key) })), { base })
+    card({ eyebrow: 'Enemies', title: 'Enemy tanks', summary: 'Your record when each tank is on the other team, the ones you\'ve met most first. Click a tank for those games.' },
+      d.against.length ? rangeRows([...d.against].sort((a, b) => b.games - a.games || (honest(a).mid ?? 0) - (honest(b).mid ?? 0)).map(r => ({ label: r.name, r, sub: `killed you ${r.killed_you} · you killed ${r.you_killed}`, open: () => drill('enemy', r.key) })), { base })
         : empty('This needs matches with a replay.')),
     killers.length ? card({ eyebrow: 'Kills', title: 'Trades with each tank', cls: 'span-2', summary: 'Left: times that tank killed you. Right: times you killed it. Tanks you lose trades to come first.' },
       divergingBars(killers.map(r => ({ label: r.name, left: r.killed_you, right: r.you_killed, open: () => drill('enemy', r.key),

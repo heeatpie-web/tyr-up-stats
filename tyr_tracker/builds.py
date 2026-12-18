@@ -361,4 +361,5 @@ def saved(store, me, games, summarise):
     return [{**row, "in_use": current.get(row["tank"]) == row["id"], "skipped": skipped.get(row["id"], 0),
              "from_hud": seen.get(row["id"], 0), "from_talent": guessed.get(row["id"], 0),
              "from_replay": replayed.get(row["id"], 0),
+             "match_ids": [g["match_id"] for g in groups.get(row["id"], []) if "match_id" in g],
              "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]

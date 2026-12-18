@@ -1,7 +1,7 @@
 // Settings, grouped: player, look, sound, community, suggestions, performance, app, importing.
 import { el, get, post, state, show, doing, toast, desktop, num, day, games } from '../core.js';
 import { card, empty, note } from '../ui.js';
-import { replayWarning } from './overview.js';
+import { replayWarning, replayNote } from './overview.js';
 
 export const THEMES = [['slate', 'Slate'], ['midnight', 'Midnight'], ['ember', 'Ember'], ['contrast', 'High contrast'], ['paper', 'Paper (light)']];
 export const updateText = u => ({
@@ -75,7 +75,7 @@ function importing(h) {
   ].filter(Boolean);
   const line = (label, value) => el('tr', {}, el('td', {}, label), el('td', { class: 'num' }, value));
   return card({ eyebrow: 'Importing', title: 'Importing', id: 'set-importing', summary: problems.length ? 'Something needs a look.' : 'Working. Every replay Tyr saved has been copied and read.' },
-    replayWarning(h),
+    replayWarning(h), replayNote(h),
     problems.length ? el('div', { class: 'findings' }, problems.map(text => el('div', { class: 'finding tone-warn' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '!'), el('p', {}, text)))) : null,
     el('table', { class: 'dense' }, el('tbody', {},
       line('Replays in Tyr\'s folder now', h.tyr_folder ? `${num(h.in_game_folder)}${h.newest_in_game ? `, newest ${day(h.newest_in_game)}` : ''}` : 'folder not found'),

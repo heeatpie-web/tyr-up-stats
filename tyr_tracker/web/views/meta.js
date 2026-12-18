@@ -56,7 +56,7 @@ export default async function meta() {
           el('span', {}, s.map), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${(s.upper_rate ?? .5) * 100}%` }), el('i', { class: 'f-enemy' })),
           el('small', {}, `${pct(s.upper_rate)} / ${pct(s.lower_rate)}`)))), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
       card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null },
-        c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item', open: i === 0 },
+        c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
           el('summary', {}, el('b', {}, n.title), el('small', {}, date(n.date * 1000))),
           el('div', { class: 'news-body' }, n.paragraphs.map(p => p.startsWith('• ') ? el('p', { class: 'bullet' }, p.slice(2)) : el('p', {}, p)))))) : empty('No patch notes fetched yet.'))),
     c.warnings?.length ? note(c.warnings.join(' ')) : null];

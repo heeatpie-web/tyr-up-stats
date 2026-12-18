@@ -24,6 +24,7 @@ export default function matches() {
     { head: 'Played', cell: r => el('span', { class: 'when' }, day(r.started_at)) }, { head: 'Result', cell: r => resultChip(r.won, r.left) },
     { head: 'Map', cell: r => r.map ?? 'Unknown' }, { head: 'Tank', cell: r => r.tank_name ?? '–' }, { head: 'Length', num: true, cell: r => clock(r.duration_s) },
     { head: 'Damage', cls: 'wide', cell: r => r.damage == null ? '–' : cellBar(r.damage, top, num(r.damage), cls(r)) },
+    { head: 'Taken', num: true, cell: r => num(r.damage_taken) },
     { head: 'Kills', num: true, cell: r => num(r.kills) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) }, { head: 'Assist', num: true, cell: r => num(r.assist) },
     { head: 'Died', num: true, cell: r => !r.detail ? '–' : r.died_at == null ? 'Survived' : clock(r.died_at) },
     { head: 'Source', cell: r => el('span', { class: 'src ' + (r.detail ? 'replay' : 'log') }, r.detail ? 'Replay' : 'Log') }],

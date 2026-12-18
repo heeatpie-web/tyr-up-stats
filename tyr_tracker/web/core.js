@@ -132,3 +132,35 @@ export async function copy(code) {
     toast('Code copied. Import it on Tyr\'s loadout screen.');
   } catch { toast('The build is saved, but I couldn\'t reach the clipboard. Try Copy code.'); }
 }
+
+// Your builds ranked by evidence: each build's rate (the middle of its range) is pulled
+// toward your overall rate by PULL games, like the overview's focus cards, so three lucky
+// games don't beat thirty good ones. Saved builds and replay loadouts you never saved
+// share one list; only builds with at least one counted game are ranked.
+export const PULL = 8, MIN_GAMES = 3;
+const ORIGIN = s => s?.startsWith('Tyr Competitive Discord') ? 'Competitive Discord' : s?.startsWith('Tyr Discord') ? 'Tyr Discord' : 'Mine';
+export function rankBuilds(mine, replay, { base, games: played = [], tankName = k => k } = {}) {
+  const byMatch = new Map(played.map(g => [g.match_id, g]));
+  const bestMap = ids => {
+    if (!ids?.length) return null;
+    const maps = {};
+    for (const id of ids) { const g = byMatch.get(id); if (!g?.map) continue; const m = maps[g.map] ??= { name: g.map, games: 0, wins: 0, losses: 0, unknown: 0 }; m.games++; g.won === true ? m.wins++ : g.won === false ? m.losses++ : m.unknown++; }
+    const list = Object.values(maps).map(m => ({ ...m, mid: (m.wins + m.unknown / 2) / m.games }));
+    if (!list.length) return null;
+    const enough = list.filter(m => m.games >= 2);
+    return (enough.length ? enough : list).sort((a, b) => b.mid - a.mid || b.games - a.games)[0];
+  };
+  const rows = [
+    ...(mine ?? []).filter(x => x.record?.games).map(x => ({ kind: 'saved', id: x.id, tank: x.tank, tankName: tankName(x.tank), name: x.name || x.detail?.name || 'Unnamed build',
+      source: ORIGIN(x.source), record: x.record, code: x.code, map: bestMap(x.match_ids), raw: x })),
+    ...(replay ?? []).filter(x => x.record?.games).map(x => ({ kind: 'replay', tank: x.tank, tankName: x.tank_name ?? tankName(x.tank),
+      name: [x.keystone?.name ?? 'No keystone', ...(x.components ?? []).map(c => c.name)].join(' + '), source: 'Not saved', record: x.record, code: null, map: bestMap(x.match_ids), raw: x })),
+  ].map(r => {
+    const h = honest(r.record);
+    return { ...r, n: h.n, mid: h.mid, score: h.mid == null ? -1 : base == null ? h.mid : (h.mid * h.n + base * PULL) / (h.n + PULL) };
+  });
+  // The same name twice (two saved copies, say) gets its number so the rows can be told apart.
+  const seen = {}; rows.forEach(r => { seen[r.name] = (seen[r.name] ?? 0) + 1; });
+  rows.forEach(r => { if (seen[r.name] > 1 && r.id != null) r.name += ` #${r.id}`; });
+  return rows.sort((a, b) => b.score - a.score || b.n - a.n);
+}
