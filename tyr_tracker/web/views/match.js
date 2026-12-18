@@ -151,8 +151,9 @@ function telemetryCard(tel, allPlayers, me, end) {
   if (!tel) return null;
   const pings = tel.pings ?? {}, events = tel.player_events ?? {}, zones = tel.zones ?? [];
   const callouts = tel.ping_wheel ?? [], dcs = (tel.disconnects ?? []).filter(d => d.alive);
+  const titles = tel.titles ?? {}, deploy = tel.deployables ?? {}, disp = tel.dispersion ?? null;
   const th = tel.team_health ?? {}, mine = String(me?.team ?? 0), theirs = String(1 - (me?.team ?? 0));
-  const hasAny = Object.keys(pings).length || Object.keys(events).length || zones.length || callouts.length || dcs.length || th[mine]?.length || th[theirs]?.length;
+  const hasAny = Object.keys(pings).length || Object.keys(events).length || zones.length || callouts.length || dcs.length || th[mine]?.length || th[theirs]?.length || Object.keys(deploy).length || disp;
   if (!hasAny) return null;
   const myPing = me ? pings[me.name] : null;
   const thTimes = [...new Set([0, ...(th[mine] ?? []).map(q => q[0]), ...(th[theirs] ?? []).map(q => q[0])])].sort((a, b) => a - b);
@@ -162,6 +163,7 @@ function telemetryCard(tel, allPlayers, me, end) {
     series: [{ get: x => x.ours, cls: 'ally', step: true, end }, { get: x => x.theirs, cls: 'enemy', step: true, end }], y: { min: 0 }, height: 170,
     tip: x => [clock(x.t), `Your team: ${num(x.ours)} HP`, `Enemy team: ${num(x.theirs)} HP`], label: 'Team health over time' }) : null;
   const zoneLabel = { heal: 'Heal', ammo: 'Ammo', ability: 'Ability' };
+  const depLabel = { bush: 'Bush', smoke: 'Smoke', push: 'Push', mortar: 'Mortar', spot_pulse: 'Spot pulse' };
   const pingLabel = tag => tag.replace(/\./g, ' · ');
   const mods = e => {
     const bits = [];
@@ -171,10 +173,16 @@ function telemetryCard(tel, allPlayers, me, end) {
     if (e.flips) bits.push(`Flip ${e.flips}`);
     return bits.length ? bits.join(', ') : '–';
   };
+  const utilText = name => {
+    const d = deploy[name];
+    if (!d) return '–';
+    return Object.entries(d).map(([k, v]) => `${depLabel[k] ?? k} ${v}`).join(', ');
+  };
   const dcSet = new Map(dcs.map(d => [d.player, d.t]));
-  const rows = allPlayers.filter(p => pings[p.name] || events[p.name] || dcSet.has(p.name));
+  const rows = allPlayers.filter(p => pings[p.name] || events[p.name] || deploy[p.name] || dcSet.has(p.name));
   const summaryBits = [];
   if (myPing) summaryBits.push(`Your ping averaged ${Math.round(myPing.avg)} ms (${myPing.min}–${myPing.max} ms)`);
+  if (disp) summaryBits.push(`Your dispersion avg ${disp.avg.toFixed(2)} (min ${disp.min.toFixed(2)})`);
   if (zones.length) summaryBits.push(`${zones.length} zone ${zones.length === 1 ? 'activation' : 'activations'}`);
   if (callouts.length) summaryBits.push(`${callouts.length} ping ${callouts.length === 1 ? 'callout' : 'callouts'}`);
   if (dcs.length) summaryBits.push(`${dcs.length} mid-match ${dcs.length === 1 ? 'disconnect' : 'disconnects'}`);
@@ -185,7 +193,12 @@ function telemetryCard(tel, allPlayers, me, end) {
       callouts.slice(0, 12).map(c => el('span', { class: 'chip text', title: c.player ? `${c.player} at ${clock(c.t)}` : clock(c.t) }, `${pingLabel(c.tag)} · ${clock(c.t)}`)),
       dcs.map(d => el('span', { class: 'chip text tel-dc', title: `${d.player} disconnected while alive at ${clock(d.t)}` }, `DC: ${d.player} · ${clock(d.t)}`))) : null,
     rows.length ? table([
-      { head: 'Player', cell: p => el('span', {}, p.name, dcSet.has(p.name) ? el('small', { class: 'few' }, ` left ${clock(dcSet.get(p.name))}`) : null) },
+      { head: 'Player', cell: p => {
+        const tm = titles[p.name];
+        const tagText = tm?.mastery ? `L${tm.mastery}` : null;
+        return el('span', {}, p.name, tagText ? el('small', { class: 'few', title: tm.title ?? 'Mastery' }, ` ${tagText}`) : null,
+          dcSet.has(p.name) ? el('small', { class: 'few' }, ` left ${clock(dcSet.get(p.name))}`) : null);
+      } },
       { head: 'Tank', cell: p => p.tank },
       { head: 'Ping', num: true, cell: p => pings[p.name] ? `${Math.round(pings[p.name].avg)} ms` : '–' },
       { head: 'Range', num: true, cell: p => pings[p.name] ? `${pings[p.name].min}–${pings[p.name].max}` : '–' },
@@ -193,6 +206,7 @@ function telemetryCard(tel, allPlayers, me, end) {
       { head: '1st spot', num: true, cell: p => events[p.name]?.first_spotted_s != null ? clock(events[p.name].first_spotted_s) : '–' },
       { head: 'Reloads', num: true, cell: p => events[p.name] ? num(events[p.name].reloads) : '–' },
       { head: 'Abilities', num: true, cell: p => events[p.name] ? num(events[p.name].abilities) : '–' },
+      { head: 'Utility', cell: p => utilText(p.name) },
       { head: 'Modules / flips', cell: p => events[p.name] ? mods(events[p.name]) : '–' },
     ], rows, { mark: p => p.me, dense: true }) : null,
     note('Ping comes from the replay\'s compressed ping (4 ms steps). Spotting, reloads, abilities and module breaks come from replicated tag changes; the game doesn\'t replicate your own the same way, so those show – for you.'));

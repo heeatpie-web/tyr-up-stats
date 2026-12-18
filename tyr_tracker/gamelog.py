@@ -113,7 +113,8 @@ def _finish(match):
 
 
 PROGRESS = ("Found leaderboard score for user", "Processing ranking update", "HandleTrackableUpdate:",
-            "Matchmaking Queued Event", "Matchmaking Match Found Event", "matchmaking search_fields (")
+            "Matchmaking Queued Event", "Matchmaking Match Found Event", "matchmaking search_fields (",
+            "UDP Ping: region=", "UDP Ping complete:", "Starting match for lobby ")
 
 
 def _num(pattern, text, kind=int):
@@ -122,8 +123,9 @@ def _num(pattern, text, kind=int):
 
 
 def read_progress(lines):
-    """Rank, MMR, tank levels and queue times from the log, as (time, kind, data).
-    Only numbers, tags and match IDs are kept; user, party and clan IDs never are."""
+    """Rank, MMR, tank levels, queue times, region RTT and match regions from the log,
+    as (time, kind, data). Only numbers, tags, region names and match IDs are kept;
+    user, party, lobby and clan IDs never are."""
     queued = party = None
     for line in lines:
         if not any(word in line for word in PROGRESS):
@@ -156,6 +158,18 @@ def read_progress(lines):
             yield when, "queue", {"wait_s": round((when - queued).total_seconds()), "party": party,
                                   "match_id": found[1].lower() if found else None}
             queued = None
+        elif "UDP Ping: region=" in text and "best_rtt=" in text:
+            found = re.search(r"region=([a-z0-9-]+)\s+mm_region=([a-z0-9-]+).*?best_rtt=([\d.]+)ms.*?success=(true|false)", text)
+            if found and found[4] == "true":
+                yield when, "region_ping", {"region": found[1], "mm_region": found[2], "rtt_ms": round(float(found[3]), 1)}
+        elif "UDP Ping complete:" in text:
+            found = re.search(r"best=([a-z0-9-]+)", text)
+            if found:
+                yield when, "best_region", {"region": found[1]}
+        elif "Starting match for lobby " in text:
+            found = re.search(r"in region ([a-z0-9-]+) \(requested ([a-z0-9-]+)\)", text)
+            if found:
+                yield when, "match_region", {"region": found[1], "requested": found[2]}
 
 
 def import_logs(store, folder, seen=None):

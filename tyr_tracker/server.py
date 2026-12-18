@@ -1,4 +1,5 @@
 """Local dashboard: a small read-only web server on this PC, plus its window."""
+import gzip
 import json
 import re
 import secrets
@@ -15,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, backup, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -197,6 +198,11 @@ def act(store, path, body):
     if path == "/api/hud":
         builds.save_hud_read(store, body.get("at"), body.get("slots"))
         return {}
+    if path == "/api/backup":
+        db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+        if not db_file:
+            raise ValueError("Can't back up an in-memory database.")
+        return backup.create_backup(db_file) or {}
     return None
 
 
@@ -242,12 +248,16 @@ def health(store, saved=None):
             "latest_has_replay": bool(one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 1) l"
                                           " WHERE EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)")),
             "replay_count": importer.replay_count_setting(saved),
-            "last_check": store.setting("last_check")}
+            "last_check": store.setting("last_check"),
+            "backups": backup.summary(store.db.execute("PRAGMA database_list").fetchone()["file"]) if store.db.execute("PRAGMA database_list").fetchone()["file"] else None}
 
 
 def make_server(db_path, port=PORT, saved=None, token=None):
     """token: when given, /api/ answers only requests carrying it (the app's cookie or the
     X-Tyr-Token header), so other programs on this PC can't read or change your data."""
+    # Run schema setup, WAL mode and stub cleanup once at startup instead of on every request.
+    Store(db_path).close()
+
     class Handler(BaseHTTPRequestHandler):
         timeout = 15  # a client that stops sending can't hold a thread for ever
 
@@ -311,7 +321,7 @@ def make_server(db_path, port=PORT, saved=None, token=None):
             self.run(lambda store: act(store, urlsplit(self.path).path, body))
 
         def run(self, work):
-            store = Store(db_path)
+            store = Store(db_path, init=False)
             try:
                 data, status = work(store), 200
                 if data is None:
@@ -323,11 +333,18 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 data, status = {"error": "Something went wrong reading your data."}, 500
             finally:
                 store.close()
-            self.reply(status, json.dumps(data).encode(), "application/json")
+            self.reply(status, json.dumps(data, separators=(",", ":")).encode(), "application/json")
 
         def reply(self, status, body, kind, cache="no-store"):
+            compressed = False
+            if len(body) >= 1024 and not kind.startswith("image/") and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body = gzip.compress(body, compresslevel=5)
+                compressed = True
             self.send_response(status)
             self.send_header("Content-Type", kind if kind.startswith("image/") else f"{kind}; charset=utf-8")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")

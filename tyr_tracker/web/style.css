@@ -676,3 +676,5 @@ td .mono-icon { margin-right: 8px; }
 .tel-chart { margin-bottom: 14px; }
 .tel-events { margin-bottom: 12px; }
 .chip.tel-dc { border-color: color-mix(in srgb, var(--loss), transparent 40%); color: var(--loss-ink); }
+.vol-control { display: inline-flex; align-items: center; gap: 10px; flex-wrap: nowrap; }
+.vol-value { font-family: var(--mono); font-size: 12px; color: var(--soft); min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }

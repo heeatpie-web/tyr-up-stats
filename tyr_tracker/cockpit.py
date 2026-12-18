@@ -209,7 +209,7 @@ def team_play(db, me, games, limit=80):
 def cockpit(db, me, days=None, tank=None, map_name=None):
     every = analytics.all_games(db, me)
     games = analytics.keep(every, days, tank, map_name)
-    overview = analytics.overview(db, me, days, tank, map_name)
+    overview = analytics.overview(db, me, days, tank, map_name, every=every)
     line = trend(games)
     team = team_play(db, me, games)
     return {"kpis": kpis(games, every), "trend": line, "streak": streak_line(games), "focus": focus(db, me, games, overview),

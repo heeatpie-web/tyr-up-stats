@@ -9,7 +9,7 @@ from pathlib import Path
 from . import detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 7
+EXTRACTOR_VERSION = 8
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -19,9 +19,11 @@ def _decoder():
         sys.path.insert(0, _VENDOR)
     # The package also exports a *function* called decode, hence import_module.
     decoder = importlib.import_module("tyr_replay.decode")
-    # A pure function of one string, called for every property update.
-    if not hasattr(decoder.class_key, "cache_info"):
-        decoder.class_key = functools.lru_cache(maxsize=65536)(decoder.class_key)
+    # Pure string functions called millions of times per replay during class lookup.
+    for fn_name, size in (("class_key", 65536), ("_normalize_for_match", 65536), ("_tokenize", 65536)):
+        fn = getattr(decoder, fn_name, None)
+        if fn and not hasattr(fn, "cache_info"):
+            setattr(decoder, fn_name, functools.lru_cache(maxsize=size)(fn))
     return decoder
 
 

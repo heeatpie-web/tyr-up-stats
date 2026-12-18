@@ -506,12 +506,111 @@ def collect_team_health(state):
     return out
 
 
+DEPLOYABLE_CLASSES = {
+    "BP_AbilityBush_C": "bush",
+    "BP_SmokeWall_C": "smoke",
+    "BP_ForcePush_C": "push",
+    "BP_BurnMortarBomb_C": "mortar",
+    "BP_SpottingShellPulse_C": "spot_pulse",
+}
+
+
+def collect_titles(decoder, state, table, rec_name_of):
+    """Player name -> {title, mastery} from BP_PlayerRecord_C."""
+    out = {}
+    for _, _, actor, bits, payload in state.raw_prop_samples.get((PLAYER_RECORD, "PlayerTitle"), ()):
+        name = rec_name_of.get(actor)
+        if not name:
+            continue
+        try:
+            reader = decoder.BitReader(payload, bits)
+            reader.read_bit()
+            tag = table.get(reader.int_packed(), "")
+        except Exception:
+            continue
+        if tag:
+            out.setdefault(name, {})["title"] = tag.rsplit(".", 1)[-1]
+    for _, _, actor, bits, payload in state.raw_prop_samples.get((PLAYER_RECORD, "PlayerTitleMasteryLevel"), ()):
+        name = rec_name_of.get(actor)
+        if name and bits == 32 and len(payload) == 4:
+            level = struct.unpack("<i", payload)[0]
+            if 0 < level < 1000:
+                out.setdefault(name, {})["mastery"] = level
+    return out
+
+
+def collect_deployables(decoder, state, name_of, pawn_of):
+    """Player name -> {kind: count} for tactical deployables (bush, smoke, push, mortar, spot_pulse)."""
+    out = {}
+    for cls, kind in DEPLOYABLE_CLASSES.items():
+        seen = set()
+        for _, _, actor, bits, payload in state.raw_prop_samples.get((cls, "Instigator"), ()):
+            if actor in seen:
+                continue
+            seen.add(actor)
+            try:
+                guid = decoder.BitReader(payload, bits).int_packed()
+            except Exception:
+                continue
+            player = pawn_of.get(guid) or name_of.get(guid)
+            if player:
+                counts = out.setdefault(player, {})
+                counts[kind] = counts.get(kind, 0) + 1
+    return out
+
+
+def collect_turret_states(decoder, state, table):
+    """Counts of turret control state tag changes (HoldAim, Free, AutoLock)."""
+    counts = {}
+    for _, _, _, bits, payload in state.raw_prop_samples.get(("BPC_TurretBaseComponent_C", "TurretControlStateTag"), ()):
+        try:
+            reader = decoder.BitReader(payload, bits)
+            reader.read_bit()
+            tag = table.get(reader.int_packed(), "")
+        except Exception:
+            continue
+        if tag:
+            short = tag.rsplit(".", 1)[-1]
+            counts[short] = counts.get(short, 0) + 1
+    return counts
+
+
+def collect_dispersion(state):
+    """Recorder's shot dispersion summary from BPC_ShellFiringComponent_C."""
+    vals = []
+    for _, _, _, bits, payload in state.raw_prop_samples.get(("BPC_ShellFiringComponent_C", "CurrentShotDispersion"), ()):
+        if bits == 32 and len(payload) == 4:
+            v = struct.unpack("<f", payload)[0]
+            if math.isfinite(v) and 0 <= v < 20:
+                vals.append(v)
+    if not vals:
+        return None
+    precise = [p[0] & 1 for _, _, _, b, p in state.raw_prop_samples.get(("BPC_ShellFiringComponent_C", "bIsPreciseDispersion"), ()) if p and 0 < b <= 8]
+    return {"min": round(min(vals), 3), "avg": round(sum(vals) / len(vals), 3), "max": round(max(vals), 3),
+            "samples": len(vals), "precise_events": sum(precise)}
+
+
+def collect_game_constants(state):
+    """Match-level balance constants replicated on BP_TyrGameState_C."""
+    out = {}
+    for prop, key in (("MaxSpottingTime", "max_spot_s"), ("GunFireCamoAddition", "fire_camo_add"),
+                      ("GunFireCamoScalar", "fire_camo_scale"), ("MaxCamoValue", "max_camo")):
+        rows = state.raw_prop_samples.get(("BP_TyrGameState_C", prop), ())
+        if rows and rows[0][3] == 32 and len(rows[0][4]) == 4:
+            val = struct.unpack("<f", rows[0][4])[0]
+            if math.isfinite(val):
+                out[key] = round(val, 3)
+    return out
+
+
 def collect_telemetry(decoder, state, match, table):
     """Extra verified match telemetry derived from already-captured replay data."""
     name_of = {rec["actorGuid"]: rec["name"] for rec in state.player_identity.values()
                if rec.get("class") == PLAYER_STATE and rec.get("name") and rec.get("actorGuid") is not None}
     rec_name_of = {rec["actorGuid"]: rec["name"] for rec in state.player_identity.values()
                    if rec.get("class") == PLAYER_RECORD and rec.get("name") and rec.get("actorGuid") is not None}
+    pawn_of = {pawn: name_of[carrier] for _, carrier, pawn in (getattr(state, "avatar_links", None) or ())
+               if pawn and carrier in name_of}
     deaths = match.get("deaths") or ()
     return {
         "pings": collect_pings(state, name_of),
@@ -520,4 +619,9 @@ def collect_telemetry(decoder, state, match, table):
         "zones": collect_zone_events(decoder, state),
         "player_events": collect_player_events(decoder, state, table, name_of, deaths, match.get("duration_s")),
         "team_health": collect_team_health(state),
+        "titles": collect_titles(decoder, state, table, rec_name_of),
+        "deployables": collect_deployables(decoder, state, name_of, pawn_of),
+        "turret_states": collect_turret_states(decoder, state, table),
+        "dispersion": collect_dispersion(state),
+        "game_constants": collect_game_constants(state),
     }

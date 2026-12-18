@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import gamelog, importer, server, tanks
+from . import backup, gamelog, importer, server, tanks
 from .store import Store
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
@@ -112,6 +112,7 @@ def main():
                         for item in importer.import_folder(store, demos, archive_dir, seen=seen, starting=starting, decode=decode):
                             show(*item)
                         store.set_setting("activity", "" if decode else json.dumps({"text": "Waiting for Tyr to close before reading new replays", "paused": True}))
+                        backup.maybe_backup(args.data / "tyr.db")
                     except Exception as error:  # nobody restarts this process, so never let it die
                         print(f"import pass failed: {type(error).__name__}: {error}", file=sys.stderr)
                         store.set_setting("activity", "")

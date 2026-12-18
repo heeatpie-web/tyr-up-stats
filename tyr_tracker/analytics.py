@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import re
+from collections import OrderedDict
 from datetime import datetime, timedelta
 
 from . import builds as saved_builds
@@ -322,7 +323,8 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
             "dealt": dealt_at[:3000], "taken": taken_at[:3000]}
 
 
-_reviews = {}  # (match_id, me, replay, winner) -> match with review; a replay never changes once saved
+_reviews = OrderedDict()  # LRU (match_id, me, replay, winner) -> match with review; a replay never changes once saved
+_MAX_REVIEWS = 300
 
 
 def match(db, me, match_id, shared=False):
@@ -332,9 +334,11 @@ def match(db, me, match_id, shared=False):
     if not row:
         return None
     key = (match_id, me, row["replay_sha256"], row["winning_team"])
-    if key not in _reviews:
-        if len(_reviews) > 300:
-            _reviews.clear()
+    if key in _reviews:
+        _reviews.move_to_end(key)
+    else:
+        if len(_reviews) >= _MAX_REVIEWS:
+            _reviews.popitem(last=False)
         _reviews[key] = _match(db, me, match_id, row)
     if shared:
         return _reviews[key]
@@ -422,8 +426,8 @@ def by_day(games):
              "unknown": sum(g["won"] is None for g in rows)} for day, rows in sorted(days.items())]
 
 
-def overview(db, me, days=None, tank=None, map_name=None):
-    every = all_games(db, me)
+def overview(db, me, days=None, tank=None, map_name=None, every=None):
+    every = all_games(db, me) if every is None else every
     games = keep(every, days, tank, map_name)
     only = {g["match_id"] for g in games}
     usual = gamedata.community()

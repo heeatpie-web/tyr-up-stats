@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS match_extra (
   match_id TEXT PRIMARY KEY REFERENCES matches(match_id) ON DELETE CASCADE, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
+CREATE INDEX IF NOT EXISTS players_by_tank ON match_players(tank);
+CREATE INDEX IF NOT EXISTS matches_by_started ON matches(started_at);
+CREATE INDEX IF NOT EXISTS matches_by_map ON matches(map);
+CREATE INDEX IF NOT EXISTS log_matches_by_steam ON log_matches(steam_id, started_at);
 """
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
 PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
@@ -74,11 +78,18 @@ BATTLE_WINDOW = 150  # seconds; the Battles page only shows minutes
 
 
 class Store:
-    def __init__(self, path):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path, init=True):
+        if init:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA busy_timeout = 5000")
+        self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.execute("PRAGMA cache_size = -16384")
+        self.db.execute("PRAGMA temp_store = MEMORY")
+        if not init:
+            return
         self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript(SCHEMA)
         for table, column, kind in (("log_matches", "steam_id", "TEXT"), ("match_players", "damage_taken", "INTEGER")):

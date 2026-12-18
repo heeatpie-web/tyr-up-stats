@@ -24,6 +24,16 @@ export default async function settings() {
   const tick = (title, text, key) => row(title, text, toggle(app[key], e => desktop.set({ [key]: e.target.checked })));
   state.updateLabel = el('span', { class: 'note' }, updateText(app?.update));
   const setSound = async body => { const r = await post('/api/settings', body); state.sound = { sound: r.sound, volume: r.volume }; return r; };
+  let lastVolume = s.volume > 0 ? s.volume : 60;
+  const volLabel = el('span', { class: 'vol-value' }, `${s.volume}%`);
+  const volSlider = el('input', { type: 'range', min: 0, max: 100, step: 5, value: s.volume, 'aria-label': 'Volume',
+    oninput: e => { volLabel.textContent = `${e.target.value}%`; muteBtn.textContent = +e.target.value === 0 ? 'Unmute' : 'Mute'; },
+    onchange: doing(async e => { const v = +e.target.value; if (v > 0) lastVolume = v; await setSound({ volume: v }); state.chime(false, true); }) });
+  const muteBtn = el('button', { class: 'act', type: 'button', onclick: doing(async () => {
+    const next = +volSlider.value === 0 ? lastVolume : 0;
+    volSlider.value = next; volLabel.textContent = `${next}%`; muteBtn.textContent = next === 0 ? 'Unmute' : 'Mute';
+    await setSound({ volume: next }); if (next > 0) state.chime(false, true);
+  }) }, s.volume === 0 ? 'Unmute' : 'Mute');
   return [el('div', { class: 'settings' },
     el('div', { class: 'settings-index', role: 'navigation', 'aria-label': 'Settings sections' }, ['Player', 'Look', 'Sound', 'Community', 'Suggestions', 'Performance', desktop && 'App', 'Importing', 'About'].filter(Boolean)
       .map(t => el('a', { href: `#set-${t.toLowerCase()}`, onclick: e => { e.preventDefault(); document.getElementById(`set-${t.toLowerCase()}`)?.scrollIntoView({ block: 'start' }); } }, t))),
@@ -37,7 +47,7 @@ export default async function settings() {
       card({ eyebrow: 'Sound', title: 'Match sounds', id: 'set-sound', summary: 'A short tune when a match is imported: rising for a win, falling for a loss.' },
         row('Sound', null, el('select', { 'aria-label': 'Match sound', onchange: doing(async e => { await setSound({ sound: e.target.value }); state.chime(true); }) },
           [['chime', 'Chime'], ['soft', 'Soft'], ['off', 'Off']].map(([v, text]) => el('option', { value: v, selected: s.sound === v }, text)))),
-        row('Volume', null, el('input', { type: 'range', min: 0, max: 100, step: 5, value: s.volume, 'aria-label': 'Volume', onchange: doing(async e => { await setSound({ volume: +e.target.value }); state.chime(false, true); }) })),
+        row('Volume', 'Adjusts both in-app and background match chimes.', el('span', { class: 'vol-control' }, volSlider, volLabel, muteBtn)),
         el('div', { class: 'tools' }, el('button', { class: 'act', type: 'button', onclick: () => state.chime(true, true) }, 'Try a win'), el('button', { class: 'act', type: 'button', onclick: () => state.chime(false, true) }, 'Try a loss'))),
       card({ eyebrow: 'Community', title: 'Community data', id: 'set-community', summary: 'Used by the Meta page and the "everyone" comparisons.' },
         row('Fetch community data', 'Fetch community data: tank win rates and popular builds from TyrStats, Steam patch notes and players online. Only public pages; nothing about you is sent.',
@@ -97,8 +107,11 @@ function importing(h, app) {
       line('Replays in Tyr\'s folder now', h.tyr_folder ? `${num(h.in_game_folder)}${h.newest_in_game ? `, newest ${day(h.newest_in_game)}` : ''}` : 'folder not found'),
       line('Replays copied to the data folder', num(h.copied)), line('Read into matches', num(h.read)),
       line('Matches known only from Tyr\'s log', num(h.log_only)), h.recent ? line('Recent matches without a replay', `${h.recent_without_replay ?? 0} of ${h.recent}`) : null,
-      line('Last looked', h.last_check ? day(h.last_check) : 'not yet'))),
+      line('Last looked', h.last_check ? day(h.last_check) : 'not yet'),
+      h.backups ? line('Automatic backups', h.backups.count ? `${h.backups.count} saved (${(h.backups.total_bytes / 1048576).toFixed(1)} MB), latest ${day(h.backups.latest_at)}` : 'none yet') : null)),
+    el('div', { class: 'tools', style: 'margin:12px 0 0' },
+      el('button', { class: 'act', type: 'button', onclick: doing(async () => { const b = await post('/api/backup', {}); toast(b.name ? `Saved backup ${b.name}` : 'Backup skipped.'); await show('settings'); }) }, 'Back up database now')),
     h.failed.length ? el('details', { class: 'table-view' }, el('summary', {}, 'Replays that failed'),
       el('table', { class: 'dense' }, el('tbody', {}, h.failed.map(f => line(`${f.sha} · ${day(f.at)}`, f.error))))) : null,
-    note('Tyr keeps only its newest replays, so this app copies each one as soon as it appears. Copies are what get read, and they stay in the data folder.'));
+    note('Tyr keeps only its newest replays, so this app copies each one as soon as it appears. Copies are what get read, and they stay in the data folder. Automatic backups run every 6 hours with tiered retention (4 recent, 7 daily, 4 weekly).'));
 }

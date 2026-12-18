@@ -48,10 +48,10 @@ def pick(games, every):
     return None
 
 
-def build_pick(store, me, map_name, tank):
+def build_pick(store, me, map_name, tank, every=None):
     """Which saved build to bring: the best record on this map, else anywhere.
     A build needs BUILD_ENOUGH counted games with a result."""
-    every = analytics.all_games(store.db, me)
+    every = analytics.all_games(store.db, me) if every is None else every
     for where, games in (("on this map", analytics.keep(every, map_name=map_name)), ("overall", every)):
         rows = [b for b in builds.saved(store, me, games, summarise) if b["tank"] == tank and b["record"]]
         scored = [(s, n, b) for b in rows for s, n in [_smoothed_record(b["record"], BUILD_ENOUGH) or (None, 0)] if s is not None]

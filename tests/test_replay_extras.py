@@ -362,6 +362,44 @@ class Telemetry(unittest.TestCase):
         })
         self.assertEqual(tel["team_health"]["0"], [[0.0, 10000], [50.0, 8200]])
 
+    def test_titles_deployables_turret_dispersion_and_game_constants(self):
+        tbl = {
+            **TABLE,
+            600: "Services.Profiles.Titles.SlowMaster",
+            601: "Gameplay.Turret.ControlState.HoldAim",
+        }
+        t_bytes, t_bits = Bits().bit(1).packed(600).done()
+        tc_bytes, tc_bits = Bits().bit(1).packed(601).done()
+        g_bytes, g_bits = Bits().packed(99).done()
+        state = SimpleNamespace(
+            player_identity={
+                "1": {"class": "BP_TyrPlayerState_C", "name": "Alice", "actorGuid": 10},
+                "2": {"class": "BP_PlayerRecord_C", "name": "Alice", "actorGuid": 20},
+            },
+            avatar_links=[(0.0, 10, 99)],
+            groups_by_path={},
+            team_info={},
+            raw_prop_samples={
+                ("BP_PlayerRecord_C", "PlayerTitle"): [(1.0, 0, 20, t_bits, t_bytes)],
+                ("BP_PlayerRecord_C", "PlayerTitleMasteryLevel"): [(1.0, 0, 20, 32, struct.pack("<i", 27))],
+                ("BP_AbilityBush_C", "Instigator"): [(10.0, 0, 501, g_bits, g_bytes), (20.0, 0, 502, g_bits, g_bytes)],
+                ("BPC_TurretBaseComponent_C", "TurretControlStateTag"): [(5.0, 0, 77, tc_bits, tc_bytes)],
+                ("BPC_ShellFiringComponent_C", "CurrentShotDispersion"): [
+                    (1.0, 0, 88, 32, struct.pack("<f", 0.2)),
+                    (2.0, 0, 88, 32, struct.pack("<f", 0.4)),
+                ],
+                ("BPC_ShellFiringComponent_C", "bIsPreciseDispersion"): [(2.0, 0, 88, 1, bytes([1]))],
+                ("BP_TyrGameState_C", "MaxSpottingTime"): [(0.0, 0, 1, 32, struct.pack("<f", 0.1))],
+                ("BP_TyrGameState_C", "MaxCamoValue"): [(0.0, 0, 1, 32, struct.pack("<f", 80.0))],
+            },
+        )
+        tel = detail.collect_telemetry(DECODER, state, {"deaths": [], "duration_s": 100.0}, tbl)
+        self.assertEqual(tel["titles"], {"Alice": {"title": "SlowMaster", "mastery": 27}})
+        self.assertEqual(tel["deployables"], {"Alice": {"bush": 2}})
+        self.assertEqual(tel["turret_states"], {"HoldAim": 1})
+        self.assertEqual(tel["dispersion"], {"min": 0.2, "avg": 0.3, "max": 0.4, "samples": 2, "precise_events": 1})
+        self.assertEqual(tel["game_constants"], {"max_spot_s": 0.1, "max_camo": 80.0})
+
 
 if __name__ == "__main__":
     unittest.main()
