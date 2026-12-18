@@ -143,6 +143,13 @@ class Importing(unittest.TestCase):
         self.write("TyrReplay1.replay", b"the whole match", age=30)
         self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
 
+    def test_while_paused_replays_are_copied_but_read_later(self):
+        seen = {}
+        self.write("TyrReplay1.replay", b"match")
+        self.assertEqual(self.run_import(seen=seen, decode=False), [])
+        self.assertEqual(len(list((self.root / "a").glob("*.replay"))), 1)  # safe already
+        self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
+
     def test_unfinished_and_foreign_files_are_skipped(self):
         self.write("a.replay", age=0)
         self.write("b.replay", magic=1)

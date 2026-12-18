@@ -39,14 +39,16 @@ MAP_FIT = {
 }
 
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
-SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST}
+SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_playing": "0", "check_every": "10"}
 MAX_BODY = 200_000
 
 
 def settings(store):
     found = {key: store.setting(key) for key in SETTINGS}
     return {"theme": found["theme"] if found["theme"] in THEMES else SETTINGS["theme"],
-            "min_games": int(found["min_games"] or SETTINGS["min_games"])}
+            "min_games": int(found["min_games"] or SETTINGS["min_games"]),
+            "pause_while_playing": found["pause_while_playing"] == "1",
+            "check_every": int(found["check_every"] or SETTINGS["check_every"])}
 
 
 def answer(store, path, query, saved=None):
@@ -70,6 +72,14 @@ def answer(store, path, query, saved=None):
             for item in found["review"]["fights"] + found["review"]["hits"]:
                 item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
         return {**found, "fit": fit}
+    if path == "/api/status":
+        activity = store.setting("activity")
+        try:
+            activity = json.loads(activity) if activity else None
+        except ValueError:
+            activity = None
+        return {"activity": activity, "last_check": store.setting("last_check"),
+                "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0]}
     if path == "/api/insights":
         return insights.everything(store.db, me) if me else None
     if path == "/api/my-builds":
@@ -90,6 +100,10 @@ def act(store, path, body):
             store.set_setting("theme", body["theme"])
         if type(body.get("min_games")) is int and 1 <= body["min_games"] <= 100:
             store.set_setting("min_games", str(body["min_games"]))
+        if type(body.get("pause_while_playing")) is bool:
+            store.set_setting("pause_while_playing", "1" if body["pause_while_playing"] else "0")
+        if body.get("check_every") in (10, 30, 60, 120):
+            store.set_setting("check_every", str(body["check_every"]))
         return settings(store)
     if path == "/api/me":
         if body.get("steam_id") not in {p["steam_id"] for p in store.people()}:

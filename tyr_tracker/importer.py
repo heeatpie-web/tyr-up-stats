@@ -70,7 +70,21 @@ def process(store, sha, path, read=extract):
     return match
 
 
-def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None, starting=None):
+def game_running():
+    """Whether Tyr is running, on Windows. False if that can't be told."""
+    if os.name != "nt":
+        return False
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq TyrClient-Win64-Shipping.exe", "/NH", "/FO", "CSV"],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "TyrClient-Win64-Shipping" in out
+
+
+def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract, seen=None, starting=None, decode=True):
     """Import new replays, yielding (file name, result). Pass the same `seen`
     dict on every call to skip files that haven't changed."""
     seen = {} if seen is None else seen
@@ -88,6 +102,10 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
         seen[source.name] = stamp
         if not store.has_replay(copied[0]):
             waiting.append((source.name, *copied))
+    if not decode:  # copied and safe; decoded on a later pass
+        for name, *_ in waiting:
+            seen.pop(name, None)
+        return
     # Every copy is safe before any slow decoding starts.
     for number, (name, sha, path) in enumerate(waiting, 1):
         if starting:

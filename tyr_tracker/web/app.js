@@ -287,7 +287,8 @@ const views = {
     const group = (title, people) => people.length ? el('optgroup', { label: title }, people.map(p => el('option', { value: p.steam_id, selected: p.steam_id === s.me }, name(p)))) : null;
     const choose = doing(async e => {
       await post('/api/me', { steam_id: e.target.value });
-      filter = { days: '', tank: '', map: '' }; heat.tank = ''; await show('record'); toast(`Now showing ${data.name ?? 'this player'}`);
+      filter = { days: '', tank: '', map: '' }; heat.tank = ''; await show('record');
+watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
     });
     const tick = (title, text, key) => el('label', { class: 'row' }, el('span', {}, title, el('small', {}, text)),
       el('input', { type: 'checkbox', checked: app[key], onchange: doing(e => desktop.set({ [key]: e.target.checked })) }));
@@ -305,6 +306,12 @@ const views = {
         el('input', { type: 'number', min: 1, max: 100, value: s.min_games, onchange: doing(async e => {
           const r = await post('/api/settings', { min_games: Math.round(+e.target.value) }); e.target.value = r.min_games;
         }) }))),
+      el('section', {}, el('h2', {}, 'Performance'),
+        el('label', { class: 'row' }, el('span', {}, 'Wait for Tyr to close before reading replays', el('small', {}, 'New replays are still copied right away, so none is lost. Reading them takes a few seconds of CPU each, which this leaves for after you play.')),
+          el('input', { type: 'checkbox', checked: s.pause_while_playing, onchange: doing(e => post('/api/settings', { pause_while_playing: e.target.checked })) })),
+        el('label', { class: 'row' }, el('span', {}, 'Look for new matches every', el('small', {}, 'Less often uses a little less of your PC between matches.')),
+          el('select', { 'aria-label': 'Look for new matches every', onchange: doing(e => post('/api/settings', { check_every: +e.target.value })) },
+            [[10, '10 seconds'], [30, '30 seconds'], [60, 'minute'], [120, '2 minutes']].map(([v, text]) => el('option', { value: v, selected: s.check_every === v }, text))))),
       desktop ? el('section', {}, el('h2', {}, 'App'),
         tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
         tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
@@ -598,6 +605,24 @@ async function show(name, arg) {
   scrollTo(0, 0);
 }
 addEventListener('resize', () => redraw?.());
+// What the importer is doing, in the header. New matches refresh the page you're on.
+let lastCount = null;
+async function watchStatus() {
+  try {
+    const s = await get('/api/status'), badge = $('#status'), a = s.activity;
+    badge.dataset.state = a ? (a.paused ? 'paused' : 'busy') : 'idle';
+    badge.textContent = a ? (a.total > 1 ? `${a.text} (${a.number} of ${a.total})` : a.text) : s.last_check ? `Up to date · checked ${ago(s.last_check)}` : 'Starting…';
+    badge.title = a?.since ? `Since ${day(a.since)}` : '';
+    if (lastCount !== null && s.matches > lastCount) {
+      toast(s.matches - lastCount === 1 ? 'A new match was imported.' : `${s.matches - lastCount} new matches were imported.`);
+      const here = document.querySelector('nav [aria-current]')?.dataset.view;
+      if (['record', 'insights', 'matches', 'deaths', 'people'].includes(here)) show(here);
+    }
+    lastCount = s.matches;
+  } catch { /* the backend is restarting; try again next time */ }
+  setTimeout(watchStatus, 4000);
+}
+const ago = when => { const s = Math.max(0, (Date.now() - new Date(when)) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : day(when); };
 for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => show(b.dataset.view));
 
 async function load(filtered) {
@@ -623,3 +648,4 @@ if (desktop?.feedbackPicture) {
 }
 setTheme((await get('/api/settings')).theme);
 await show('record');
+watchStatus();

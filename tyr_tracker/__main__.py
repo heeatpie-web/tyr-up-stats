@@ -104,13 +104,17 @@ def main():
                     try:
                         starting("Checking the game's log", 1, 1)
                         gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
-                        for item in importer.import_folder(store, demos, archive_dir, seen=seen, starting=starting):
+                        # Copying is instant; decoding can wait until the game closes if asked.
+                        decode = store.setting("pause_while_playing") != "1" or not importer.game_running()
+                        for item in importer.import_folder(store, demos, archive_dir, seen=seen, starting=starting, decode=decode):
                             show(*item)
+                        store.set_setting("activity", "" if decode else json.dumps({"text": "Waiting for Tyr to close before reading new replays", "paused": True}))
                     except Exception as error:  # nobody restarts this process, so never let it die
                         print(f"import pass failed: {type(error).__name__}: {error}", file=sys.stderr)
-                    store.set_setting("activity", "")
+                        store.set_setting("activity", "")
                     store.set_setting("last_check", datetime.now().isoformat(timespec="seconds"))
-                    time.sleep(10)
+                    every = store.setting("check_every")
+                    time.sleep(int(every) if every and every.isdigit() and 5 <= int(every) <= 600 else 10)
             finally:
                 store.set_setting("activity", "")
         elif args.command == "history":

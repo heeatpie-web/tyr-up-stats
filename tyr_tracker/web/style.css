@@ -36,6 +36,13 @@ nav button[aria-current] { color: var(--ink); border-color: var(--me); }
 :focus-visible { outline: 2px solid var(--me); outline-offset: -2px; }
 main:focus { outline: 0; }
 #who { align-self: center; background: none; border: 1px solid var(--line); padding: 6px 12px; cursor: pointer; color: var(--soft); font-family: var(--mono); font-size: 13px; }
+#status { align-self: center; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; display: inline-flex; align-items: center; gap: 8px; }
+#status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+#status[data-state=busy] { color: var(--ink); }
+#status[data-state=busy]::before { background: var(--me); animation: pulse 1s ease-in-out infinite; }
+#status[data-state=paused]::before { background: #e0b341; }
+@keyframes pulse { 50% { opacity: .25; transform: scale(.7); } }
+@media (prefers-reduced-motion: reduce) { #status[data-state=busy]::before { animation: none; } }
 #ideas { align-self: center; background: none; border: 1px solid var(--line); padding: 6px 12px; cursor: pointer; color: var(--soft); font-size: 13px; }
 #ideas:hover, #who:hover { color: var(--ink); border-color: var(--soft); }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); padding: 24px; width: min(560px, 92vw); }
