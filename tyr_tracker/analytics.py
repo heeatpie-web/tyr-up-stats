@@ -190,10 +190,23 @@ def time_spent(track):
     return [(a[1], a[2], min(b[0] - a[0], STILL)) for a, b in zip(track, track[1:]) if b[0] > a[0]]
 
 
-def death_map(db, me, map_name, fit=None, tank=None):
+def result_ids(db, me, result):
+    """Match ids you won ("win") or lost ("loss"), or None for no filter."""
+    if result not in ("win", "loss"):
+        return None
+    return {r[0] for r in db.execute(
+        "SELECT p.match_id FROM match_players p JOIN match_winner w USING (match_id)"
+        " WHERE p.steam_id = ? AND w.winner IS NOT NULL AND (w.winner = p.team) = ?", (me, result == "win"))}
+
+
+def death_map(db, me, map_name, fit=None, tank=None, result=None):
     """Where tanks died and spent their time on one map, split into you, your team
-    and the enemy. `tank` keeps only matches where you drove it."""
+    and the enemy. `tank` keeps only matches where you drove it; `result` ("win" or
+    "loss") only matches you won or lost."""
     mine = {r["match_id"]: r for r in db.execute("SELECT match_id, team, tank FROM match_players WHERE steam_id = ?", (me,))}
+    only = result_ids(db, me, result)
+    if only is not None:
+        mine = {k: v for k, v in mine.items() if k in only}
 
     def side(row):
         my = mine.get(row["match_id"])
@@ -206,7 +219,8 @@ def death_map(db, me, map_name, fit=None, tank=None):
             f"SELECT d.*, p.tank, p.team, p.steam_id FROM {table} d JOIN matches m USING (match_id)"
             f" LEFT JOIN match_players p ON p.match_id = d.match_id AND p.name = d.{name}"
             " WHERE m.map = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' ORDER BY m.started_at DESC", (map_name,))
-        return [(side(r), r) for r in found if not tank or (r["match_id"] in mine and mine[r["match_id"]]["tank"] == tank)]
+        return [(side(r), r) for r in found if (only is None or r["match_id"] in only)
+                and (not tank or (r["match_id"] in mine and mine[r["match_id"]]["tank"] == tank))]
 
     deaths = [{"x": r["x"], "y": r["y"], "t": r["t"], "side": who, "mine": who == "me", "match_id": r["match_id"],
                "tank": tanks.display_name(r["tank"]), "square": fit and square(r["x"], r["y"], fit)}
@@ -233,13 +247,15 @@ def death_map(db, me, map_name, fit=None, tank=None):
                               key=lambda s: (-s["me"], -s["seconds"], s["square"]))}
 
 
-def team_map(db, me, map_name, tank=None, limit=60):
+def team_map(db, me, map_name, tank=None, limit=60, result=None):
     """Across your matches on one map, from each match review: where the two teams
     were in contact, where you took damage and from where, and where fights were."""
     ids = [r["match_id"] for r in db.execute(
         f"SELECT m.match_id FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
         f" WHERE m.map = ? AND {REAL_MATCH} AND (? IS NULL OR p.tank = ?) ORDER BY m.started_at DESC LIMIT ?",
-        (me, map_name, tank or None, tank or None, limit))]
+        (me, map_name, tank or None, tank or None, limit * 3))]
+    only = result_ids(db, me, result)
+    ids = [i for i in ids if only is None or i in only][:limit]
     contact, hurt, fought = [], [], []
     for match_id in ids:
         found = match(db, me, match_id, shared=True)

@@ -71,12 +71,12 @@ def answer(store, path, query, saved=None):
     if path == "/api/builds":
         return analytics.builds(store.db, first("tank"), settings(store)["min_games"])
     if path == "/api/deaths":
-        return {**analytics.death_map(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank")), "fit": MAP_FIT.get(first("map"))}
+        return {**analytics.death_map(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank"), first("result") or None), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/positions":
         fit = MAP_FIT.get(first("map"))
         return {**analytics.positions(store.db, me, first("map"), first("tank"), fit), "fit": fit}
     if path == "/api/team-map":
-        return {**analytics.team_map(store.db, me, first("map"), first("tank")), "fit": MAP_FIT.get(first("map"))}
+        return {**analytics.team_map(store.db, me, first("map"), first("tank"), result=first("result") or None), "fit": MAP_FIT.get(first("map"))}
     if path == "/api/match":
         found = analytics.match(store.db, me, first("id"))
         if not found:
