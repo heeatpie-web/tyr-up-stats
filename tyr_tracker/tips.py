@@ -12,6 +12,8 @@ TIPS = {
         "Bubbles heal you over time and stall flanks and pushes, so drop them where the enemy wants to drive.",
         "Gun depression is poor. Pure damage builds suit flat maps such as Core and Wind Valley; on hilly maps fight from level ground.",
         "Safe components are Duplicator, Calibration Agitator and Adaptive Hardening. Quick Slot and Hot Chamber hit harder but punish missed shots.",
+        "Players agree Helio depends on the map more than any other heavy: tight walls and corridors (Core) suit it, while wide-open ground like Divide leaves it outranged, especially against artillery.",
+        "Helio cannot afford to be flanked. Stay with your team and keep enclosed ground at your back, because the bubble does little in the open.",
     ],
     "Blink": [  # Alecto
         "Blink is the tank: use it to reposition and dodge, and chain it with drifting for speed.",
