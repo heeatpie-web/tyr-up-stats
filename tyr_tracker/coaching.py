@@ -1,0 +1,138 @@
+"""After one match: what to do next time, from this match compared with your own
+replays. Each line says what it rests on, and a weak pattern says nothing."""
+from . import analytics, cockpit
+from .analytics import square
+
+ENOUGH_MIN = 3  # minutes of tank time in a square before it counts as known ground
+
+
+def _neighbours(name):
+    """Squares next to a minimap square like "F4" (letters are rows, numbers columns)."""
+    row, col = name[0], int(name[1:])
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr or dc:
+                r, c = chr(ord(row) + dr), col + dc
+                if "A" <= r <= "Z" and c >= 1:
+                    yield f"{r}{c}"
+
+
+def thirds(found):
+    """Damage you dealt and took in each third of the match. Exact when the replay has
+    your running totals; otherwise None (the hit-based guess stays an estimate)."""
+    series = found["review"].get("my_stats_over_time") or []
+    end = found["duration_s"]
+    if len(series) < 2 or not end:
+        return None
+
+    def at(t, key):
+        value = 0
+        for point in series:
+            if point["t"] > t:
+                break
+            value = point[key] or 0
+        return value
+
+    edges = [0, end / 3, 2 * end / 3, float("inf")]
+    return [{"dealt": at(b, "damage") - at(a, "damage"), "taken": at(b, "damage_taken") - at(a, "damage_taken")}
+            for a, b in zip(edges, edges[1:])]
+
+
+def advice(db, me, found, fit):
+    """Up to three short lines: [{text, tone}]."""
+    mine = next((p for p in found["players"] if p["me"]), None)
+    review = found.get("review") or {}
+    s = review.get("me")
+    if not mine or not s:
+        return []
+    out = []
+    row = db.execute("SELECT tank FROM match_players WHERE match_id = ? AND steam_id = ?", (found["match_id"], me)).fetchone()
+    codename = row["tank"] if row else None
+    tank = mine.get("tank") or "your tank"
+
+    # 1. Where you died, against how that square goes for this tank in your replays.
+    death = next((d for d in found["deaths"] if d["victim"] == mine["name"] and d["x"] is not None), None)
+    if death and fit and codename:
+        where = square(death["x"], death["y"], fit)
+        ground = {q["square"]: q for q in analytics.positions(db, me, found["map"], codename, fit)["squares"]}
+        here = ground.get(where)
+        better = [ground[n] for n in _neighbours(where or "A1") if n in ground and ground[n]["minutes"] >= ENOUGH_MIN]
+        better = [q for q in better if not here or q["net_per_min"] > here["net_per_min"]]
+        if where and better:
+            best = max(better, key=lambda q: q["net_per_min"])
+            out.append({"tone": "warn", "text": f"You died in {where}. Next door, {best['square']} has gone better for {tank} in your replays "
+                                                 f"({best['net_per_min']:+,} damage a minute dealt minus taken, over {best['minutes']:g} min of tank time)."})
+        elif where and here and here["deaths"] >= 2:
+            out.append({"tone": "warn", "text": f"You died in {where}, where {tank} has died {here['deaths']} times in your replays."})
+
+    # 2. Distance from the team, against your own record near and far from it.
+    gap = s.get("ally_gap_at_death_m") if s.get("died") else s.get("ally_gap_m")
+    if gap is not None and gap > cockpit.FAR:
+        team = cockpit.team_play(db, me, analytics.all_games(db, me))
+        close, far = (team or {}).get("close") or {}, (team or {}).get("far") or {}
+        if close.get("games", 0) >= ENOUGH_MIN and close.get("mid") is not None and far.get("mid") is not None and close["mid"] > far["mid"]:
+            out.append({"tone": "warn", "text": f"You were {round(gap)} m from the nearest teammate{' when you died' if s.get('died') else ' on average'}. "
+                                                 f"You win about {round(close['mid'] * 100)}% within {cockpit.CLOSE} m ({close['games']} games) "
+                                                 f"and {round(far['mid'] * 100)}% beyond {cockpit.FAR} m ({far['games']} games)."})
+        else:
+            out.append({"tone": "info", "text": f"You were {round(gap)} m from the nearest teammate{' when you died' if s.get('died') else ' on average'}; staying closer lets them trade for you."})
+
+    # 3. When your damage came, from the exact running totals.
+    split = thirds(found)
+    if split:
+        dealt = sum(t["dealt"] for t in split)
+        early = [f for f in review.get("fights") or [] if f["start"] < found["duration_s"] / 3 - 20]
+        if dealt and split[0]["dealt"] == 0 and early and s.get("alive", 0) > found["duration_s"] / 3:
+            out.append({"tone": "info", "text": f"A fight started at {int(early[0]['start'] // 60)}:{int(early[0]['start'] % 60):02d} in {early[0]['square'] or 'the open'}, "
+                                                 "but you dealt no damage in the opening third. Getting an angle on the first fight helps your team take it."})
+        elif s.get("died") and s.get("lasted_after_first_hit") is not None and s["lasted_after_first_hit"] < 30:
+            out.append({"tone": "warn", "text": f"You lasted {round(s['lasted_after_first_hit'])} s after the first hit on you. Backing off to cover when the first shell lands keeps you in the fight."})
+    if not out and found.get("result") == "win":
+        out.append({"tone": "good", "text": "Nothing stood out against your usual pattern. Keep doing this."})
+    return out[:3]
+
+
+def _my_replays(db, me, tank=None, result=None):
+    only = analytics.result_ids(db, me, result)
+    rows = db.execute(
+        f"SELECT m.match_id, m.map FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
+        f" WHERE {analytics.REAL_MATCH} AND m.replay_sha256 IS NOT NULL AND (? IS NULL OR p.tank = ?) ORDER BY m.started_at DESC",
+        (me, tank or None, tank or None)).fetchall()
+    return [r for r in rows if only is None or r["match_id"] in only]
+
+
+def heat_maps(db, me, tank=None, result=None):
+    """Maps with replays for this filter: [{map, games, deaths}], most games first."""
+    out = {}
+    for r in _my_replays(db, me, tank, result):
+        found = analytics.match(db, me, r["match_id"], shared=True)
+        s = (found or {}).get("review", {}).get("me") or {}
+        row = out.setdefault(r["map"], {"map": r["map"], "games": 0, "deaths": 0})
+        row["games"] += 1
+        row["deaths"] += bool(s.get("died"))
+    return sorted(out.values(), key=lambda r: (-r["games"], r["map"]))
+
+
+def death_summary(db, me, tank=None, result=None):
+    """Your deaths across every map: when in the match, to which tank, how far from the team."""
+    phases = {"Opening third": 0, "Middle third": 0, "Last third": 0}
+    killers, gaps, gap_values, deaths = {}, {"Within 60 m": 0, "60-120 m": 0, "Over 120 m": 0}, [], 0
+    for r in _my_replays(db, me, tank, result):
+        found = analytics.match(db, me, r["match_id"], shared=True)
+        s = (found or {}).get("review", {}).get("me") or {}
+        if not s.get("died"):
+            continue
+        deaths += 1
+        end = found["duration_s"] or 1
+        phases[list(phases)[min(2, int(3 * s["alive"] / end))]] += 1
+        if s.get("killer_tank"):
+            killers[s["killer_tank"]] = killers.get(s["killer_tank"], 0) + 1
+        gap = s.get("ally_gap_at_death_m")
+        if gap is not None:
+            gap_values.append(gap)
+            gaps["Within 60 m" if gap < cockpit.CLOSE else "Over 120 m" if gap > cockpit.FAR else "60-120 m"] += 1
+    return {"deaths": deaths,
+            "by_phase": [{"name": k, "deaths": v} for k, v in phases.items()],
+            "by_killer": [{"tank": k, "name": k, "deaths": v} for k, v in sorted(killers.items(), key=lambda kv: -kv[1])],
+            "by_gap": [{"name": k, "deaths": v} for k, v in gaps.items()] if gap_values else None,
+            "avg_gap_m": round(sum(gap_values) / len(gap_values)) if gap_values else None}

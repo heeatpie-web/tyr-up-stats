@@ -23,14 +23,29 @@ def _rate(rows):
 
 
 def streaks(games):
-    known = [g for g in sorted(games, key=_when) if g["won"] is not None]
-    best = {True: 0, False: 0}
-    run, last = 0, None
-    for g in known:
-        run = run + 1 if g["won"] == last else 1
-        last = g["won"]
-        best[last] = max(best[last], run)
-    return {"current": run if known else 0, "current_won": last, "longest_win": best[True], "longest_loss": best[False]}
+    """Runs of wins and losses. A game without a result breaks a run, since it may have
+    gone either way; the *_max values are the longest runs if every unknown had gone
+    that way, so the page can show the honest number and how high it could be."""
+    ordered = sorted(games, key=_when)
+
+    def runs(fill):
+        best = {True: 0, False: 0}
+        run, last = 0, None
+        for g in ordered:
+            won = g["won"] if g["won"] is not None else fill
+            if won is None:
+                run, last = 0, None
+                continue
+            run = run + 1 if won == last else 1
+            last = won
+            best[last] = max(best[last], run)
+        return best, run, last
+
+    strict, run, last = runs(None)
+    if_won, _, _ = runs(True)
+    if_lost, _, _ = runs(False)
+    return {"current": run, "current_won": last, "longest_win": strict[True], "longest_loss": strict[False],
+            "longest_win_max": if_won[True], "longest_loss_max": if_lost[False]}
 
 
 def sessions(games):

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, buildcode, builds, cockpit, community, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -89,7 +89,14 @@ def answer(store, path, query, saved=None):
                 item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
         row = store.db.execute("SELECT tank FROM match_players WHERE match_id = ? AND steam_id = ?", (found["match_id"], me)).fetchone()
         codename = row["tank"] if row else None
-        return {**found, "fit": fit, "breakdown": briefing.match_squares(found, fit),
+        breakdown = briefing.match_squares(found, fit)
+        exact = coaching.thirds(found)
+        if breakdown and exact:
+            breakdown["thirds"] = exact  # the replay's running totals, not the per-hit guess
+        if found.get("review"):
+            found["review"]["thirds_scaled"] = bool(exact)
+            found["review"]["advice"] = coaching.advice(store.db, me, found, fit)
+        return {**found, "fit": fit, "breakdown": breakdown,
                 "tips": tips.for_tank(codename), "tips_source": tips.SOURCE}
     if path == "/api/briefing":
         found = briefing.map_briefing(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank") or None)
@@ -112,6 +119,10 @@ def answer(store, path, query, saved=None):
         if first("kind") not in ("tank", "map", "teammate", "enemy"):
             return None
         return cockpit.drill(store.db, me, first("kind"), first("key")) if me else None
+    if path == "/api/heat-maps":
+        return coaching.heat_maps(store.db, me, first("tank"), first("result") or None)
+    if path == "/api/death-summary":
+        return coaching.death_summary(store.db, me, first("tank"), first("result") or None)
     if path == "/api/progress":
         return cockpit.progress(store.db)
     if path == "/api/community":

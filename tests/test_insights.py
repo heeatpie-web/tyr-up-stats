@@ -10,9 +10,10 @@ def games(results, start=datetime(2026, 12, 1, 18), gap=10):
 
 
 class Insights(unittest.TestCase):
-    def test_streaks_skip_unknown_results(self):
+    def test_unknown_results_break_streaks(self):
         s = insights.streaks(games([True, True, None, True, False, False]))
-        self.assertEqual((s["longest_win"], s["longest_loss"], s["current"], s["current_won"]), (3, 2, 2, False))
+        self.assertEqual((s["longest_win"], s["longest_loss"], s["current"], s["current_won"]), (2, 2, 2, False))
+        self.assertEqual((s["longest_win_max"], s["longest_loss_max"]), (4, 2))
 
     def test_tilt_compares_the_game_after_a_loss_with_after_a_win(self):
         t = insights.tilt(games([False, False, True, True, False, True]))

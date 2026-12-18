@@ -50,10 +50,13 @@ def trend(games):
 
 
 def streak_line(games):
-    """Signed run length after each game with a result: +3 is three wins in a row."""
+    """Signed run length after each game: +3 is three wins in a row. A game without a
+    result breaks the run (run 0), since it may have gone either way."""
     run, out = 0, []
     for g in sorted(games, key=lambda g: g["started_at"] or ""):
         if g["won"] is None:
+            run = 0
+            out.append({"at": g["started_at"], "run": 0, "unknown": True})
             continue
         run = (run + 1 if run >= 0 else 1) if g["won"] else (run - 1 if run <= 0 else -1)
         out.append({"at": g["started_at"], "run": run})
@@ -255,7 +258,15 @@ def progress(db):
                                  "xp": d["xp"], "xp_next": d["xp_next"], "at": at}
     waits = [{"at": at, **d} for at, kind, d in rows if kind == "queue"]
     mean = lambda xs: round(sum(xs) / len(xs)) if xs else None
-    return {"rank": rank[-200:], "mmr": mmr[-200:],
+    current = rank[-1] if rank else None
+    # A big drop in score with no rating update in between is a new season, not a loss.
+    reset_at, last_season = None, None
+    for before, after in zip(rank, rank[1:]):
+        changed = any(before["at"] < m["at"] <= after["at"] for m in mmr)
+        if after["queue"] == before["queue"] and after["score"] < before["score"] - 200 and not changed:
+            reset_at, last_season = after["at"], before
+    return {"current": current, "reset": reset_at is not None, "reset_at": reset_at, "last_season": last_season,
+            "rank": rank[-200:], "mmr": mmr[-200:],
             "tanks": sorted(levels.values(), key=lambda t: (-t["level"], t["name"])),
             "queue": {"solo": mean([w["wait_s"] for w in waits if w["party"] is False]),
                       "party": mean([w["wait_s"] for w in waits if w["party"] is True]),

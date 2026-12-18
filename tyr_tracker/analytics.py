@@ -341,7 +341,18 @@ def match(db, me, match_id, shared=False):
     # Saved builds change while the replay doesn't, so this is never cached.
     found = copy.deepcopy(_reviews[key])
     found["loadout"] = saved_builds.match_loadout(db, found)
+    found["result"] = result(db, me, match_id)
     return found
+
+
+def result(db, me, match_id):
+    """"win", "loss" or None, from match_winner (replay, Battles page or Tyr's log),
+    the same source as the match list."""
+    row = db.execute("SELECT w.winner, p.team FROM match_winner w JOIN match_players p USING (match_id)"
+                     " WHERE match_id = ? AND p.steam_id = ?", (match_id, me)).fetchone()
+    if not row or row["winner"] is None:
+        return None
+    return "win" if row["winner"] == row["team"] else "loss"
 
 
 def _match(db, me, match_id, row):

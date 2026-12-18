@@ -23,9 +23,9 @@ class Cockpit(unittest.TestCase):
         self.assertAlmostEqual(last["low"], 0.4)
         self.assertAlmostEqual(last["high"], 0.5)
 
-    def test_streak_line_signs_runs_and_skips_unknown(self):
+    def test_streak_line_signs_runs_and_unknown_breaks_them(self):
         runs = [p["run"] for p in cockpit.streak_line([game(0, True), game(1, True), game(2, None), game(3, False), game(4, False), game(5, True)])]
-        self.assertEqual(runs, [1, 2, -1, -2, 1])
+        self.assertEqual(runs, [1, 2, 0, -1, -2, 1])
 
     def test_matrix_and_durations(self):
         games = [game(0, True), game(1, False, tank="Ram", map_name="Fields", duration=500), game(2, True, duration=100)]
