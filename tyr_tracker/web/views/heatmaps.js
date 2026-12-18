@@ -13,12 +13,14 @@ export default async function heatmaps(asked) {
   // Games per map for this tank and result, most first; without it, the maps with deaths.
   const [counts, summary] = await Promise.all([get('/api/heat-maps', { tank: heat.tank, result: heat.result }).catch(() => null),
     get('/api/death-summary', { tank: heat.tank, result: heat.result }).catch(() => null)]);
-  const known = counts ? [...counts].sort((a, b) => b.games - a.games) : d0.death_maps.map(m => ({ map: m, games: null }));
+  // With the Deaths layer on, open on the map where you died most; otherwise the most played.
+  const byDeaths = heat.show === 'deaths' && counts?.some(x => x.deaths != null);
+  const known = counts ? [...counts].sort((a, b) => (byDeaths ? (b.deaths ?? 0) - (a.deaths ?? 0) : 0) || b.games - a.games) : d0.death_maps.map(m => ({ map: m, games: null }));
   const withGames = known.filter(x => x.games == null || x.games > 0);
   const map = asked ?? withGames[0]?.map ?? d0.death_maps[0];
   if (!map) return [card({ eyebrow: 'Heatmaps', title: 'Where you die' }, empty('No deaths recorded yet.', 'They appear after your first match with a replay.'))];
   const listed = withGames.some(x => x.map === map) ? withGames : [...withGames, known.find(x => x.map === map) ?? { map, games: 0 }];
-  const mapPicker = picker('Map', listed.map(x => ({ key: x.map, name: x.games == null ? x.map : `${x.map} (${x.games})` })), map, m => show('deaths', m));
+  const mapPicker = picker('Map', listed.map(x => ({ key: x.map, name: x.games == null ? x.map : byDeaths ? `${x.map} (${plural(x.deaths ?? 0, 'death')}, ${games(x.games)})` : `${x.map} (${x.games})` })), map, m => show('deaths', m));
   const option = list => list.map(([key, name]) => ({ key, name }));
   const setFilter = key => value => { heat[key] = value; show('deaths', map); };
   const filters = count => el('div', { class: 'tools filterbar' }, mapPicker,
@@ -119,8 +121,10 @@ function squareList(rows, top) {
 function summaryCard(s) {
   if (!s) return null;
   if (!s.deaths) return card({ eyebrow: 'All maps', title: 'Your deaths everywhere' }, empty('No deaths with a replay for this tank and result.'));
-  const bars = (rows, cls, label) => rows?.length ? [el('div', { class: 'eyebrow sub' }, label), hbars(rows.map(r => ({ label: r.name, value: r.deaths, text: `${r.deaths} · ${pct(r.deaths / s.deaths)}`, cls,
-    tip: [r.name, `${plural(r.deaths, 'death')}, ${pct(r.deaths / s.deaths)} of ${s.deaths}`] })), { max: Math.max(...rows.map(r => r.deaths), 1) })] : null;
+  // "Unknown" buckets (deaths the replay can't place) are drawn muted, so the rows still add up to the total.
+  const unknown = r => /^unknown$/i.test(r.name ?? '');
+  const bars = (rows, cls, label) => rows?.length ? [el('div', { class: 'eyebrow sub' }, label), hbars(rows.map(r => ({ label: r.name, value: r.deaths, text: `${r.deaths} · ${pct(r.deaths / s.deaths)}`, cls: unknown(r) ? 'dim' : cls,
+    tip: [r.name, `${plural(r.deaths, 'death')}, ${pct(r.deaths / s.deaths)} of ${s.deaths}`, ...(unknown(r) ? ['Not known for these deaths'] : [])] })), { max: Math.max(...rows.map(r => r.deaths), 1) })] : null;
   const phase = (s.by_phase ?? []).reduce((a, b) => b.deaths > (a?.deaths ?? -1) ? b : a, null);
   return card({ eyebrow: 'All maps', title: 'Your deaths everywhere',
     summary: `${plural(s.deaths, 'death')} with a replay${phase?.deaths ? `; most in the ${phase.name.toLowerCase()}` : ''}${s.avg_gap_m != null ? `. On average your nearest teammate was ${num(s.avg_gap_m)} m away` : ''}.${few(s.deaths) ? ' Few deaths, so these are hints.' : ''}` },

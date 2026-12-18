@@ -93,7 +93,10 @@ export default async function overview() {
       el('span', { class: 'focus-sub' }, `${bestBuild.tankName} · ${bestBuild.source} · ${rateText(bestBuild.record)} · n=${h.n}`,
         p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null, few(h.n) ? el('span', { class: 'few' }, 'few games') : null));
   })() : null;
-  const focus = c?.focus?.length || buildCard ? el('div', { class: 'focus-grid' }, buildCard, (c?.focus ?? []).map(f => {
+  // An even grid: up to 6 across on wide windows, 3 or 2 below, never a lone tile on a row.
+  const tiles = (buildCard ? 1 : 0) + Math.min(c?.focus?.length ?? 0, buildCard ? 5 : 6);
+  const shape = ['focus-grid', tiles % 2 && 'odd', tiles === 4 ? 'n4' : tiles % 3 ? `rem-${tiles % 3}` : null].filter(Boolean).join(' ');
+  const focus = tiles ? el('div', { class: shape, style: `--wide:${Math.min(6, tiles)}` }, buildCard, (c?.focus ?? []).slice(0, buildCard ? 5 : 6).map(f => {
     const p = f.impact == null ? null : Math.round(f.impact * 100), row = rowOf(f);
     return el('button', { class: `focus kind-${f.kind}`, type: 'button', onclick: () => drill(f.kind, f.key), title: `Open ${f.name}` },
       el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPH[f.kind]), el('span', { class: 'eyebrow' }, f.title)),

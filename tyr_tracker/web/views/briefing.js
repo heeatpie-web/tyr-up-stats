@@ -25,7 +25,7 @@ export default async function briefing({ map, tank } = {}) {
     el('section', { class: 'card brief-head' },
       el('div', { class: 'eyebrow' }, 'Briefing'), el('h1', {}, map),
       el('p', { class: 'summary' }, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
-      b.lines.length ? el('div', { class: 'findings' }, b.lines.map((text, i) => el('div', { class: 'finding tone-info' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, String(i + 1)), el('p', {}, text))))
+      b.lines.length ? el('div', { class: 'findings' }, b.lines.map(plain).map((text, i) => el('div', { class: 'finding tone-info' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, String(i + 1)), el('p', {}, text))))
         : empty('Nothing to brief yet.', 'Play this map a few times with replays on.'),
       b.build ? el('div', { class: 'tools', style: 'margin-top:16px' }, el('button', { class: 'act main', type: 'button', onclick: () => copy(b.build.code) }, `Copy ${b.build.name}`))
         : b.tank ? note(`No build pick yet: none of your ${b.tank_name} builds has 3 games with a result. Matches are put on a build by HUD reading, by the build you last exported in Tyr, or by the main talent when only one of your builds has it.`) : null),
@@ -34,9 +34,9 @@ export default async function briefing({ map, tank } = {}) {
         summary: `From every ${b.tank_name} in your replays on ${map}: ${plural(pos.matches, 'match', 'matches')}, ${plural(pos.players, 'driver')}. Squares in your team's colour dealt more damage than they took a minute; the enemy colour took more. Only squares with at least a minute of driving count.` },
       b.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so squares may be off by up to half a square.') : null,
       el('div', { class: 'two' }, canvas ?? empty('No minimap for this map yet.'),
-        pos.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Minutes', num: true, cell: s => s.minutes }, { head: 'Dealt a min', num: true, cell: s => num(s.dealt_per_min) },
-          { head: 'Taken a min', num: true, cell: s => num(s.taken_per_min) }, { head: 'Deaths', num: true, cell: s => s.deaths }], pos.squares, { dense: true })
-          : empty(`Not enough ${b.tank_name} driving on ${map} yet.`))) : null,
+        pos.squares.length < 3 ? empty('Not enough replays on this map yet.', pos.squares.length ? `Only ${plural(pos.squares.length, 'square')} with a minute or more of ${b.tank_name} driving so far. A list needs at least 3 to compare.` : `No square has a minute of ${b.tank_name} driving yet.`)
+          : table([{ head: 'Square', cell: s => s.square }, { head: 'Minutes', num: true, cell: s => s.minutes }, { head: 'Dealt a min', num: true, cell: s => num(s.dealt_per_min) },
+          { head: 'Taken a min', num: true, cell: s => num(s.taken_per_min) }, { head: 'Deaths', num: true, cell: s => s.deaths }], pos.squares, { dense: true }))) : null,
       card({ eyebrow: 'Tank pick', title: 'Your tanks here', summary: 'Click a tank to brief it for this map.' },
         rangeRows(b.tanks.map(t => ({ label: t.name, r: t, sub: `${num(t.damage)} dmg`, open: () => show('briefing', { map, tank: t.key }) })), { base, empty: 'None yet.' })),
       card({ eyebrow: 'Threats', title: 'Where and what kills you', summary: `${plural(b.deaths, 'death')} here in replays.` },
@@ -48,3 +48,6 @@ export default async function briefing({ map, tank } = {}) {
         b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
     draw];
 }
+
+// The briefing's lines say "60% adjusted"; say what that means instead.
+const plain = text => String(text).replace(/(\d+%) adjusted/g, '$1 after allowing for few games');

@@ -1,5 +1,5 @@
 // Settings, grouped: player, look, sound, community, suggestions, performance, app, importing.
-import { el, get, post, state, show, doing, toast, desktop, num, day, games } from '../core.js';
+import { el, get, post, state, show, doing, toast, desktop, num, day, games, plural } from '../core.js';
 import { card, empty, note } from '../ui.js';
 import { replayWarning, replayNote } from './overview.js';
 
@@ -60,22 +60,38 @@ export default async function settings() {
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', type: 'button', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
           el('button', { class: 'act', type: 'button', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
           el('button', { class: 'act', type: 'button', onclick: doing(() => desktop.checkForUpdate()) }, 'Check for updates'), state.updateLabel)) : null,
-      importing(h),
+      importing(h, app),
       card({ eyebrow: 'About', title: 'About', id: 'set-about' },
         el('p', {}, `Tyr Up Stats ${s.version}. Game data version ${s.game_data ?? 'unknown'}.${state.data?.last_check ? ` Last looked for new matches ${day(state.data.last_check)}.` : ''}`),
         el('p', {}, 'Your stats stay on this PC. Game data and images belong to Stoke Games and are used under their GameData licence. Stoke Games doesn\'t make or endorse this app.'))))];
 }
 
-function importing(h) {
+// What the HUD reader has done: desktop.get().hud = {reads, last_read_at, last_attempt_at, last_result}.
+function hudLine(app) {
+  if (!app) return null;
+  const hud = app.hud, time = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const when = ms => { const t = new Date(ms), today = new Date().toDateString() === t.toDateString(); return today ? time(ms) : `${day(ms)}`; };
+  let text, tone = 'info';
+  if (!app.readHud) text = 'Loadout reading is off. Turn on "Read my build from the HUD" above to count matches toward the build you really used.';
+  else if (!hud) return null;
+  else if (hud.reads && hud.last_read_at) text = `Loadout reading: ${plural(hud.reads, 'read')} since the app started, the last during your match at ${when(hud.last_read_at)}.`;
+  else text = 'Waiting for your next match (reads only while you\'re in a match).';
+  const tried = hud?.last_attempt_at && hud.last_result && hud.last_result !== 'read'
+    ? `Last try at ${when(hud.last_attempt_at)}: ${String(hud.last_result).replace(/\.$/, '')}.` : null;
+  if (tried && app.readHud) tone = 'warn';
+  return el('div', { class: `finding tone-${tone} hud-status` }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '◉'), el('p', {}, text, tried ? el('small', {}, tried) : null));
+}
+
+function importing(h, app) {
   const problems = [
     !h.tyr_folder && 'Tyr\'s replay folder wasn\'t found. Start Tyr once, and turn on replay saving in its settings if it\'s off.',
     h.waiting && `${h.waiting} copied ${h.waiting === 1 ? 'replay is' : 'replays are'} waiting to be read. That happens after Tyr closes if "Wait for Tyr to close" is on.`,
     h.failed.length && `${h.failed.length} ${h.failed.length === 1 ? 'replay' : 'replays'} couldn't be read. Usually a game patch changed the replay format; an app update fixes it.`,
-    h.missing_copy && `${h.missing_copy} read ${h.missing_copy === 1 ? 'replay has' : 'replays have'} no copy in the data folder, so they can't be read again after an update.`,
+    h.missing_copy > 0 && `${h.missing_copy} read ${h.missing_copy === 1 ? 'replay has' : 'replays have'} no copy in the data folder, so they can't be read again after an update.`,
   ].filter(Boolean);
   const line = (label, value) => el('tr', {}, el('td', {}, label), el('td', { class: 'num' }, value));
   return card({ eyebrow: 'Importing', title: 'Importing', id: 'set-importing', summary: problems.length ? 'Something needs a look.' : 'Working. Every replay Tyr saved has been copied and read.' },
-    replayWarning(h), replayNote(h),
+    replayWarning(h), replayNote(h), hudLine(app),
     problems.length ? el('div', { class: 'findings' }, problems.map(text => el('div', { class: 'finding tone-warn' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '!'), el('p', {}, text)))) : null,
     el('table', { class: 'dense' }, el('tbody', {},
       line('Replays in Tyr\'s folder now', h.tyr_folder ? `${num(h.in_game_folder)}${h.newest_in_game ? `, newest ${day(h.newest_in_game)}` : ''}` : 'folder not found'),

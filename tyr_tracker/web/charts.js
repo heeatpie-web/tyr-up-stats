@@ -218,6 +218,25 @@ export function hbars(rows, { max, empty: none = 'Nothing yet.' } = {}) {
     el('span', { class: 'hb-value' }, r.text ?? String(r.value)))));
 }
 
+// Bars that grow left or right from 50%, for win rates: rows [{label, value (0..1), text, n, tip, open, few}].
+// The scale is symmetric around 50%, wide enough for the furthest rate (at least ±10 points).
+export function centerBars(rows, { empty: none = 'Nothing yet.', span } = {}) {
+  if (!rows.length) return el('div', { class: 'empty' }, el('b', {}, none));
+  const reach = span ?? Math.max(0.1, Math.ceil(Math.max(...rows.map(r => Math.abs((r.value ?? .5) - .5))) * 20) / 20);
+  const at = v => 50 + (Math.max(-reach, Math.min(reach, v - .5)) / reach) * 50;
+  return el('div', { class: 'cbars' },
+    el('div', { class: 'cb-axis', 'aria-hidden': 'true' }, el('span', {}), el('span', { class: 'cb-ticks' },
+      el('small', { style: 'left:0' }, `${Math.round((.5 - reach) * 100)}%`), el('small', { style: 'left:50%' }, '50%'), el('small', { style: 'left:100%' }, `${Math.round((.5 + reach) * 100)}%`)), el('span', {})),
+    rows.map(r => {
+      const x = at(r.value), up = r.value >= .5;
+      return el('div', { class: 'cbar' + (r.few ? ' is-few' : '') + (r.open ? ' clickable' : ''), ...(r.open ? { tabindex: 0, role: 'button' } : {}), ...tipOn(r.tip ?? [r.label, r.text], r.open) },
+        el('span', { class: 'hb-label' }, r.label),
+        el('span', { class: 'cb-track' }, el('i', { class: 'cb-mid' }),
+          el('i', { class: `cb-bar ${up ? 'up f-win' : 'down f-loss'}`, style: `left:${Math.min(50, x)}%;width:${Math.max(0.6, Math.abs(x - 50))}%` })),
+        el('span', { class: 'hb-value' }, el('b', {}, r.text), r.n != null ? el('small', {}, `n=${typeof r.n === 'number' ? r.n.toLocaleString() : r.n}`) : null));
+    }));
+}
+
 // Two-sided bars: one measure to the left, another to the right (killed you / you killed).
 export function divergingBars(rows, { left, right }) {
   const top = Math.max(1, ...rows.flatMap(r => [r.left, r.right]));

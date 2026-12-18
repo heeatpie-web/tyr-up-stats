@@ -42,7 +42,7 @@ async function main() {
     await page.waitForFunction(n => !document.querySelector('main .tools')?.textContent.includes(`${n} of ${n} `), all);
     step('filters narrow the record');
     await page.click('nav [data-view=matches]');
-    await page.waitForFunction(n => document.querySelectorAll('tbody tr').length === n, all);
+    await page.waitForFunction(n => document.querySelectorAll('tbody tr:not(.group-row)').length === n, all);  // session headers aren't matches
     step('filters stay off the matches page');
     const replay = page.locator('tr.link').first();
     if (await replay.count()) { await replay.click(); await page.waitForSelector('canvas'); await page.click('button:has-text("Play")'); await page.waitForTimeout(1000); await page.click('button:has-text("Pause")'); assert.notEqual(await page.inputValue('input[type=range]'), '0'); await shot('match'); step('match playback moves'); }

@@ -4,6 +4,7 @@ from . import analytics, builds, gamedata, tanks, tips
 from .analytics import REAL_MATCH, square, summarise, time_spent
 
 ENOUGH = 3  # games before a tank or square is worth naming
+BUILD_ENOUGH = 5  # a build needs more: the Builds page ranks from five games
 
 
 def _pct(value):
@@ -35,11 +36,11 @@ def pick(games, every):
     here = best(games)
     if here:
         score, n, key, name = here
-        return {"tank": key, "name": name, "why": f"your best record on this map ({_pct(score)} adjusted, {n} games with a result)"}
+        return {"tank": key, "name": name, "why": f"your best record on this map ({_pct(score)} after allowing for few games, {n} games with a result)"}
     anywhere = best(every)
     if anywhere:
         score, n, key, name = anywhere
-        return {"tank": key, "name": name, "why": f"not enough games here yet, so your best record anywhere ({_pct(score)} adjusted, {n} games)"}
+        return {"tank": key, "name": name, "why": f"not enough games here yet, so your best record anywhere ({_pct(score)} after allowing for few games, {n} games)"}
     usual = gamedata.community()
     if usual:
         key = max(usual, key=lambda k: usual[k]["winrate"])
@@ -49,21 +50,21 @@ def pick(games, every):
 
 def build_pick(store, me, map_name, tank):
     """Which saved build to bring: the best record on this map, else anywhere.
-    A build needs ENOUGH counted games with a result."""
+    A build needs BUILD_ENOUGH counted games with a result."""
     every = analytics.all_games(store.db, me)
     for where, games in (("on this map", analytics.keep(every, map_name=map_name)), ("overall", every)):
         rows = [b for b in builds.saved(store, me, games, summarise) if b["tank"] == tank and b["record"]]
-        scored = [(s, n, b) for b in rows for s, n in [_smoothed_record(b["record"]) or (None, 0)] if s is not None]
+        scored = [(s, n, b) for b in rows for s, n in [_smoothed_record(b["record"], BUILD_ENOUGH) or (None, 0)] if s is not None]
         if scored:
             score, n, best = max(scored, key=lambda x: (x[0], x[1]))
             return {"id": best["id"], "name": best["name"], "code": best["code"],
-                    "why": f"best record {where} of your saved {tanks.display_name(tank)} builds ({_pct(score)} adjusted, {n} games with a result)"}
+                    "why": f"best record {where} of your saved {tanks.display_name(tank)} builds ({_pct(score)} after allowing for few games, {n} games with a result)"}
     return None
 
 
-def _smoothed_record(record):
+def _smoothed_record(record, least=ENOUGH):
     known = record["games"] - record.get("unknown", 0)
-    if known < ENOUGH:
+    if known < least:
         return None
     return (record["wins"] + 1) / (known + 2), known
 

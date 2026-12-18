@@ -118,11 +118,13 @@ export const tipOn = (text, open) => ({
 export function table(columns, rows, options = {}) {
   return el('div', { class: 'scroll' }, el('table', { class: options.dense ? 'dense' : null },
     el('thead', {}, el('tr', {}, columns.map(c => el('th', { class: c.num ? 'num' : c.cls, scope: 'col' }, c.head)))),
-    el('tbody', {}, rows.map(r => {
+    el('tbody', {}, rows.map((r, i) => {
+      const group = options.before?.(r, i);
       const open = options.open && (options.can?.(r) ?? true) && (() => options.open(r));
-      return el('tr', { class: [options.mark?.(r) && 'me', open && 'link', options.rowClass?.(r)].filter(Boolean).join(' ') || null, tabindex: open && 0,
+      const row = el('tr', { class: [options.mark?.(r) && 'me', open && 'link', options.rowClass?.(r)].filter(Boolean).join(' ') || null, tabindex: open && 0,
         ...(open && { onclick: open, onkeydown: e => { if (e.key === 'Enter') open(); } }) },
         columns.map(c => el('td', { class: c.num ? 'num' : c.cls }, c.cell(r))));
+      return group ? [el('tr', { class: 'group-row' }, el('td', { colspan: columns.length }, group)), row] : row;
     }))));
 }
 
@@ -137,7 +139,9 @@ export async function copy(code) {
 // toward your overall rate by PULL games, like the overview's focus cards, so three lucky
 // games don't beat thirty good ones. Saved builds and replay loadouts you never saved
 // share one list; only builds with at least one counted game are ranked.
-export const PULL = 8, MIN_GAMES = 3;
+// A replay loadout's label starts with its tank ("Helio · …"); drop that where a Tank column says it.
+export const dropTank = (label, tank) => label && tank && label.startsWith(`${tank} · `) ? label.slice(tank.length + 3) : label;
+export const PULL = 8, MIN_GAMES = 5;  // a build needs this many games to be crowned
 const ORIGIN = s => s?.startsWith('Tyr Competitive Discord') ? 'Competitive Discord' : s?.startsWith('Tyr Discord') ? 'Tyr Discord' : 'Mine';
 export function rankBuilds(mine, replay, { base, games: played = [], tankName = k => k } = {}) {
   const byMatch = new Map(played.map(g => [g.match_id, g]));
@@ -154,7 +158,7 @@ export function rankBuilds(mine, replay, { base, games: played = [], tankName = 
     ...(mine ?? []).filter(x => x.record?.games).map(x => ({ kind: 'saved', id: x.id, tank: x.tank, tankName: tankName(x.tank), name: x.name || x.detail?.name || 'Unnamed build',
       source: ORIGIN(x.source), record: x.record, code: x.code, map: bestMap(x.match_ids), raw: x })),
     ...(replay ?? []).filter(x => x.record?.games).map(x => ({ kind: 'replay', tank: x.tank, tankName: x.tank_name ?? tankName(x.tank),
-      name: [x.keystone?.name ?? 'No keystone', ...(x.components ?? []).map(c => c.name)].join(' + '), source: 'Not saved', record: x.record, code: null, map: bestMap(x.match_ids), raw: x })),
+      name: dropTank(x.label, x.tank_name ?? tankName(x.tank)) || [x.keystone?.name ?? 'No keystone', ...(x.components ?? []).map(c => c.name)].join(' + '), source: 'Not saved', record: x.record, code: x.code ?? null, map: bestMap(x.match_ids), raw: x })),
   ].map(r => {
     const h = honest(r.record);
     return { ...r, n: h.n, mid: h.mid, score: h.mid == null ? -1 : base == null ? h.mid : (h.mid * h.n + base * PULL) / (h.n + PULL) };

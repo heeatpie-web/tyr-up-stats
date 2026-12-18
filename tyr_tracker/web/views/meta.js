@@ -1,7 +1,7 @@
 // Community data: tank win rates and popular builds from TyrStats, map sides, patch notes.
 import { el, get, post, state, show, doing, toast, copy, picture, getCatalog, num, pct, date, ago, games, plural } from '../core.js';
 import { card, picker, empty, note, tile, segmented } from '../ui.js';
-import { hbars, legend, tableView } from '../charts.js';
+import { centerBars, legend, tableView } from '../charts.js';
 
 const view = { map: '', tank: '', sort: 'rate' };
 
@@ -21,9 +21,12 @@ export default async function meta() {
   if (view.map && !maps.includes(view.map)) view.map = '';
   const rows = (view.map ? c.tanks.by_map[view.map] : c.tanks.overall) ?? [];
   const sorted = [...rows].filter(r => r.win_rate != null).sort((a, b) => view.sort === 'rate' ? b.win_rate - a.win_rate : b.games - a.games);
-  const ofTank = c.builds.filter(b => b.tank === (view.tank || c.builds[0]?.tank)).sort((a, b) => a.rank - b.rank);
   const buildTanks = [...new Set(c.builds.map(b => b.tank))];
   if (view.tank && !buildTanks.includes(view.tank)) view.tank = '';
+  // Opens on the tank you play most that has popular builds.
+  const yours = [...(state.data?.tanks ?? [])].sort((a, b) => (b.games ?? 0) - (a.games ?? 0)).map(t => t.key).find(k => buildTanks.includes(k));
+  view.tank ||= yours ?? buildTanks[0] ?? '';
+  const ofTank = c.builds.filter(b => b.tank === view.tank).sort((a, b) => a.rank - b.rank);
   const again = () => show('meta');
   const known = (kind, key) => catalog[kind]?.[key] ?? { name: key };
 
@@ -34,16 +37,16 @@ export default async function meta() {
         tile('Tanks rated', String(c.tanks?.overall?.length ?? 0), view.map ? `on ${view.map}` : 'across all maps'),
         tile('Popular builds', String(c.builds.length), c.builds_checked_at ? `checked ${ago(c.builds_checked_at)}` : 'from TyrStats')),
       card({ eyebrow: 'Tank win rates', title: view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
-        summary: 'From matches other players uploaded to TyrStats, not just yours. The number after each bar is games behind it; few games make a rate jumpy.',
+        summary: 'From matches other players uploaded to TyrStats, not just yours. Bars grow from an even 50%: right wins more, left wins less. n is games behind each rate; under 50 is drawn faint.',
         actions: [picker('Map', [{ key: '', name: 'All maps' }, ...maps.map(m => ({ key: m, name: m }))], view.map, v => { view.map = v; again(); }),
           segmented('Sort by', [['rate', 'Win rate'], ['games', 'Games']], view.sort, v => { view.sort = v; again(); }, { small: true })] },
-      sorted.length ? [legend([['ally', 'Win rate'], ['ink', '50%', 'line']]), el('div', { class: 'meta-bars' }, hbars(sorted.map(r => ({ label: r.name ?? tankName(r.tank), value: r.win_rate, text: `${pct(r.win_rate)} · ${num(r.games)}`, cls: r.games < 50 ? 'dim' : 'ally',
-        tip: [r.name ?? tankName(r.tank), `${pct(r.win_rate)} won over ${games(r.games)}`, `${num(r.avg_damage)} damage on average (median ${num(r.median_damage)})`, `${num(r.avg_blocked)} blocked, ${num(r.avg_assist)} assist, ${r.avg_kills?.toFixed?.(1) ?? '–'} kills`, ...(r.games < 50 ? ['Under 50 games'] : [])] })), { max: 1 }))]
+      sorted.length ? [legend([['win', 'Wins more than half'], ['loss', 'Wins less than half'], ['ink', '50%', 'line']]), centerBars(sorted.map(r => ({ label: r.name ?? tankName(r.tank), value: r.win_rate, text: pct(r.win_rate), n: r.games, few: r.games < 50,
+        tip: [r.name ?? tankName(r.tank), `${pct(r.win_rate)} won over ${games(r.games)}`, `${pointsFrom50(r.win_rate)} from an even 50%`, `${num(r.avg_damage)} damage on average (median ${num(r.median_damage)})`, `${num(r.avg_blocked)} blocked, ${num(r.avg_assist)} assist, ${r.avg_kills?.toFixed?.(1) ?? '–'} kills`, ...(r.games < 50 ? ['Under 50 games, so this rate is jumpy'] : [])] })))]
         : empty(view.map ? 'No tank win rates for this map yet.' : 'TyrStats win rates aren\'t fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'They arrive in the background with the next fetch.'),
       tableView([{ head: 'Tank', cell: r => r.name ?? tankName(r.tank) }, { head: 'Games', num: true, cell: r => num(r.games) }, { head: 'Win rate', num: true, cell: r => pct(r.win_rate) },
         { head: 'Damage', num: true, cell: r => num(r.avg_damage) }, { head: 'Blocked', num: true, cell: r => num(r.avg_blocked) }, { head: 'Assist', num: true, cell: r => num(r.avg_assist) }], sorted), credit),
       card({ eyebrow: 'Builds', title: 'Popular builds', cls: 'span-2', summary: 'What other players run most on each tank. Share is of that tank\'s players.',
-        actions: buildTanks.length ? picker('Tank', buildTanks.map(t => ({ key: t, name: tankName(t) })), view.tank || buildTanks[0], v => { view.tank = v; again(); }) : null },
+        actions: buildTanks.length ? picker('Tank', buildTanks.map(t => ({ key: t, name: tankName(t) })), view.tank, v => { view.tank = v; again(); }) : null },
       ofTank.length ? el('div', { class: 'meta-builds' }, ofTank.map(b => el('div', { class: 'meta-build' },
         el('div', { class: 'mb-rank' }, `#${b.rank}`),
         el('div', { class: 'mb-main' }, el('div', { class: 'chips' }, b.components.map(k => { const x = known('components', k); return el('span', { class: 'chip', title: x.text }, picture('components', x.id), x.name); }),
@@ -51,13 +54,23 @@ export default async function meta() {
         b.talents?.length ? el('small', {}, b.talents.slice(0, 6).map(t => `${catalog.talents[t.key]?.name ?? t.key} ${t.points}`).join(' · ')) : null),
         el('div', { class: 'mb-share' }, el('b', {}, pct(b.share)), el('small', {}, `${plural(b.players, 'player')} of ${num(b.tank_players)}`), el('span', { class: 'meter' }, el('i', { style: `width:${(b.share ?? 0) * 100}%` }))),
         b.code ? el('button', { class: 'act', type: 'button', onclick: () => copy(b.code) }, 'Copy code') : el('span', { class: 'note' }, 'No code')))) : empty('No popular builds fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : null), credit),
-      c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: 'How often the upper and lower spawn win on each map, from TyrStats uploads.' },
-        el('div', { class: 'sides' }, c.sides.map(s => el('div', { class: 'side-row', title: `${s.map}: upper ${pct(s.upper_rate)} over ${s.upper_known}, lower ${pct(s.lower_rate)} over ${s.lower_known}` },
-          el('span', {}, s.map), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${(s.upper_rate ?? .5) * 100}%` }), el('i', { class: 'f-enemy' })),
-          el('small', {}, `${pct(s.upper_rate)} / ${pct(s.lower_rate)}`)))), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
+      c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: 'How often the upper and lower spawn win on each map, from TyrStats uploads. n is games with a known winner on that side.' },
+        el('div', { class: 'sides' }, c.sides.map(sideRow)), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
       card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null },
         c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
           el('summary', {}, el('b', {}, n.title), el('small', {}, date(n.date * 1000))),
           el('div', { class: 'news-body' }, n.paragraphs.map(p => p.startsWith('• ') ? el('p', { class: 'bullet' }, p.slice(2)) : el('p', {}, p)))))) : empty('No patch notes fetched yet.'))),
     c.warnings?.length ? note(c.warnings.join(' ')) : null];
+}
+
+const pointsFrom50 = v => { const p = Math.round((v - .5) * 100); return p === 0 ? '±0 pts' : `${p > 0 ? '+' : '−'}${Math.abs(p)} pts`; };
+
+// One map's spawn sides: a split bar with n per side, or "no games yet".
+function sideRow(s) {
+  const up = s.upper_known ?? 0, low = s.lower_known ?? 0;
+  if (!up && !low) return el('div', { class: 'side-row empty-side' }, el('span', {}, s.map), el('span', { class: 'none' }, 'No games yet'), el('small', {}, 'n=0'));
+  const share = s.upper_rate ?? (s.lower_rate != null ? 1 - s.lower_rate : .5);
+  return el('div', { class: 'side-row', title: `${s.map}: upper ${pct(s.upper_rate)} over ${games(up)}, lower ${pct(s.lower_rate)} over ${games(low)}` },
+    el('span', {}, s.map), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${share * 100}%` }), el('i', { class: 'f-enemy' })),
+    el('small', {}, `${pct(s.upper_rate)} `, el('span', { class: 'n' }, `n=${num(up)}`), ` / ${pct(s.lower_rate)} `, el('span', { class: 'n' }, `n=${num(low)}`)));
 }

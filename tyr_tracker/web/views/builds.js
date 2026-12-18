@@ -1,5 +1,5 @@
 // Saved builds, adding them from codes, the build maker, and what works on each tank.
-import { el, get, post, state, show, toast, doing, copy, picture, getCatalog, games, num, pct, rateText, table, honest, rankBuilds, MIN_GAMES, sampleText, few, points, pointsText, plural, date } from '../core.js';
+import { el, get, post, dropTank, state, show, toast, doing, copy, picture, getCatalog, games, num, pct, rateText, table, honest, rankBuilds, MIN_GAMES, sampleText, few, points, pointsText, plural, date } from '../core.js';
 import { card, picker, empty, note, rateLine } from '../ui.js';
 import { rangeRows, rangeDot } from '../charts.js';
 
@@ -114,25 +114,46 @@ function savedBuild(x, again, catalog) {
     d.problems.length ? el('p', { class: 'problem', style: 'grid-column:1/-1' }, d.problems.join('. ') + '.') : null);
 }
 
-// Every build you've played, all tanks, best first by evidence.
+// Every build you've played, all tanks, best first by evidence. Only builds with
+// MIN_GAMES or more are ranked; the rest wait below a divider, muted.
+const COUNTS = 'A match counts for a build when its replay shows exactly that build\'s talents, or when the app read your loadout on screen.';
+const NO_CODE = 'Talent points aren\'t in replays; save it in Tyr and export to add it here.';
+
+// An unsaved loadout with a code: copy it, then add it the same way pasted codes are added.
+const saveCode = code => doing(async e => {
+  e?.stopPropagation?.();
+  await copy(code);
+  const r = await post('/api/builds/add', { text: code });
+  if (r.errors?.length && !r.added && !r.repeated) throw new Error(r.errors[0]);
+  toast(r.added ? 'Saved as a build. The code is on your clipboard too.' : 'That build is already saved.');
+  await show('builds');
+});
+
 function rankedCard(rows, base, tank) {
   if (!rows.length) return card({ eyebrow: 'Ranking', title: 'Your builds' },
-    empty('No build has a counted match yet.', 'Play with a saved build, or let replays show your loadout, and builds are ranked here.'));
-  const top = rows.find(r => r.n >= MIN_GAMES);
+    empty('No build has a counted match yet.', 'Play with a saved build, or let replays show your loadout, and builds are ranked here.'), note(COUNTS));
+  const ranked = rows.filter(r => r.n >= MIN_GAMES), waiting = rows.filter(r => r.n < MIN_GAMES).sort((a, b) => b.n - a.n || b.score - a.score);
+  const list = [...ranked, ...waiting], top = ranked[0];
   const stop = work => e => { e.stopPropagation(); work(); };
+  const action = r => r.code ? (r.kind === 'replay' ? el('button', { class: 'act small', type: 'button', onclick: saveCode(r.code) }, 'Save as build')
+    : el('button', { class: 'act small', type: 'button', onclick: stop(() => copy(r.code)) }, 'Copy'))
+    : r.kind === 'replay' ? el('span', { class: 'note-inline', title: NO_CODE }, 'No code') : null;
   return card({ eyebrow: 'Ranking', title: 'Your builds',
-    summary: `${top ? `${top.name} on ${top.tankName} leads. ` : ''}Ranked by evidence: each win rate is pulled toward your overall rate by a few games, so a build needs games to rank high. Click a row for that tank.` },
-  table([
-    { head: '#', num: true, cell: r => String(rows.indexOf(r) + 1) },
-    { head: 'Build', cell: r => el('span', { class: 'build-name' }, el('b', {}, r.name), el('span', { class: 'src-tag ' + (r.kind === 'replay' ? 'unsaved' : '') }, r.source)) },
+    summary: `${top ? `${top.name} on ${top.tankName} leads. ` : `No build has ${MIN_GAMES} games yet, so none is crowned. `}Ranked by evidence: each win rate is pulled toward your overall rate by a few games, and a build needs ${MIN_GAMES} games to be ranked. Click a row for that tank.` },
+  note(COUNTS),
+  el('div', { class: 'ranked' }, table([
+    { head: '#', num: true, cell: r => r.n >= MIN_GAMES ? String(ranked.indexOf(r) + 1) : '–' },
+    { head: 'Build', cell: r => el('span', { class: 'build-name' }, el('b', { title: r.name }, r.name),
+      el('span', { class: 'src-tag ' + (r.kind === 'replay' ? 'unsaved' : '') }, r.source)) },
     { head: 'Tank', cell: r => r.tankName },
     { head: 'Record', cell: r => rateLine(r.record, base) },
     { head: 'Damage', num: true, cell: r => num(r.record.damage) },
     { head: 'Best map', cell: r => r.map ? `${r.map.name} (${r.map.wins}/${r.map.games})` : '–' },
-    { head: '', cell: r => r.code ? el('button', { class: 'act small', type: 'button', onclick: stop(() => copy(r.code)) }, 'Copy')
-      : el('button', { class: 'act small', type: 'button', disabled: true, title: 'Not saved, so there is no build code. Save it from Tyr\'s loadout screen.' }, 'Copy') }],
-  rows, { open: r => show('builds', r.tank), mark: r => r.tank === tank && r.kind === 'saved' && r.raw.in_use }),
-  note('Best map is the map with the highest win rate over 2 or more games with that build (wins/games). Saved builds show it once their matches are listed by the app.'));
+    { head: '', cell: action }],
+  list, { open: r => show('builds', r.tank), mark: r => r.tank === tank && r.kind === 'saved' && r.raw.in_use, rowClass: r => r.n < MIN_GAMES ? 'muted' : null,
+    before: (r, i) => waiting.length && i === ranked.length ? el('span', { class: 'divider' }, 'Not enough games yet', el('small', {}, `fewer than ${MIN_GAMES} games each, so not ranked`)) : null })),
+  note('Best map is the map with the highest win rate over 2 or more games with that build (wins/games). Saved builds show it once their matches are listed by the app.',
+    rows.some(r => r.kind === 'replay' && !r.code) ? ` Unsaved loadouts have no code: ${NO_CODE.charAt(0).toLowerCase()}${NO_CODE.slice(1)}` : ''));
 }
 
 // Loadouts your replays show that no saved build has.
@@ -141,10 +162,11 @@ function unsavedCard(list, tank, tankName) {
   if (!here.length) return null;
   const chips = items => items.map(x => el('span', { class: 'chip' }, x.name));
   return card({ eyebrow: 'From replays', title: 'Loadouts you played but haven\'t saved', cls: 'span-2',
-    summary: `Your ${tankName(tank)} replays show these talent sets, which none of your saved builds have. There's no code for them: save the build from Tyr's loadout screen to copy it.` },
+    summary: `Your ${tankName(tank)} replays show these talent sets, which none of your saved builds have.${here.some(x => !x.code) ? ` ${NO_CODE}` : ''}` },
   el('div', { class: 'loadouts' }, here.map(x => el('div', { class: 'loadout' },
-    el('div', { class: 'lo-head' }, el('b', {}, x.keystone?.name ?? 'No keystone'), rateLine(x.record), el('small', {}, x.last_played ? `last ${date(x.last_played)}` : '')),
+    el('div', { class: 'lo-head' }, el('b', {}, dropTank(x.label, tankName(tank)) || (x.keystone?.name ?? 'No keystone')), rateLine(x.record), el('small', {}, x.last_played ? `last ${date(x.last_played)}` : '')),
     el('div', { class: 'chips' }, chips(x.components ?? []), chips(x.shells ?? [])),
     el('details', {}, el('summary', {}, `${plural(x.talents.length, 'talent')}`), el('div', { class: 'chips', style: 'margin-top:8px' }, chips(x.talents))),
-    x.could_be?.length ? el('small', { class: 'note' }, `Could still be ${x.could_be.map(c => c.name).join(' or ')}: those have a talent a replay can't show.`) : null))));
+    x.could_be?.length ? el('small', { class: 'note' }, `Could still be ${x.could_be.map(c => c.name).join(' or ')}: those have a talent a replay can't show.`) : null,
+    x.code ? el('div', { class: 'tools' }, el('button', { class: 'act', type: 'button', onclick: saveCode(x.code) }, 'Save as build')) : null))));
 }
