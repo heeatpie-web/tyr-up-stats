@@ -355,6 +355,14 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
           : el('div', { class: 'empty' }, 'No players yet. They appear after the first imported match.')),
       el('section', {}, el('h2', {}, 'Colors'), el('div', { class: 'themes' }, THEMES.map(([key, title]) => el('button', { 'data-theme': key, 'aria-pressed': String(s.theme === key),
         onclick: doing(async () => { await post('/api/settings', { theme: key }); setTheme(key); await show('settings'); }) }, el('i'), el('span', {}, title))))),
+      el('section', {}, el('h2', {}, 'Sound'),
+        el('label', { class: 'row' }, el('span', {}, 'When a match is imported', el('small', {}, 'Plays a short tune: rising for a win, falling for a loss.')),
+          el('select', { 'aria-label': 'Match sound', onchange: doing(async e => { const r = await post('/api/settings', { sound: e.target.value }); sound = { sound: r.sound, volume: r.volume }; chime(true); }) },
+            [['chime', 'Chime'], ['soft', 'Soft'], ['off', 'Off']].map(([v, text]) => el('option', { value: v, selected: s.sound === v }, text)))),
+        el('label', { class: 'row' }, el('span', {}, 'Volume'),
+          el('input', { type: 'range', min: 0, max: 100, step: 5, value: s.volume, 'aria-label': 'Volume', onchange: doing(async e => {
+            const r = await post('/api/settings', { volume: +e.target.value }); sound = { sound: r.sound, volume: r.volume }; chime(false, true);
+          }) }))),
       el('section', {}, el('h2', {}, 'Suggestions'), el('label', { class: 'row' },
         el('span', {}, 'Games needed before suggesting a component', el('small', {}, 'Higher is more reliable. Lower gives suggestions sooner.')),
         el('input', { type: 'number', min: 1, max: 100, value: s.min_games, onchange: doing(async e => {
@@ -370,7 +378,7 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         tick('Start with Windows', 'Starts hidden in the tray, so no match is missed.', 'startWithWindows'),
         tick('Keep running when closed', 'Closing the window leaves the app importing in the tray.', 'keepRunning'),
         tick('Save builds I export', 'While on, checks the clipboard for Tyr build codes, so pressing Export in Tyr saves the build here and counts your next matches on that tank toward it. Anything else you copy is ignored.', 'pickUpBuilds'),
-        tick('Read my build from the HUD', 'While Tyr is running, looks at the shell and component icons on your HUD every 30 seconds, so each match counts toward the saved build you really used. Only the icon names are kept, never a picture.', 'readHud'),
+        tick('Read my build from the HUD', 'While Tyr is running, looks for the shell and component icons on your HUD every 30 seconds until it finds them, then every 4 minutes, so each match counts toward the saved build you really used. Only the icon names are kept, never a picture.', 'readHud'),
         tick('Update automatically', 'Downloads updates in the background and installs them when you quit.', 'autoUpdate'),
         el('div', { class: 'tools', style: 'margin:16px 0 0' }, el('button', { class: 'act', onclick: doing(() => desktop.openData()) }, 'Open data folder'),
           el('button', { class: 'act', onclick: doing(() => desktop.moveData()) }, 'Use another data folder'),
@@ -739,13 +747,33 @@ async function watchStatus() {
     badge.textContent = a ? (a.total > 1 ? `${a.text} (${a.number} of ${a.total})` : a.text) : s.last_check ? `Up to date · checked ${ago(s.last_check)}` : 'Starting…';
     badge.title = a?.since ? `Since ${day(a.since)}` : '';
     if (lastCount !== null && s.matches > lastCount) {
-      toast(s.matches - lastCount === 1 ? 'A new match was imported.' : `${s.matches - lastCount} new matches were imported.`);
+      const l = s.latest, n = s.matches - lastCount;
+      toast(l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${num(l.damage)} damage, ${l.kills ?? 0} kills` : ''}.${n > 1 ? ` ${n} new matches in all.` : ''}`
+        : n === 1 ? 'A new match was imported.' : `${n} new matches were imported.`);
+      chime(l?.won);
       const here = document.querySelector('nav [aria-current]')?.dataset.view;
       if (['record', 'insights', 'matches', 'deaths', 'people'].includes(here)) show(here);
     }
     lastCount = s.matches;
   } catch { /* the backend is restarting; try again next time */ }
   setTimeout(watchStatus, 4000);
+}
+// A short synthesised tune, so no sound file ships with the app: rising for a win,
+// falling for a loss, one note when the result isn't known.
+let sound = { sound: 'chime', volume: 60 }, audio;
+function chime(won, force) {
+  if (sound.sound === 'off' && !force) return;
+  try {
+    audio ??= new AudioContext();
+    const notes = won === true ? [523, 659, 784] : won === false ? [440, 370, 294] : [587];
+    const soft = sound.sound === 'soft', gain = (sound.volume / 100) * (soft ? 0.12 : 0.22);
+    notes.forEach((hz, i) => {
+      const at = audio.currentTime + i * 0.14, osc = audio.createOscillator(), env = audio.createGain();
+      osc.type = soft ? 'sine' : 'triangle'; osc.frequency.value = hz;
+      env.gain.setValueAtTime(0, at); env.gain.linearRampToValueAtTime(gain, at + 0.02); env.gain.exponentialRampToValueAtTime(0.0001, at + 0.5);
+      osc.connect(env).connect(audio.destination); osc.start(at); osc.stop(at + 0.55);
+    });
+  } catch { /* no audio device */ }
 }
 const ago = when => { const s = Math.max(0, (Date.now() - new Date(when)) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : day(when); };
 for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => show(b.dataset.view));
@@ -771,6 +799,6 @@ if (desktop?.feedbackPicture) {
     toast('Saved. Claude will read it next time you ask it to work on the app.');
   }));
 }
-setTheme((await get('/api/settings')).theme);
+{ const s = await get('/api/settings'); setTheme(s.theme); sound = { sound: s.sound, volume: s.volume }; }
 await show('record');
 watchStatus();

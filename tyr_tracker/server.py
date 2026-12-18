@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, buildcode, builds, gamedata, importer, insights, tips
+from . import __version__, analytics, briefing, buildcode, builds, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -40,7 +40,9 @@ MAP_FIT = {
 }
 
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
-SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_playing": "0", "check_every": "10"}
+SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_playing": "0", "check_every": "10",
+            "sound": "chime", "volume": "60"}
+SOUNDS = ("chime", "soft", "off")
 MAX_BODY = 200_000
 
 
@@ -49,7 +51,9 @@ def settings(store):
     return {"theme": found["theme"] if found["theme"] in THEMES else SETTINGS["theme"],
             "min_games": int(found["min_games"] or SETTINGS["min_games"]),
             "pause_while_playing": found["pause_while_playing"] == "1",
-            "check_every": int(found["check_every"] or SETTINGS["check_every"])}
+            "check_every": int(found["check_every"] or SETTINGS["check_every"]),
+            "sound": found["sound"] if found["sound"] in SOUNDS else SETTINGS["sound"],
+            "volume": int(found["volume"] or SETTINGS["volume"])}
 
 
 def answer(store, path, query, saved=None):
@@ -94,7 +98,7 @@ def answer(store, path, query, saved=None):
         except ValueError:
             activity = None
         return {"activity": activity, "last_check": store.setting("last_check"),
-                "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0]}
+                "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], "latest": latest(store, me)}
     if path == "/api/health":
         return health(store, saved)
     if path == "/api/insights":
@@ -121,6 +125,10 @@ def act(store, path, body):
             store.set_setting("pause_while_playing", "1" if body["pause_while_playing"] else "0")
         if body.get("check_every") in (10, 30, 60, 120):
             store.set_setting("check_every", str(body["check_every"]))
+        if body.get("sound") in SOUNDS:
+            store.set_setting("sound", body["sound"])
+        if type(body.get("volume")) is int and 0 <= body["volume"] <= 100:
+            store.set_setting("volume", str(body["volume"]))
         return settings(store)
     if path == "/api/me":
         if body.get("steam_id") not in {p["steam_id"] for p in store.people()}:
@@ -157,6 +165,17 @@ def act(store, path, body):
         builds.save_hud_read(store, body.get("at"), body.get("slots"))
         return {}
     return None
+
+
+def latest(store, me):
+    """Your newest real match, for the match-end sound and notice."""
+    if not me:
+        return None
+    row = store.db.execute(
+        "SELECT m.match_id, m.map, m.duration_s, p.tank, p.kills, p.damage, w.winner = p.team AS won"
+        " FROM matches m JOIN match_players p USING (match_id) JOIN match_winner w USING (match_id)"
+        f" WHERE p.steam_id = ? AND {analytics.REAL_MATCH} ORDER BY m.started_at DESC LIMIT 1", (me,)).fetchone()
+    return {**dict(row), "tank": tanks.display_name(row["tank"]), "won": None if row["won"] is None else bool(row["won"])} if row else None
 
 
 def health(store, saved=None):

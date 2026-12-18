@@ -10,7 +10,9 @@ const readline = require('node:readline');
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
-const HUD_EVERY = 30 * 1000;
+// Looks for the HUD every 30 s until it finds it, then rests: a loadout can't change
+// mid-match, so one good read every few minutes is plenty.
+const HUD_LOOK = 30 * 1000, HUD_REST = 4 * 60 * 1000, HUD_IDLE = 2 * 60 * 1000;
 const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, quitting = false, restarts = 0;
@@ -207,22 +209,28 @@ function match(bitmap, width, height, icons) {
   });
 }
 
+// Returns how long to wait before the next look.
 async function readHud() {
-  if (!config.readHud || !port || reading) return;
+  if (!config.readHud || !port || reading) return HUD_IDLE;
   reading = true;
   try {
-    if (!await tyrRunning()) return;
+    if (!await tyrRunning()) return HUD_IDLE;
     const display = screen.getPrimaryDisplay();
     const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
-    if (!hud.fits(size.width, size.height)) return;
+    if (!hud.fits(size.width, size.height)) return HUD_IDLE;
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
     const shot = (sources.find(s => s.display_id === String(display.id)) ?? sources[0])?.thumbnail;
-    if (!shot || shot.isEmpty()) return;
+    if (!shot || shot.isEmpty()) return HUD_LOOK;
     const { width, height } = shot.getSize();
     const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
-    if (!slots) return;
+    if (!slots) return HUD_LOOK;  // not in a match right now
     await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
-  } catch (error) { log(`hud: ${error.message}`); } finally { reading = false; }
+    return HUD_REST;
+  } catch (error) { log(`hud: ${error.message}`); return HUD_IDLE; } finally { reading = false; }
+}
+async function hudLoop() {
+  const wait = await readHud();
+  setTimeout(hudLoop, wait ?? HUD_LOOK);
 }
 
 async function chooseData() {
@@ -299,7 +307,7 @@ else {
     prepareUpdater();
     applyStartup();
     setInterval(pickUpBuild, 1000);
-    setInterval(readHud, HUD_EVERY);
+    setTimeout(hudLoop, HUD_LOOK);
     if (!process.argv.includes('--hidden')) showWindow();
     if (updater) {
       const look = () => { if (config.autoUpdate) checkForUpdate(); };
