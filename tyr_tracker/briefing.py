@@ -175,6 +175,14 @@ def match_squares(found, fit):
         if total and thirds[heavy][key] / total >= 0.6:
             share = "All" if thirds[heavy][key] == total else _pct(thirds[heavy][key] / total) + " of"
             lines.append(f"{share} the damage you {kind} came in the {names[heavy]} third.")
+    def middle(values):
+        values = sorted(values)
+        return round(values[len(values) // 2] / 100) if values else None
+    hits = found["review"]["hits"]
+    ranges = {"dealt": middle([h["range"] for h in hits if h["source"] == me["name"] and h.get("range")]),
+              "taken": middle([h["range"] for h in hits if h["victim"] == me["name"] and h.get("range")])}
+    if ranges["dealt"] is not None and ranges["taken"] is not None:
+        lines.append(f"You usually hit from about {ranges['dealt']} m and were hit from about {ranges['taken']} m (middle values, to the likely source).")
     if not dealt and taken:
         lines.append("No damage from you was seen in the replay: you may have been out of sight or out of range.")
-    return {"squares": squares, "thirds": thirds, "lines": lines}
+    return {"squares": squares, "thirds": thirds, "lines": lines, "ranges": ranges}

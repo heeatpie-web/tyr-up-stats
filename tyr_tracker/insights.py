@@ -161,7 +161,8 @@ def habits(db, me, games, limit=60):
         s = found and found["review"]["me"]
         if s:
             rows.append({**s, "kills": g["kills"], "damage": g["damage"], "won": g["won"], "duration": found["duration_s"],
-                         "fights": found["review"]["fights"], "first_kill_ours": _first_kill_ours(found)})
+                         "fights": found["review"]["fights"], "first_kill_ours": _first_kill_ours(found),
+                         "hit_range": _middle([h["range"] for h in found["review"]["hits"] if h["source"] == g["name"] and h.get("range")])})
     if not rows:
         return None
     died = [r for r in rows if r["died"]]
@@ -179,7 +180,16 @@ def habits(db, me, games, limit=60):
             "died": len(died), "died_alone": len(alone), "lasted_after_first_hit": analytics._mean(r["lasted_after_first_hit"] for r in died),
             "fights": len(fights), "fights_ahead": sum(f["killed"] > f["lost"] for f in fights), "fights_behind": sum(f["lost"] > f["killed"] for f in fights),
             "first_kill": {"ours": _rate([r for r in first if r["first_kill_ours"]]), "theirs": _rate([r for r in first if not r["first_kill_ours"]])},
-            "taken_by": [(t, round(a / total_taken, 3)) for t, a in sorted(by_tank.items(), key=lambda kv: -kv[1])][:8]}
+            "taken_by": [(t, round(a / total_taken, 3)) for t, a in sorted(by_tank.items(), key=lambda kv: -kv[1])][:8],
+            "hit_range_m": _middle([r["hit_range"] for r in rows if r["hit_range"]], 1),
+            "hit_range_won_m": _middle([r["hit_range"] for r in rows if r["hit_range"] and r["won"] is True], 1),
+            "hit_range_lost_m": _middle([r["hit_range"] for r in rows if r["hit_range"] and r["won"] is False], 1)}
+
+
+def _middle(values, unit=100):
+    """Median in metres: world units are 100 to a metre (pass unit=1 for metres)."""
+    values = sorted(values)
+    return round(values[len(values) // 2] / unit) if values else None
 
 
 def _first_kill_ours(found):

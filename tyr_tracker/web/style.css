@@ -62,6 +62,7 @@ p { margin: 0 0 16px; color: var(--soft); max-width: 72ch; }
 .tiles span { color: var(--soft); font-size: 13px; }
 .tiles small { display: block; color: var(--dim); font-size: 12px; }
 .tiles.six { grid-template-columns: repeat(6, 1fr); margin-top: 20px; }
+.tiles.seven { grid-template-columns: repeat(7, 1fr); }
 h3 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 .findings { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-top: 8px; }
 .finding { border: 1px solid var(--line); border-left: 3px solid var(--me); background: var(--raise); padding: 12px 16px; }
