@@ -4,6 +4,7 @@ const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcM
 const { execFile, spawn } = require('node:child_process');
 const hud = require('./hudreader.cjs');
 const chime = require('./chime.cjs');
+const tyrWindow = require('./tyrwindow.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,8 +13,7 @@ const readline = require('node:readline');
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
-// Looks for the HUD every 30 s until it finds it, then rests: a loadout can't change
-// mid-match, so one good read every few minutes is plenty.
+// A loadout can't change mid-match, so one good read every few minutes is plenty.
 const HUD_LOOK = 30 * 1000, HUD_REST = 4 * 60 * 1000, HUD_IDLE = 2 * 60 * 1000;
 const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, dataDir: null, trayNoticeShown: false };
 
@@ -212,30 +212,44 @@ function match(bitmap, width, height, icons) {
   });
 }
 
-// Returns how long to wait before the next look.
+// One HUD read of Tyr's own drawing area (it often runs in a window). Returns true when
+// the HUD was found and the read was kept.
 async function readHud() {
-  if (!config.readHud || !port || reading) return HUD_IDLE;
-  reading = true;
-  try {
-    if (!await tyrRunning()) return HUD_IDLE;
-    const display = screen.getPrimaryDisplay();
-    const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
-    if (!hud.fits(size.width, size.height)) return HUD_IDLE;
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
-    const shot = (sources.find(s => s.display_id === String(display.id)) ?? sources[0])?.thumbnail;
-    if (!shot || shot.isEmpty()) return HUD_LOOK;
-    const { width, height } = shot.getSize();
-    const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
-    if (!slots) return HUD_LOOK;  // not in a match right now
-    await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
-    return HUD_REST;
-  } catch (error) { log(`hud: ${error.message}`); return HUD_IDLE; } finally { reading = false; }
-}
-async function hudLoop() {
-  const wait = await readHud();
-  setTimeout(hudLoop, wait ?? HUD_LOOK);
+  const rect = await tyrWindow.clientRect();
+  if (!rect || !rect.front || !hud.fits(rect.width, rect.height)) return false;  // covered, minimised or an odd shape
+  const display = screen.getAllDisplays().map(d => ({ d, x: Math.round(d.bounds.x * d.scaleFactor), y: Math.round(d.bounds.y * d.scaleFactor),
+    width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }))
+    .find(s => rect.x >= s.x && rect.y >= s.y && rect.x + rect.width <= s.x + s.width + 2 && rect.y + rect.height <= s.y + s.height + 2);
+  if (!display) return false;
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: display.width, height: display.height } });
+  const full = (sources.find(s => s.display_id === String(display.d.id)) ?? sources[0])?.thumbnail;
+  if (!full || full.isEmpty()) return false;
+  const area = { x: rect.x - display.x, y: rect.y - display.y, width: Math.min(rect.width, display.width - (rect.x - display.x)), height: Math.min(rect.height, display.height - (rect.y - display.y)) };
+  const shot = full.crop(area), { width, height } = shot.getSize();
+  const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
+  if (!slots) return false;  // no HUD showing
+  await fetch(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  return true;
 }
 
+// Tyr's log says when its match HUD opens, so the screen is only looked at in a match:
+// first ~25 s in, again every 30 s until a read works, then every 4 minutes. If the log
+// never names a screen (a patch changed it), falls back to looking every 30 s while Tyr runs.
+const tyrLog = tyrWindow.logWatcher(path.join(process.env.LOCALAPPDATA || '', 'Tyr', 'Saved', 'Logs'));
+let hudNext = 0, hudWasInMatch = false;
+async function hudLoop() {
+  try {
+    tyrLog.read();
+    const inMatch = tyrLog.inMatch(), known = tyrLog.screen !== null, now = Date.now();
+    if (inMatch && !hudWasInMatch) hudNext = now + 25_000;
+    hudWasInMatch = inMatch;
+    if (config.readHud && port && !reading && now >= hudNext && (inMatch || (!known && await tyrRunning()))) {
+      reading = true;
+      try { hudNext = now + (await readHud() ? HUD_REST : HUD_LOOK); } finally { reading = false; }
+    }
+  } catch (error) { log(`hud: ${error.message}`); hudNext = Date.now() + HUD_IDLE; }
+  setTimeout(hudLoop, 10_000);
+}
 // Watches for new matches here rather than in the page, so the tune plays and the
 // result shows even while the window is closed or hidden behind a full-screen game.
 let knownMatches = null;

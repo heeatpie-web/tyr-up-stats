@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, briefing, buildcode, builds, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, briefing, buildcode, builds, cockpit, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -99,6 +99,13 @@ def answer(store, path, query, saved=None):
             activity = None
         return {"activity": activity, "last_check": store.setting("last_check"),
                 "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], "latest": latest(store, me)}
+    if path == "/api/cockpit":
+        days = first("days")
+        return cockpit.cockpit(store.db, me, int(days) if days.isdigit() else None, first("tank"), first("map")) if me else None
+    if path == "/api/drill":
+        if first("kind") not in ("tank", "map", "teammate", "enemy"):
+            return None
+        return cockpit.drill(store.db, me, first("kind"), first("key")) if me else None
     if path == "/api/health":
         return health(store, saved)
     if path == "/api/insights":

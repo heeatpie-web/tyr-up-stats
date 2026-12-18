@@ -21,7 +21,8 @@ const SEEN = 0.6; // a shell box scoring below this means the HUD isn't showing
 // The colour behind HUD icons, for icons with transparent parts.
 const BACK = { r: 62, g: 70, b: 104 };
 
-const fits = (width, height) => Math.abs(width / height - 16 / 9) < 0.02;
+// Measured at 16:9; Tyr keeps the HUD's size by height, so 16:10 to 16:9 windows work too.
+const fits = (width, height) => width >= 960 && width / height > 1.55 && width / height < 1.8;
 
 /** Grey levels from Electron's BGRA bitmap, weighted like the usual luma formula. */
 function grey(bitmap, width, height) {
