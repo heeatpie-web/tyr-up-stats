@@ -245,7 +245,13 @@ const views = {
         el('p', {}, `From ${b.samples} ${b.tank_name} ${b.samples === 1 ? 'build' : 'builds'} used by other players in your matches. Winning with a part doesn't prove the part caused it.`),
         b.suggested.length ? el('div', { class: 'pick' }, b.suggested.map(x => el('div', {}, el('strong', {}, x.label), el('span', {}, `${pct(x.rate)} over ${games(x.games)}`))))
           : el('div', { class: 'empty' }, `Nothing to suggest yet. A component needs at least ${b.min_games} games on this tank and more wins than losses.`)),
-      el('div', { class: 'two' }, list('Components', 'components', b.components), list('Talents', 'talents', b.talents))];
+      el('div', { class: 'two' }, list('Components', 'components', b.components), list('Talents', 'talents', b.talents)),
+      b.matchups?.length ? el('section', {}, el('h2', {}, `Against which tanks`),
+        el('p', {}, `How each talent and component on ${b.tank_name} does when the enemy team has a given tank. Only pairings with ${b.min_games} or more games show, so a dash means too few games yet.`),
+        table([{ head: 'Part', cell: x => x.label }, { head: 'Kind', cell: x => x.kind === 'talent' ? 'Talent' : 'Component' }, ...winColumns,
+          { head: 'Damage', num: true, cell: x => num(x.damage) },
+          { head: 'Best against', cell: x => x.best ? `${x.best.tank} ${pct(x.best.rate)} (${x.best.games})` : '–' },
+          { head: 'Worst against', cell: x => x.worst ? `${x.worst.tank} ${pct(x.worst.rate)} (${x.worst.games})` : '–' }], b.matchups)) : null];
   },
 
   async edit({ tank, from }) {

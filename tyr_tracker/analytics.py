@@ -121,10 +121,46 @@ def builds(db, tank, min_games=MIN_SUGGEST):
         out[kind + "s"] = sorted(parts, key=lambda p: (-p["score"], -p["games"], p["part"]))
     # Enough games alone isn't a reason to suggest a part: it must also win more than it loses.
     out["suggested"] = [p for p in out["components"] if p["games"] >= min_games and p["score"] > 0.5][:3]
+    out["matchups"] = matchups(db, tank, min_games)
     out["samples"] = db.execute(
         "SELECT COUNT(*) FROM (SELECT DISTINCT b.match_id, b.name FROM build_parts b JOIN match_players p"
         " USING (match_id, name) JOIN matches m USING (match_id) WHERE p.tank = ? AND m.status = 'complete')",
         (tank,)).fetchone()[0]
+    return out
+
+
+def matchups(db, tank, min_games=MIN_SUGGEST):
+    """Each talent and component on this tank: damage, and how it does against each
+    enemy tank. Every player of the tank in your matches counts."""
+    rows = db.execute(
+        "SELECT b.kind, b.part, p.match_id, p.team, p.damage, m.winning_team = p.team AS won FROM build_parts b"
+        " JOIN match_players p USING (match_id, name) JOIN matches m USING (match_id)"
+        " WHERE p.tank = ? AND m.status = 'complete' AND m.winning_team IS NOT NULL AND p.team IS NOT NULL", (tank,)).fetchall()
+    foes = {}
+    for r in db.execute("SELECT DISTINCT p.match_id, p.team, e.tank FROM match_players p JOIN match_players e"
+                        " ON e.match_id = p.match_id AND e.team != p.team WHERE p.tank = ? AND e.tank IS NOT NULL", (tank,)):
+        foes.setdefault((r["match_id"], r["team"]), set()).add(r["tank"])
+
+    out = []
+    for (kind, part), group in _group_by(rows, ("kind", "part")).items():
+        if len(group) < min_games:
+            continue
+        overall = rate(sum(r["won"] for r in group), len(group))
+        versus = {}
+        for r in group:
+            for e in foes.get((r["match_id"], r["team"]), ()):
+                versus.setdefault(e, []).append(r)
+        against = [{"tank": tanks.display_name(e), **rate(sum(r["won"] for r in v), len(v))} for e, v in versus.items() if len(v) >= min_games]
+        against.sort(key=lambda a: -a["rate"])
+        out.append({"kind": kind, "part": part, "label": label(part, tank, kind), **overall, "damage": _mean(r["damage"] for r in group),
+                    "best": against[0] if against else None, "worst": against[-1] if len(against) > 1 else None})
+    return sorted(out, key=lambda r: (-r["games"], r["label"]))
+
+
+def _group_by(rows, keys):
+    out = {}
+    for r in rows:
+        out.setdefault(tuple(r[k] for k in keys), []).append(r)
     return out
 
 
