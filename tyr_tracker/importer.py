@@ -6,6 +6,7 @@ never cost us the original. Nothing in the game's folder is ever changed.
 import hashlib
 import os
 import re
+import sqlite3
 import struct
 import time
 from pathlib import Path
@@ -68,7 +69,10 @@ def process(store, sha, path, read=extract):
         return {"status": "unfinished"}
     try:
         match["stored"] = store.save_match(sha, path, EXTRACTOR_VERSION, match)
-    except Exception as error:  # recorded, so the same replay doesn't fail every pass
+    except sqlite3.OperationalError:
+        # Locked or busy: nothing is recorded, so the archive scan tries again next pass.
+        raise
+    except Exception as error:  # bad data: recorded, so it doesn't fail every pass
         message = f"could not save: {type(error).__name__}: {error}"
         store.save_failure(sha, path, EXTRACTOR_VERSION, message)
         return {"status": "failed", "error": message}

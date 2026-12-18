@@ -150,6 +150,16 @@ class Importing(unittest.TestCase):
         self.assertEqual(len(list((self.root / "a").glob("*.replay"))), 1)  # safe already
         self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
 
+    def test_a_locked_database_is_retried_not_marked_failed(self):
+        import sqlite3
+        from unittest import mock
+        seen = {}
+        self.write("TyrReplay1.replay")
+        with mock.patch.object(self.store, "save_match", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.run_import(seen=seen)
+        self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
+
     def test_a_copy_whose_name_tyr_reused_is_still_read(self):
         seen = {}
         self.write("TyrReplay1.replay", b"match")

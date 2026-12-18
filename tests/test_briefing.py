@@ -9,6 +9,9 @@ class TipsTest(unittest.TestCase):
             with self.subTest(tank=codename):
                 self.assertTrue(tips.for_tank(codename))
 
+    def test_tips_only_name_real_tanks(self):
+        self.assertLessEqual(set(tips.TIPS), set(tanks.DISPLAY))
+
     def test_unknown_tank_has_none(self):
         self.assertEqual(tips.for_tank("NoSuchTank"), [])
 

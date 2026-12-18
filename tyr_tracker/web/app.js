@@ -570,11 +570,11 @@ watchStatus(); toast(`Now showing ${data.name ?? 'this player'}`);
         tile('Damage taken', num(you.taken)), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null),
         tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null),
       r.lessons.length ? el('section', {}, el('h2', {}, 'What happened'), el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
-      m.breakdown ? el('section', {}, el('h2', {}, 'Your match by square and phase'),
+      m.breakdown ? el('section', {}, el('h2', {}, 'Your match by square and phase'), m.breakdown.lines.length ? el('ul', { class: 'lessons' }, m.breakdown.lines.map(text => el('li', {}, text))) : null,
         el('div', { class: 'two' },
-          m.breakdown.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Time there', num: true, cell: s => clock(s.seconds) }, { head: 'Dealt from there', num: true, cell: s => num(s.dealt) }, { head: 'Taken there', num: true, cell: s => num(s.taken) }], m.breakdown.squares)
+          m.breakdown.squares.length ? table([{ head: 'Square', cell: s => s.square }, { head: 'Time there', num: true, cell: s => clock(s.seconds) }, { head: 'Likely dealt from there', num: true, cell: s => num(s.dealt) }, { head: 'Taken there', num: true, cell: s => num(s.taken) }], m.breakdown.squares)
             : el('div', { class: 'empty' }, 'No minimap squares for this map yet.'),
-          table([{ head: 'Part of the match', cell: x => x.name }, { head: 'Dealt', num: true, cell: x => num(x.dealt) }, { head: 'Taken', num: true, cell: x => num(x.taken) }],
+          table([{ head: 'Part of the match', cell: x => x.name }, { head: 'Likely dealt', num: true, cell: x => num(x.dealt) }, { head: 'Taken', num: true, cell: x => num(x.taken) }],
             m.breakdown.thirds.map((x, i) => ({ name: ['Opening third', 'Middle third', 'Last third'][i], ...x })))),
         el('p', { class: 'note' }, 'Damage dealt counts hits whose likely source was you, placed where you were when they landed. ',
           m.map ? el('button', { class: 'link', onclick: () => show('briefing', { map: m.map }) }, `Open the ${m.map} briefing`) : null)) : null,

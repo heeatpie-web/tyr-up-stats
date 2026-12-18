@@ -1,6 +1,6 @@
 """Briefings: what your matches say about a map before you play it, and a short
 read-out of one match after it. Every line says how much it rests on."""
-from . import analytics, tanks, tips
+from . import analytics, gamedata, tanks, tips
 from .analytics import REAL_MATCH, square, summarise, time_spent
 
 ENOUGH = 3  # games before a tank or square is worth naming
@@ -16,8 +16,40 @@ def _record(s):
     return f"{_pct(s['rate'])} won over {s['games']} games"
 
 
+def _smoothed(group):
+    """Win rate pulled toward 50% by two imaginary games, so three lucky wins
+    don't outrank thirty solid ones. None without ENOUGH known results."""
+    known = [g for g in group if g["won"] is not None]
+    if len(known) < ENOUGH:
+        return None
+    return (sum(g["won"] for g in known) + 1) / (len(known) + 2), len(known)
+
+
+def pick(games, every):
+    """Which tank to bring to this map, and why. Your record here first, then your
+    record everywhere, then the community's numbers."""
+    def best(rows):
+        scored = [(s, n, key, group[0]["tank_name"]) for key, group in analytics._group(rows, "tank").items()
+                  if key and (sn := _smoothed(group)) for s, n in [sn]]
+        return max(scored, default=None)
+    here = best(games)
+    if here:
+        score, n, key, name = here
+        return {"tank": key, "name": name, "why": f"your best record on this map ({_pct(score)} adjusted, {n} games with a result)"}
+    anywhere = best(every)
+    if anywhere:
+        score, n, key, name = anywhere
+        return {"tank": key, "name": name, "why": f"not enough games here yet, so your best record anywhere ({_pct(score)} adjusted, {n} games)"}
+    usual = gamedata.community()
+    if usual:
+        key = max(usual, key=lambda k: usual[k]["winrate"])
+        return {"tank": key, "name": tanks.display_name(key), "why": f"too few of your own games, so the community's best ({_pct(usual[key]['winrate'])} over {usual[key]['games']} games)"}
+    return None
+
+
 def map_briefing(db, me, map_name, fit, tank=None):
-    games = analytics.keep(analytics.all_games(db, me), map_name=map_name)
+    every = analytics.all_games(db, me)
+    games = analytics.keep(every, map_name=map_name)
     out = {"map": map_name, "games": len(games), "total": summarise(games) if games else None, "lines": [], "fit": fit}
     by_tank = []
     for key, group in analytics._group(games, "tank").items():
@@ -28,6 +60,7 @@ def map_briefing(db, me, map_name, fit, tank=None):
     tank = tank or (by_tank[0]["key"] if by_tank else None)
     out["tank"] = tank
     out["tank_name"] = tanks.display_name(tank) if tank else None
+    out["pick"] = pick(games, every)
     lines = out["lines"]
     if not games:
         lines.append(f"No matches on {map_name} yet.")
@@ -39,6 +72,9 @@ def map_briefing(db, me, map_name, fit, tank=None):
             worst = min(ranked, key=lambda t: t["rate"])
             if best["key"] != worst["key"]:
                 lines.append(f"Your best tank here is {best['name']} ({_record(best)}); your weakest is {worst['name']} ({_record(worst)}).")
+
+    if out["pick"]:
+        lines.append(f"Bring {out['pick']['name']}: {out['pick']['why']}.")
 
     # Where and when you die here.
     mine = db.execute(
@@ -53,9 +89,9 @@ def map_briefing(db, me, map_name, fit, tank=None):
         lines.append(f"You die most in {where[0][0]} ({where[0][1]} of {len(mine)} deaths here).")
     times = sorted(r["t"] for r in mine if r["t"] is not None)
     if len(times) >= ENOUGH:
-        middle = times[len(times) // 2]
+        middle = int(times[len(times) // 2])
         early = sum(t < 90 for t in times)
-        lines.append(f"Half your deaths here come before {middle // 60:.0f}:{middle % 60:02.0f}." +
+        lines.append(f"Half your deaths here come before {middle // 60}:{middle % 60:02d}." +
                      (f" {early} came in the first minute and a half." if early >= 2 else ""))
     killers = analytics._tally_list([tanks.display_name(r["killer_tank"]) for r in mine if r["killer_tank"]])
     out["killers"] = killers
@@ -105,4 +141,19 @@ def match_squares(found, fit):
     squares = sorted(({"square": k, "seconds": round(v["seconds"]), "dealt": v["dealt"], "taken": v["taken"]}
                       for k, v in cells.items() if v["seconds"] >= 10 or v["dealt"] or v["taken"]),
                      key=lambda s: -s["seconds"])
-    return {"squares": squares, "thirds": thirds}
+    lines = []
+    taken = sum(t["taken"] for t in thirds)
+    dealt = sum(t["dealt"] for t in thirds)
+    worst = max(squares, key=lambda s: s["taken"], default=None)
+    if worst and taken and worst["taken"] / taken >= 0.4:
+        lines.append(f"{_pct(worst['taken'] / taken)} of the damage you took landed in {worst['square']}.")
+    names = ["opening", "middle", "last"]
+    for kind, total in (("dealt", dealt), ("took", taken)):
+        key = "dealt" if kind == "dealt" else "taken"
+        heavy = max(range(3), key=lambda i: thirds[i][key])
+        if total and thirds[heavy][key] / total >= 0.6:
+            share = "All" if thirds[heavy][key] == total else _pct(thirds[heavy][key] / total) + " of"
+            lines.append(f"{share} the damage you {kind} came in the {names[heavy]} third.")
+    if not dealt and taken:
+        lines.append("No damage from you was seen in the replay: you may have been out of sight or out of range.")
+    return {"squares": squares, "thirds": thirds, "lines": lines}
