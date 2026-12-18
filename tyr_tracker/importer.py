@@ -66,7 +66,12 @@ def process(store, sha, path, read=extract):
     if not match.get("duration_s") and not match.get("players"):
         # Tyr writes a small stub when a match starts and the rest when it ends.
         return {"status": "unfinished"}
-    match["stored"] = store.save_match(sha, path, EXTRACTOR_VERSION, match)
+    try:
+        match["stored"] = store.save_match(sha, path, EXTRACTOR_VERSION, match)
+    except Exception as error:  # recorded, so the same replay doesn't fail every pass
+        message = f"could not save: {type(error).__name__}: {error}"
+        store.save_failure(sha, path, EXTRACTOR_VERSION, message)
+        return {"status": "failed", "error": message}
     return match
 
 
@@ -102,9 +107,16 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
         seen[source.name] = stamp
         if not store.has_replay(copied[0]):
             waiting.append((source.name, *copied))
-    if not decode:  # copied and safe; decoded on a later pass
-        for name, *_ in waiting:
-            seen.pop(name, None)
+    # Copies that were never read: kept while Tyr was running, or left by a pass that
+    # stopped part way. The game may have reused their file names since, so the
+    # archive, not the game's folder, is what decides what still needs reading.
+    named = {sha for _, sha, _ in waiting}
+    if archive_dir.exists():
+        for path in sorted(archive_dir.glob("*.replay"), key=lambda p: p.stat().st_mtime):
+            if path.stem not in named and not store.has_replay(path.stem):
+                waiting.append((path.stem[:12], path.stem, path))
+                named.add(path.stem)
+    if not decode:  # every copy is safe; reading waits for a later pass
         return
     # Every copy is safe before any slow decoding starts.
     for number, (name, sha, path) in enumerate(waiting, 1):

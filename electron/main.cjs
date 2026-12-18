@@ -183,7 +183,8 @@ async function iconsFor(width, height) {
       made[kind][name] = hud.icon(image.toBitmap(), size);
     }
   }
-  icons.set(key, made);
+  // Only keep a full set: if the backend wasn't ready, try again next time.
+  if (Object.values(made).every(set => Object.keys(set).length)) icons.set(key, made);
   return made;
 }
 async function readHud() {

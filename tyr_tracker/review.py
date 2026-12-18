@@ -69,8 +69,9 @@ def hits(players, deaths, tracks):
                         "from": [round(there_at[0]), round(there_at[1])] if there_at else None})
     # A kill names its killer exactly; give the killing blow to them.
     for d in deaths:
-        for h in out:
-            if h["victim"] == d["victim"] and abs(h["t"] - d["t"]) <= 1.5 and d["killer"] in team:
+        near = [h for h in out if h["victim"] == d["victim"] and abs(h["t"] - d["t"]) <= 1.5]
+        for h in near[-1:]:  # only the last hit before the death is the killing blow
+            if d["killer"] in team:
                 h["source"], h["source_tank"], h["exact"] = d["killer"], tank.get(d["killer"]), True
                 there = tracks.at(d["killer"], h["t"])
                 h["from"] = [round(there[0]), round(there[1])] if there else None
@@ -209,6 +210,12 @@ def review(match, me_name):
     for h in hit_list:
         if h["team"] in pools:
             pools[h["team"]].append((h["t"], h["amount"]))
-    damage_over_time = {team: [[t, sum(a for _, a in rows[:i + 1])] for i, (t, _) in enumerate(rows)] for team, rows in pools.items()}
+    damage_over_time = {}
+    for team, rows in pools.items():
+        total, line = 0, []
+        for t, amount in rows:
+            total += amount
+            line.append([t, total])
+        damage_over_time[team] = line
     return {"hits": hit_list, "contacts": touches, "fights": fight_list, "me": mine,
             "lessons": lessons(mine, fight_list, deaths, team_of, my_team, end), "damage_over_time": damage_over_time}

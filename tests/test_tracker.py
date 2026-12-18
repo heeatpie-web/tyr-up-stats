@@ -150,6 +150,13 @@ class Importing(unittest.TestCase):
         self.assertEqual(len(list((self.root / "a").glob("*.replay"))), 1)  # safe already
         self.assertEqual([r["status"] for _, r in self.run_import(seen=seen)], ["complete"])
 
+    def test_a_copy_whose_name_tyr_reused_is_still_read(self):
+        seen = {}
+        self.write("TyrReplay1.replay", b"match")
+        self.assertEqual(self.run_import(seen=seen, decode=False), [])
+        self.write("TyrReplay1.replay", b"another match")  # Tyr reuses the name
+        self.assertEqual(sorted(r["status"] for _, r in self.run_import(seen=seen)), ["complete", "complete"])
+
     def test_unfinished_and_foreign_files_are_skipped(self):
         self.write("a.replay", age=0)
         self.write("b.replay", magic=1)
