@@ -84,12 +84,21 @@ export default async function overview() {
   // Best build: the same evidence ranking as the Builds page. Builds ignore the period and map
   // filters, so the card says it's all time, and it follows the tank filter.
   const tankName = k => d.all_tanks.find(x => x.key === k)?.name ?? k;
-  const bestBuild = rankBuilds(mine, replay, { base, tankName }).find(r => r.n >= MIN_GAMES && (!state.filter.tank || r.tank === state.filter.tank));
-  const buildCard = bestBuild ? (() => {
+  const ranked = rankBuilds(mine, replay, { base, tankName }).filter(r => r.n > 0 && (!state.filter.tank || r.tank === state.filter.tank));
+  const bestBuild = ranked.find(r => r.n >= MIN_GAMES);
+  // No build has enough games to be crowned yet: show the one leading so far, muted.
+  const leader = bestBuild ? null : ranked[0];
+  const buildCard = leader ? (() => {
+    const h = honest(leader.record);
+    return el('button', { class: 'focus kind-build provisional', type: 'button', onclick: () => show('builds', leader.tank), title: `${leader.name}\nNot ranked until a build has ${MIN_GAMES} games. Open ${leader.tankName} builds.` },
+      el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '⬡'), el('span', { class: 'eyebrow' }, 'Leading so far')),
+      el('strong', {}, leader.name),
+      el('span', { class: 'focus-sub' }, `${leader.tankName} · ${rateText(leader.record)} · n=${h.n}`, el('span', { class: 'few' }, 'not ranked yet')));
+  })() : bestBuild ? (() => {
     const h = honest(bestBuild.record), p = points(h.mid, base);
-    return el('button', { class: 'focus kind-build', type: 'button', onclick: () => show('builds', bestBuild.tank), title: `Open ${bestBuild.tankName} builds` },
+    return el('button', { class: 'focus kind-build', type: 'button', onclick: () => show('builds', bestBuild.tank), title: `${bestBuild.name}\nOpen ${bestBuild.tankName} builds` },
       el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '⬡'), el('span', { class: 'eyebrow' }, 'Best build · all time')),
-      el('strong', { title: bestBuild.name }, bestBuild.name),
+      el('strong', {}, bestBuild.name),
       el('span', { class: 'focus-sub' }, `${bestBuild.tankName} · ${bestBuild.source} · ${rateText(bestBuild.record)} · n=${h.n}`,
         p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null, few(h.n) ? el('span', { class: 'few' }, 'few games') : null));
   })() : null;

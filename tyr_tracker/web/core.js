@@ -56,7 +56,16 @@ export function toast(text) {
 }
 // Runs a control's work, and says so if it fails.
 export const doing = work => async event => { try { await work(event); } catch (error) { toast(error.message); } };
-export const picture = (kind, id) => id && el('img', { src: `/img/${kind}/${id}.png`, alt: '', loading: 'lazy' });
+// A game icon. If the picture is missing or won't load, a chip with the name's initials
+// takes its place, so there's never an empty square. Not lazy: the icons are small and
+// local, and a lazy one shows as a blank box until it scrolls in (and in screenshots).
+export const initials = name => {
+  const words = String(name ?? '').replace(/[^\p{L}\p{N} ]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  return words.length > 1 ? (words[0][0] + words[1][0]).toUpperCase() : (words[0] ?? '?').slice(0, 2).replace(/^./, c => c.toUpperCase());
+};
+export const monogram = name => el('span', { class: 'mono-icon', 'aria-hidden': 'true' }, initials(name));
+export const picture = (kind, id, name) => id ? el('img', { src: `/img/${kind}/${id}.png`, alt: '', decoding: 'async', onerror: e => e.target.replaceWith(monogram(name ?? id)) })
+  : name ? monogram(name) : null;
 export const getCatalog = async () => state.catalog ??= await get('/api/catalog');
 export const getCommunity = async () => state.community ??= await get('/api/community').catch(() => null);
 

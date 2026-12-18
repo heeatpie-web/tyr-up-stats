@@ -49,12 +49,12 @@ export default async function meta() {
         actions: buildTanks.length ? picker('Tank', buildTanks.map(t => ({ key: t, name: tankName(t) })), view.tank, v => { view.tank = v; again(); }) : null },
       ofTank.length ? el('div', { class: 'meta-builds' }, ofTank.map(b => el('div', { class: 'meta-build' },
         el('div', { class: 'mb-rank' }, `#${b.rank}`),
-        el('div', { class: 'mb-main' }, el('div', { class: 'chips' }, b.components.map(k => { const x = known('components', k); return el('span', { class: 'chip', title: x.text }, picture('components', x.id), x.name); }),
-          b.ammo.map(k => { const x = known('ammo', k); return el('span', { class: 'chip', title: x.text }, picture('ammo', x.id), x.name); })),
+        el('div', { class: 'mb-main' }, el('div', { class: 'chips' }, b.components.map(k => { const x = known('components', k); return el('span', { class: 'chip', title: x.text }, picture('components', x.id, x.name), x.name); }),
+          b.ammo.map(k => { const x = known('ammo', k); return el('span', { class: 'chip', title: x.text }, picture('ammo', x.id, x.name), x.name); })),
         b.talents?.length ? el('small', {}, b.talents.slice(0, 6).map(t => `${catalog.talents[t.key]?.name ?? t.key} ${t.points}`).join(' · ')) : null),
         el('div', { class: 'mb-share' }, el('b', {}, pct(b.share)), el('small', {}, `${plural(b.players, 'player')} of ${num(b.tank_players)}`), el('span', { class: 'meter' }, el('i', { style: `width:${(b.share ?? 0) * 100}%` }))),
         b.code ? el('button', { class: 'act', type: 'button', onclick: () => copy(b.code) }, 'Copy code') : el('span', { class: 'note' }, 'No code')))) : empty('No popular builds fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : null), credit),
-      c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: 'How often the upper and lower spawn win on each map, from TyrStats uploads. n is games with a known winner on that side.' },
+      c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: 'How often the upper and lower spawn win on each map, from TyrStats uploads. n is games with a known winner on that side; maps under 50 games are drawn faint.' },
         el('div', { class: 'sides' }, c.sides.map(sideRow)), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
       card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null },
         c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
@@ -69,8 +69,9 @@ const pointsFrom50 = v => { const p = Math.round((v - .5) * 100); return p === 0
 function sideRow(s) {
   const up = s.upper_known ?? 0, low = s.lower_known ?? 0;
   if (!up && !low) return el('div', { class: 'side-row empty-side' }, el('span', {}, s.map), el('span', { class: 'none' }, 'No games yet'), el('small', {}, 'n=0'));
-  const share = s.upper_rate ?? (s.lower_rate != null ? 1 - s.lower_rate : .5);
-  return el('div', { class: 'side-row', title: `${s.map}: upper ${pct(s.upper_rate)} over ${games(up)}, lower ${pct(s.lower_rate)} over ${games(low)}` },
-    el('span', {}, s.map), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${share * 100}%` }), el('i', { class: 'f-enemy' })),
+  const share = s.upper_rate ?? (s.lower_rate != null ? 1 - s.lower_rate : .5), thin = Math.max(up, low) < 50;
+  // Under 50 games the split is jumpy, so it's drawn faint, like the tank chart.
+  return el('div', { class: 'side-row' + (thin ? ' is-few' : ''), title: `${s.map}: upper ${pct(s.upper_rate)} over ${games(up)}, lower ${pct(s.lower_rate)} over ${games(low)}${thin ? '\nUnder 50 games, so this split is jumpy' : ''}` },
+    el('span', {}, s.map, thin ? el('small', { class: 'few' }, 'few games') : null), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${share * 100}%` }), el('i', { class: 'f-enemy' })),
     el('small', {}, `${pct(s.upper_rate)} `, el('span', { class: 'n' }, `n=${num(up)}`), ` / ${pct(s.lower_rate)} `, el('span', { class: 'n' }, `n=${num(low)}`)));
 }

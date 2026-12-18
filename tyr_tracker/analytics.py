@@ -381,6 +381,7 @@ def _match(db, me, match_id, row):
         phase_start=extra.get("phase_start"),  # seconds into the replay when the match proper began
         team_alive={int(team): line for team, line in (extra.get("team_alive") or {}).items()},
         my_stats_over_time=(extra.get("my_stats") or []) if mine else [])
+    found["telemetry"] = extra.get("telemetry")
     return found
 
 

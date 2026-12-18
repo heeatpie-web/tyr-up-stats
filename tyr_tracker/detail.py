@@ -342,4 +342,182 @@ def add_extras(decoder, state, match):
                     player[column] = final.get(column)
     match["phase_start"] = phase_start(state)
     match["team_alive"] = {team: [list(p) for p in line] for team, line in collect_team_counts(decoder, state, table).items()}
+    match["telemetry"] = collect_telemetry(decoder, state, match, table)
     return stats
+
+
+# --- Verified replay telemetry: latency, spotting, modules, zones, callouts, team HP ---
+
+ZONE_CLASSES = {
+    "BP_HealZone_C": "heal",
+    "BP_AmmunitionZone_C": "ammo",
+    "BP_AbilityResourceZone_C": "ability",
+}
+PING_PREFIX = "Gameplay.Ping."
+PLAYER_EVENT_TAGS = {
+    "reloads": "Ammunition.Cooldown",
+    "abilities": "Ability.CommanderAbility.Cooldown",
+    "track_breaks": "Gameplay.Module.Track.Damaged",
+    "gun_breaks": "Gameplay.Module.Gun.Damaged",
+    "fires": "Gameplay.Module.Fire.Damaged",
+    "flips": "Ability.AutoFlip.IsFlipped",
+}
+
+
+def collect_pings(state, name_of):
+    """Player name -> {min, avg, max, samples} in ms from CompressedPing (UE uint8 * 4)."""
+    raw = {}
+    for _, _, actor, bits, payload in state.raw_prop_samples.get((PLAYER_STATE, "CompressedPing"), ()):
+        name = name_of.get(actor)
+        if name and bits == 8 and payload:
+            raw.setdefault(name, []).append(payload[0] * 4)
+    return {name: {"min": min(vals), "avg": round(sum(vals) / len(vals), 1), "max": max(vals), "samples": len(vals)}
+            for name, vals in sorted(raw.items())}
+
+
+def collect_disconnects(state, rec_name_of, deaths):
+    """Players whose ConnectionState transitioned to 2 (disconnected), noting if alive."""
+    died_at = {}
+    for d in deaths:
+        died_at.setdefault(d["victim"], d["t"])
+    seen, out = set(), []
+    for t, _, actor, bits, payload in sorted(
+            state.raw_prop_samples.get((PLAYER_RECORD, "ConnectionState"), ()), key=lambda r: r[0]):
+        if not payload or not (0 < bits <= 8):
+            continue
+        val = payload[0] & ((1 << bits) - 1)
+        name = rec_name_of.get(actor)
+        if val == 2 and name and name not in seen:
+            seen.add(name)
+            died = died_at.get(name)
+            out.append({"player": name, "t": round(t, 1), "alive": died is None or t < died - 0.5})
+    return out
+
+
+def collect_ping_wheel(decoder, state, table, name_of):
+    """[{t, player, tag}] for ping wheel callouts (Core, Caution, Enemy, Help.Self...)."""
+    by_actor = {}
+    for t, _, actor, bits, payload in state.raw_prop_samples.get(("BP_TyrPingWheelActor_C", "PingTag"), ()):
+        try:
+            reader = decoder.BitReader(payload, bits)
+            reader.read_bit()
+            name = table.get(reader.int_packed(), "")
+        except Exception:
+            continue
+        if name.startswith(PING_PREFIX):
+            by_actor.setdefault(actor, []).append((round(t, 1), name[len(PING_PREFIX):]))
+    senders = {}
+    for t, _, actor, bits, payload in state.raw_prop_samples.get(("BP_TyrPingWheelActor_C", "InstigatorPlayerState"), ()):
+        try:
+            guid = decoder.BitReader(payload, bits).int_packed()
+        except Exception:
+            continue
+        if guid in name_of:
+            senders.setdefault(actor, []).append((t, name_of[guid]))
+    for actor in senders:
+        senders[actor].sort()
+    out = []
+    for actor, entries in by_actor.items():
+        actor_senders = senders.get(actor, ())
+        for t, tag in entries:
+            who = next((nm for st, nm in reversed(actor_senders) if st <= t + 0.5), None)
+            out.append({"t": t, "player": who, "tag": tag})
+    return sorted(out, key=lambda x: (x["t"], x["tag"]))
+
+
+def collect_zone_events(decoder, state):
+    """[{t, kind, x, y}] when a Heal, Ammo or Ability zone enters cooldown (rising edge)."""
+    positions = {}
+    for cls in ZONE_CLASSES:
+        for t, _, actor, bits, payload in state.raw_prop_samples.get((cls, "ReplicatedMovement"), ()):
+            if actor in positions:
+                continue
+            moved = decoder.try_decode_rep_movement(payload, bits)
+            if moved:
+                x, y = moved[0]["loc"][:2]
+                positions[actor] = (round(x), round(y))
+    out = []
+    for cls, kind in ZONE_CLASSES.items():
+        on_cd = {}
+        for t, _, actor, bits, payload in sorted(
+                state.raw_prop_samples.get((cls, "bIsOnCooldown"), ()), key=lambda r: r[0]):
+            if not payload or not (0 < bits <= 8):
+                continue
+            active = bool(payload[0] & 1)
+            prev = on_cd.get(actor, False)
+            on_cd[actor] = active
+            if active and not prev:
+                xy = positions.get(actor)
+                out.append({"t": round(t, 1), "kind": kind, "x": xy[0] if xy else None, "y": xy[1] if xy else None})
+    return sorted(out, key=lambda x: (x["t"], x["kind"]))
+
+
+def _edge_stats(seq, tag_name, end):
+    on, start, count, total, first = False, None, 0, 0.0, None
+    for t, s in seq:
+        has = tag_name in s
+        if has and not on:
+            on, start, count = True, t, count + 1
+            if first is None:
+                first = round(t, 1)
+        elif not has and on:
+            on = False
+            total += max(0.0, t - start)
+    if on and start is not None:
+        total += max(0.0, end - start)
+    return count, round(total, 1), first
+
+
+def collect_player_events(decoder, state, table, name_of, deaths, duration_s):
+    """Per-player tag transition counts from MinimalReplicationTags: spotting duration,
+    first spot, reloads, commander abilities, track/gun breaks, fires and flips."""
+    died_at = {}
+    for d in deaths:
+        died_at.setdefault(d["victim"], d["t"])
+    seq_by_player = {}
+    for t, _, actor, bits, payload in sorted(_tag_rows(state), key=lambda r: r[0]):
+        name = name_of.get(actor)
+        if not name:
+            continue
+        names = read_tag_list(decoder.BitReader(payload, bits), table)
+        if names is None:
+            continue
+        seq_by_player.setdefault(name, []).append((t, set(names)))
+    out = {}
+    for name, seq in sorted(seq_by_player.items()):
+        alive_end = died_at.get(name, duration_s or seq[-1][0])
+        sp_n, sp_s, sp_first = _edge_stats(seq, "Gameplay.Vision.Spotted", alive_end)
+        entry = {"spotted_count": sp_n, "spotted_s": sp_s, "first_spotted_s": sp_first,
+                 "alive_s": round(alive_end, 1) if alive_end is not None else None}
+        for field, tag_name in PLAYER_EVENT_TAGS.items():
+            entry[field] = _edge_stats(seq, tag_name, alive_end)[0]
+        out[name] = entry
+    return out
+
+
+def collect_team_health(state):
+    """{team_id: [[t, hp], ...]} from TyrTeamPublicInfo.CurrentTeamHealth, downsampled."""
+    out = {}
+    for info in (state.team_info or {}).values():
+        team = info.get("teamId")
+        pts = info.get("health") or []
+        if team in (0, 1) and pts:
+            out[str(team)] = [[round(t, 1), round(hp)] for t, hp in downsample(pts)]
+    return out
+
+
+def collect_telemetry(decoder, state, match, table):
+    """Extra verified match telemetry derived from already-captured replay data."""
+    name_of = {rec["actorGuid"]: rec["name"] for rec in state.player_identity.values()
+               if rec.get("class") == PLAYER_STATE and rec.get("name") and rec.get("actorGuid") is not None}
+    rec_name_of = {rec["actorGuid"]: rec["name"] for rec in state.player_identity.values()
+                   if rec.get("class") == PLAYER_RECORD and rec.get("name") and rec.get("actorGuid") is not None}
+    deaths = match.get("deaths") or ()
+    return {
+        "pings": collect_pings(state, name_of),
+        "disconnects": collect_disconnects(state, rec_name_of, deaths),
+        "ping_wheel": collect_ping_wheel(decoder, state, table, name_of),
+        "zones": collect_zone_events(decoder, state),
+        "player_events": collect_player_events(decoder, state, table, name_of, deaths, match.get("duration_s")),
+        "team_health": collect_team_health(state),
+    }

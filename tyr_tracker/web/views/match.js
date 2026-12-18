@@ -141,8 +141,61 @@ export default async function match(id) {
           table([{ head: 'Time', num: true, cell: h => clock(h.t) }, { head: 'Lost', num: true, cell: h => num(h.amount) }, { head: 'Likely from', cell: h => h.source ? `${h.source_tank ?? '?'}${h.exact ? ' (kill)' : ''}` : 'Unseen' },
             { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe, { dense: true }))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'span-2' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
+      telemetryCard(m.telemetry, m.players, me, end),
       players('Your team', p => side(p) !== 'enemy'), players('Enemy team', p => side(p) === 'enemy')),
     redraw];
+}
+
+// Verified extra replay telemetry: ping, team HP, zones, callouts, spotting & module breaks.
+function telemetryCard(tel, allPlayers, me, end) {
+  if (!tel) return null;
+  const pings = tel.pings ?? {}, events = tel.player_events ?? {}, zones = tel.zones ?? [];
+  const callouts = tel.ping_wheel ?? [], dcs = (tel.disconnects ?? []).filter(d => d.alive);
+  const th = tel.team_health ?? {}, mine = String(me?.team ?? 0), theirs = String(1 - (me?.team ?? 0));
+  const hasAny = Object.keys(pings).length || Object.keys(events).length || zones.length || callouts.length || dcs.length || th[mine]?.length || th[theirs]?.length;
+  if (!hasAny) return null;
+  const myPing = me ? pings[me.name] : null;
+  const thTimes = [...new Set([0, ...(th[mine] ?? []).map(q => q[0]), ...(th[theirs] ?? []).map(q => q[0])])].sort((a, b) => a - b);
+  const hpAt = (team, t) => (th[team] ?? []).findLast(q => q[0] <= t)?.[1] ?? null;
+  const thRows = thTimes.map(t => ({ t, ours: hpAt(mine, t), theirs: hpAt(theirs, t) }));
+  const hpChart = thTimes.length > 1 && end ? lineChart({ rows: thRows, x: r => r.t, xDomain: [0, end], xTicks: timeTicks(end),
+    series: [{ get: x => x.ours, cls: 'ally', step: true, end }, { get: x => x.theirs, cls: 'enemy', step: true, end }], y: { min: 0 }, height: 170,
+    tip: x => [clock(x.t), `Your team: ${num(x.ours)} HP`, `Enemy team: ${num(x.theirs)} HP`], label: 'Team health over time' }) : null;
+  const zoneLabel = { heal: 'Heal', ammo: 'Ammo', ability: 'Ability' };
+  const pingLabel = tag => tag.replace(/\./g, ' · ');
+  const mods = e => {
+    const bits = [];
+    if (e.track_breaks) bits.push(`Track ${e.track_breaks}`);
+    if (e.gun_breaks) bits.push(`Gun ${e.gun_breaks}`);
+    if (e.fires) bits.push(`Fire ${e.fires}`);
+    if (e.flips) bits.push(`Flip ${e.flips}`);
+    return bits.length ? bits.join(', ') : '–';
+  };
+  const dcSet = new Map(dcs.map(d => [d.player, d.t]));
+  const rows = allPlayers.filter(p => pings[p.name] || events[p.name] || dcSet.has(p.name));
+  const summaryBits = [];
+  if (myPing) summaryBits.push(`Your ping averaged ${Math.round(myPing.avg)} ms (${myPing.min}–${myPing.max} ms)`);
+  if (zones.length) summaryBits.push(`${zones.length} zone ${zones.length === 1 ? 'activation' : 'activations'}`);
+  if (callouts.length) summaryBits.push(`${callouts.length} ping ${callouts.length === 1 ? 'callout' : 'callouts'}`);
+  if (dcs.length) summaryBits.push(`${dcs.length} mid-match ${dcs.length === 1 ? 'disconnect' : 'disconnects'}`);
+  return card({ eyebrow: 'Telemetry', title: 'Ping, spotting & match events', cls: 'span-2', summary: summaryBits.join(' · ') || null },
+    hpChart ? el('div', { class: 'tel-chart' }, el('div', { class: 'eyebrow sub' }, 'Team health pool'), legend([['ally', 'Your team', 'line'], ['enemy', 'Enemy team', 'line']]), hpChart) : null,
+    (zones.length || callouts.length || dcs.length) ? el('div', { class: 'chips tel-events' },
+      zones.map(z => el('span', { class: 'chip text', title: `Zone activated at ${clock(z.t)}` }, `${zoneLabel[z.kind] ?? z.kind} zone · ${clock(z.t)}`)),
+      callouts.slice(0, 12).map(c => el('span', { class: 'chip text', title: c.player ? `${c.player} at ${clock(c.t)}` : clock(c.t) }, `${pingLabel(c.tag)} · ${clock(c.t)}`)),
+      dcs.map(d => el('span', { class: 'chip text tel-dc', title: `${d.player} disconnected while alive at ${clock(d.t)}` }, `DC: ${d.player} · ${clock(d.t)}`))) : null,
+    rows.length ? table([
+      { head: 'Player', cell: p => el('span', {}, p.name, dcSet.has(p.name) ? el('small', { class: 'few' }, ` left ${clock(dcSet.get(p.name))}`) : null) },
+      { head: 'Tank', cell: p => p.tank },
+      { head: 'Ping', num: true, cell: p => pings[p.name] ? `${Math.round(pings[p.name].avg)} ms` : '–' },
+      { head: 'Range', num: true, cell: p => pings[p.name] ? `${pings[p.name].min}–${pings[p.name].max}` : '–' },
+      { head: 'Spotted', num: true, cell: p => { const e = events[p.name]; return !e ? '–' : `${clock(e.spotted_s)}${e.alive_s ? ` (${pct(e.spotted_s / e.alive_s)})` : ''}`; } },
+      { head: '1st spot', num: true, cell: p => events[p.name]?.first_spotted_s != null ? clock(events[p.name].first_spotted_s) : '–' },
+      { head: 'Reloads', num: true, cell: p => events[p.name] ? num(events[p.name].reloads) : '–' },
+      { head: 'Abilities', num: true, cell: p => events[p.name] ? num(events[p.name].abilities) : '–' },
+      { head: 'Modules / flips', cell: p => events[p.name] ? mods(events[p.name]) : '–' },
+    ], rows, { mark: p => p.me, dense: true }) : null,
+    note('Ping comes from the replay\'s compressed ping (4 ms steps). Spotting, reloads, abilities and module breaks come from replicated tag changes; the game doesn\'t replicate your own the same way, so those show – for you.'));
 }
 
 // Your build in this match, as the replay shows it.
@@ -150,8 +203,8 @@ function buildCard(l, me, catalog) {
   if (!l) return null;
   // Talent keys come without the tank; the catalog keys them by codename, so find it by name.
   const tank = catalog && Object.entries(catalog.tanks ?? {}).find(([, v]) => v.name === me?.tank)?.[0];
-  const icon = (kind, key) => !catalog ? null : kind === 'talents' ? (tank ? picture('talents', catalog.talents[`${tank}.${key}`]?.id) : null) : picture(kind, catalog[kind]?.[key]?.id);
-  const chips = (kind, list) => el('div', { class: 'chips' }, list.map(x => el('span', { class: 'chip' }, icon(kind, x.key), x.name)));
+  const icon = (kind, key, name) => !catalog ? null : kind === 'talents' ? (tank ? picture('talents', catalog.talents[`${tank}.${key}`]?.id, name) : null) : picture(kind, catalog[kind]?.[key]?.id, name);
+  const chips = (kind, list) => el('div', { class: 'chips' }, list.map(x => el('span', { class: 'chip' }, icon(kind, x.key, x.name), x.name)));
   const row = (label, body) => el('div', { class: 'build-row' }, el('div', { class: 'eyebrow' }, label), body);
   const b = l.matched_build;
   return card({ eyebrow: 'Loadout', title: 'Your build', summary: b ? `This matches your saved build ${b.name}.` : 'Not a saved build. Save it from Tyr\'s loadout screen to track how it does.' },

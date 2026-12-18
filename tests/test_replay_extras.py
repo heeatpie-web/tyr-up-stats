@@ -301,5 +301,67 @@ class Storage(unittest.TestCase):
         self.assertEqual(sorted(r["status"] for _, r in done), ["complete", "skipped"])
 
 
+class Telemetry(unittest.TestCase):
+    def test_pings_disconnects_zones_callouts_and_tag_edges(self):
+        tbl = {
+            **TABLE,
+            500: "Gameplay.Vision.Spotted",
+            501: "Ammunition.Cooldown",
+            502: "Ability.CommanderAbility.Cooldown",
+            503: "Gameplay.Module.Track.Damaged",
+            504: "Gameplay.Ping.Core",
+        }
+        tags_list = lambda ids: Bits().int(len(ids), 5)
+        def pack_tags(ids):
+            b = Bits().int(len(ids), 5)
+            for i in ids:
+                b.bit(1).packed(i)
+            p, n = b.done()
+            return n, p
+
+        p_tag, p_bits = Bits().bit(1).packed(504).done()
+        i_bytes, i_bits = Bits().packed(10).done()
+        state = SimpleNamespace(
+            player_identity={
+                "1": {"class": "BP_TyrPlayerState_C", "name": "Alice", "actorGuid": 10},
+                "2": {"class": "BP_PlayerRecord_C", "name": "Alice", "actorGuid": 20},
+                "3": {"class": "BP_PlayerRecord_C", "name": "Bob", "actorGuid": 21},
+            },
+            groups_by_path={},
+            team_info={1: {"teamId": 0, "health": [[0.0, 10000], [50.0, 8200]]},
+                       2: {"teamId": 1, "health": [[0.0, 10000], [50.0, 9100]]}},
+            raw_prop_samples={
+                ("BP_TyrPlayerState_C", "CompressedPing"): [
+                    (1.0, 0, 10, 8, bytes([15])),
+                    (2.0, 0, 10, 8, bytes([25])),
+                ],
+                ("BP_PlayerRecord_C", "ConnectionState"): [
+                    (0.5, 0, 20, 8, bytes([1])),
+                    (40.0, 0, 20, 8, bytes([2])),
+                    (80.0, 0, 21, 8, bytes([2])),
+                ],
+                ("BP_TyrPingWheelActor_C", "PingTag"): [(30.0, 0, 99, p_bits, p_tag)],
+                ("BP_TyrPingWheelActor_C", "InstigatorPlayerState"): [(29.9, 0, 99, i_bits, i_bytes)],
+                ("BP_HealZone_C", "bIsOnCooldown"): [(60.0, 0, 70, 1, bytes([1])), (65.0, 0, 70, 1, bytes([1])), (240.0, 0, 70, 1, bytes([0])), (250.0, 0, 70, 1, bytes([1]))],
+                ("TyrAbilitySystemComponent", "MinimalReplicationTags"): [
+                    (10.0, 0, 10, *pack_tags([500, 501])),
+                    (20.0, 0, 10, *pack_tags([502, 503])),
+                    (30.0, 0, 10, *pack_tags([500])),
+                ],
+            },
+        )
+        match = {"deaths": [{"victim": "Bob", "t": 70.0}], "duration_s": 100.0}
+        tel = detail.collect_telemetry(DECODER, state, match, tbl)
+        self.assertEqual(tel["pings"]["Alice"], {"min": 60, "avg": 80.0, "max": 100, "samples": 2})
+        self.assertEqual(tel["disconnects"], [{"player": "Alice", "t": 40.0, "alive": True}, {"player": "Bob", "t": 80.0, "alive": False}])
+        self.assertEqual(tel["ping_wheel"], [{"t": 30.0, "player": "Alice", "tag": "Core"}])
+        self.assertEqual(tel["zones"], [{"t": 60.0, "kind": "heal", "x": None, "y": None}, {"t": 250.0, "kind": "heal", "x": None, "y": None}])
+        self.assertEqual(tel["player_events"]["Alice"], {
+            "spotted_count": 2, "spotted_s": 80.0, "first_spotted_s": 10.0, "alive_s": 100.0,
+            "reloads": 1, "abilities": 1, "track_breaks": 1, "gun_breaks": 0, "fires": 0, "flips": 0,
+        })
+        self.assertEqual(tel["team_health"]["0"], [[0.0, 10000], [50.0, 8200]])
+
+
 if __name__ == "__main__":
     unittest.main()

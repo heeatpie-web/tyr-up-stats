@@ -339,9 +339,12 @@ def make_server(db_path, port=PORT, saved=None, token=None):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
-    return server
+    class _Server(ThreadingHTTPServer):
+        # Round 4 loads local icons eagerly; Windows resets connections past the default backlog of 5.
+        request_queue_size = 64
+        daemon_threads = True
+
+    return _Server(("127.0.0.1", port), Handler)
 
 
 def start_watcher(data_dir, saved):

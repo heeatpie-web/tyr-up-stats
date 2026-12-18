@@ -65,7 +65,7 @@ CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
 PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
           "kills", "damage", "blocked", "assist", "damage_taken")
-EXTRA = ("loadout", "my_stats", "team_alive", "phase_start")
+EXTRA = ("loadout", "my_stats", "team_alive", "phase_start", "telemetry")
 
 
 # Matches that count as played: the same rule as analytics.my_games.

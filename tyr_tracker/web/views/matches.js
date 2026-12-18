@@ -66,11 +66,20 @@ export default async function matches() {
   kept, { open: r => show('match', r.match_id), can: r => r.detail, before: (r, i) => sessionHead(sessionOf.get(r), sessionOf.get(kept[i - 1])) })) : empty(d.games.length ? 'No matches fit these filters.' : 'No finished matches yet.', d.games.length ? 'Change the filters above.' : `Play a match and it appears here. ${games(0)} so far.`))];
 }
 
+// "Dec 11", or "Dec 11–12" when a session runs past midnight ("Dec 31 – Jan 1" across months).
+function dayRange(start, end) {
+  if (start.toDateString() === end.toDateString()) return date(start);
+  if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) return `${date(start)}–${end.getDate()}`;
+  return `${date(start)} – ${date(end)}`;
+}
+
 // A header row where a new session starts: when, how many games, and its record.
 function sessionHead(x, previous) {
   if (!x || x === previous) return null;
   const first = x.games[0], last = x.games.at(-1), w = x.wins, l = x.losses, u = x.unknown;
-  return el('span', { class: 'session-head' }, el('b', {}, `Session · ${date(first.started_at)}`),
-    el('small', {}, `${new Date(first.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}–${new Date(new Date(last.started_at).getTime() + (last.duration_s ?? 0) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${games(x.games.length)}`),
+  const start = new Date(first.started_at), end = new Date(at(last) + (last.duration_s ?? 0) * 1000);
+  const time = t => t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return el('span', { class: 'session-head' }, el('b', {}, `Session · ${dayRange(start, end)}`),
+    el('small', {}, `${time(start)} – ${time(end)} · ${games(x.games.length)}`),
     el('span', { class: 'session-record' }, el('b', { class: 'w' }, `${w}W`), ' – ', el('b', { class: 'l' }, `${l}L`), u ? el('small', {}, ` · ${u} no result`) : null));
 }

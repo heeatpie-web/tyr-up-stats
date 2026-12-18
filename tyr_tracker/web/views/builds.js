@@ -11,7 +11,7 @@ export async function builds(tank = state.data.tanks[0]?.key ?? state.data.all_t
   const ranked = rankBuilds(mine, replay, { base, games: state.data.games, tankName });
   const idOf = { talents: r => catalog.talents[`${tank}.${r.part}`]?.id, components: r => catalog.components[r.part]?.id };
   const parts = (title, kind, rows) => card({ eyebrow: kind === 'talents' ? 'Talents' : 'Components', title, summary: 'From other players\' builds in your matches.' },
-    rows.length ? rangeRows(rows.map(r => ({ label: r.label, r, icon: picture(kind, idOf[kind](r)) }))) : empty('None recorded for this tank yet.'));
+    rows.length ? rangeRows(rows.map(r => ({ label: r.label, r, icon: picture(kind, idOf[kind](r), r.label) }))) : empty('None recorded for this tank yet.'));
   const origin = x => x.source?.startsWith('Tyr Competitive Discord') ? 'competitive' : x.source?.startsWith('Tyr Discord') ? 'discord' : 'mine';
   const played = x => x.record ? x.record.wins + x.record.losses + x.record.unknown : 0;
   const ofTank = mine.filter(x => x.tank === tank)
@@ -71,7 +71,7 @@ export async function edit({ tank, from }) {
     total.textContent = `Points used: ${used} of 31`; total.classList.toggle('over', used > 31);
     grid.replaceChildren(...tree.nodes.map(n => {
       const t = catalog.talents[n.talent], now = points[n.talent] ?? 0, step = by => () => { points[n.talent] = now + by; draw(); };
-      return el('div', { class: 'node' + (now ? ' on' : ''), style: `grid-column:${n.tier + 1};grid-row:${n.row + 1}`, title: t.text }, picture('talents', t.id), el('span', {}, t.name),
+      return el('div', { class: 'node' + (now ? ' on' : ''), style: `grid-column:${n.tier + 1};grid-row:${n.row + 1}`, title: t.text }, picture('talents', t.id, t.name), el('span', {}, t.name),
         el('div', {}, el('button', { type: 'button', 'aria-label': `Remove a point from ${t.name}`, disabled: now <= 0, onclick: step(-1) }, '−'), `${now}/${n.max}`,
           el('button', { type: 'button', 'aria-label': `Add a point to ${t.name}`, disabled: now >= n.max, onclick: step(1) }, '+')));
     }));
@@ -91,7 +91,7 @@ export async function edit({ tank, from }) {
 }
 
 function savedBuild(x, again, catalog) {
-  const d = x.detail, r = x.record, chip = (kind, id, text, tip) => el('span', { class: 'chip', title: tip }, picture(kind, id), text);
+  const d = x.detail, r = x.record, chip = (kind, id, text, tip) => el('span', { class: 'chip', title: tip }, picture(kind, id, text), text);
   const act = (text, work, main) => el('button', { type: 'button', class: main ? 'act main' : 'act', onclick: doing(work) }, text);
   const known = (kind, key) => catalog[kind][key] ?? { name: key };
   const n = r ? r.wins + r.losses + r.unknown : 0;

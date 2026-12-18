@@ -25,7 +25,11 @@ def catalog():
     out["changelist"] = data["metadata"]["sourceChangelist"]
     codename = {v["id"]: last(v) for v in data["vehicles"]}
     out["tanks"] = {last(v): {"id": v["id"], "name": v["name"], "class": v["classLabel"], "tag": v["key"],
-                              "ability": (v.get("ability") or {}).get("name")} for v in data["vehicles"]}
+                              "ability": (v.get("ability") or {}).get("name"),
+                              "weight_kg": v.get("weightKg"),
+                              "stats": v.get("stats") or {},
+                              "native_components": [c["key"].rsplit(".", 1)[-1] for c in (v.get("nativeComponents") or ()) if isinstance(c, dict) and c.get("key")]}
+                    for v in data["vehicles"]}
     out["components"] = {last(c): {"id": c["id"], "name": c["name"].title(), "tag": c["key"], "text": c["description"],
                                    "category": c["category"]} for c in data["components"]}
     out["ammo"] = {last(a): {"id": a["id"], "name": a.get("displayName") or a["name"], "tag": a["key"],

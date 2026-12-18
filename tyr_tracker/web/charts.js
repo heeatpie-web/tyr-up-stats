@@ -214,7 +214,7 @@ export function hbars(rows, { max, empty: none = 'Nothing yet.' } = {}) {
   if (!rows.length) return el('div', { class: 'empty' }, el('b', {}, none));
   const top = max ?? Math.max(...rows.map(r => r.value), 1);
   return el('div', { class: 'hbars' }, rows.map(r => el('div', { class: 'hbar' + (r.open ? ' clickable' : ''), ...(r.open ? { tabindex: 0, role: 'button' } : {}), ...tipOn(r.tip ?? [r.label, r.text ?? String(r.value)], r.open) },
-    el('span', { class: 'hb-label' }, r.label), el('span', { class: 'hb-track' }, el('i', { class: `f-${r.cls ?? 'me'}`, style: `width:${Math.max(0.5, r.value / top * 100)}%` })),
+    el('span', { class: 'hb-label' }, r.label), el('span', { class: 'hb-track' }, r.value > 0 ? el('i', { class: `f-${r.cls ?? 'me'}`, style: `width:${Math.max(0.5, r.value / top * 100)}%` }) : null),
     el('span', { class: 'hb-value' }, r.text ?? String(r.value)))));
 }
 
