@@ -124,12 +124,13 @@ def focus(db, me, games, overview):
     best("map", "Best map", overview["maps"])
     mates = [{**m, "low": m["low"], "high": m["high"]} for m in overview["teammates"]]
     best("teammate", "Best teammate", mates)
-    hard = [r for r in overview["against"] if r["games"] >= MIN and r["rate"] is not None]
+    # Unknown results make a range; its middle ranks them (never the known results alone).
+    hard = [r for r in overview["against"] if r["games"] >= MIN and mid(r) is not None]
     if hard and base is not None:
-        worst = min(hard, key=lambda r: (r["rate"], -r["games"]))
+        worst = min(hard, key=lambda r: (mid(r), -r["games"]))
         cards.append({"kind": "enemy", "title": "Toughest enemy tank", "key": worst["key"], "name": worst["name"],
-                      "games": worst["games"], "mid": worst["rate"], "impact": worst["rate"] - base,
-                      "low": worst.get("low", worst["rate"]), "high": worst.get("high", worst["rate"]), "wins": worst.get("wins")})
+                      "games": worst["games"], "mid": mid(worst), "impact": mid(worst) - base,
+                      "low": worst.get("low"), "high": worst.get("high"), "wins": worst.get("wins")})
     killers = sorted(overview["against"], key=lambda r: -r["killed_you"])
     if killers and killers[0]["killed_you"] >= 2:
         k = killers[0]

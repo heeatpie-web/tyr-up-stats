@@ -1,7 +1,7 @@
 {
   "name": "tyr-up-stats",
   "productName": "Tyr Up Stats",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "description": "Local stat tracker for Tyr",
   "author": "Alixer",
@@ -13,7 +13,8 @@
     "dist": "npm run backend && electron-builder --win --publish never"
   },
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.11",
+    "onnxruntime-node": "1.24.2"
   },
   "devDependencies": {
     "electron": "45.8.1",
@@ -35,12 +36,22 @@
     },
     "files": [
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
+    ],
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/bin/**"
     ],
     "extraResources": [
       {
         "from": "build/backend/tyr-backend",
         "to": "backend"
+      },
+      {
+        "from": "models/paddleocr",
+        "to": "models/paddleocr"
       }
     ],
     "win": {

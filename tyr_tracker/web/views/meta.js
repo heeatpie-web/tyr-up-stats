@@ -1,19 +1,20 @@
 // Community data: tank win rates and popular builds from TyrStats, map sides, patch notes.
-import { el, get, post, state, show, doing, toast, copy, picture, getCatalog, num, pct, date, ago, games, plural } from '../core.js';
+import { el, get, post, state, show, doing, toast, copy, picture, getCatalog, num, one, pct, date, ago, games, plural, table, rateText, honest, tipOn } from '../core.js';
 import { card, picker, empty, note, tile, segmented } from '../ui.js';
 import { centerBars, legend, tableView } from '../charts.js';
 
-const view = { map: '', tank: '', sort: 'rate' };
+const view = { map: '', tank: '', sort: 'rate', version: '', by: 'damage' };
 
 export default async function meta() {
-  const [c, catalog] = await Promise.all([get('/api/community').catch(() => null), getCatalog()]);
+  const [c, catalog, mine] = await Promise.all([get('/api/community').catch(() => null), getCatalog(), get('/api/meta-local', { version: view.version }).catch(() => null)]);
   state.community = c;
+  const local = localSection(mine);
   const credit = el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)', c?.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const turnOn = el('button', { class: 'act main', type: 'button', onclick: doing(async () => { await post('/api/settings', { community: true }); state.community = null; toast('Community data is on. It is fetched in the background, so give it a few minutes.'); await show('meta'); }) }, 'Fetch community data');
-  if (!c || !c.on) return [card({ eyebrow: 'Meta', title: 'Community data is off' },
+  if (!c || !c.on) return [...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
     empty('Turn it on to see tank win rates and popular builds from TyrStats, Steam patch notes and players online.', 'Only public pages are read; nothing about you is sent.'), el('div', { class: 'tools', style: 'margin-top:16px' }, turnOn))];
   const fetched = c.fetched_at?.tyrstats || c.fetched_at?.news || c.fetched_at?.players;
-  if (!fetched) return [card({ eyebrow: 'Meta', title: 'Community data' },
+  if (!fetched) return [...local, card({ eyebrow: 'Meta', title: 'Community data' },
     empty('Not fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'The app fetches it in the background, a few minutes after starting and then every few hours. Check back soon.'), credit)];
 
   const tankName = key => catalog.tanks[key]?.name ?? key;
@@ -30,14 +31,14 @@ export default async function meta() {
   const again = () => show('meta');
   const known = (kind, key) => catalog[kind]?.[key] ?? { name: key };
 
+  // TyrStats doesn't say which game update its numbers are from, so its cards say so.
+  const tyrBadge = el('span', { class: 'update-badge other', title: 'TyrStats shows recent uploads without saying which game update they come from, so the update filter above can\'t apply to them.' },
+    'TyrStats · update not stated', c.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   return [
+    ...local,
     el('div', { class: 'grid' },
-      el('div', { class: 'tiles three span-2 strip' },
-        tile('Players online', c.players == null ? '–' : num(c.players), c.fetched_at?.players ? `from Steam, ${ago(c.fetched_at.players)}` : 'not fetched yet'),
-        tile('Tanks rated', String(c.tanks?.overall?.length ?? 0), view.map ? `on ${view.map}` : 'across all maps'),
-        tile('Popular builds', String(c.builds.length), c.builds_checked_at ? `checked ${ago(c.builds_checked_at)}` : 'from TyrStats')),
-      card({ eyebrow: 'Tank win rates', title: view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
-        summary: 'From matches other players uploaded to TyrStats, not just yours. Bars grow from an even 50%: right wins more, left wins less. n is games behind each rate; under 50 is drawn faint.',
+      card({ eyebrow: 'Tank win rates · everyone', title: view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
+        summary: [tyrBadge, ' Matches other players uploaded to TyrStats. Bars grow from an even 50%; n is games behind each rate, and under 50 is drawn faint.'],
         actions: [picker('Map', [{ key: '', name: 'All maps' }, ...maps.map(m => ({ key: m, name: m }))], view.map, v => { view.map = v; again(); }),
           segmented('Sort by', [['rate', 'Win rate'], ['games', 'Games']], view.sort, v => { view.sort = v; again(); }, { small: true })] },
       sorted.length ? [legend([['win', 'Wins more than half'], ['loss', 'Wins less than half'], ['ink', '50%', 'line']]), centerBars(sorted.map(r => ({ label: r.name ?? tankName(r.tank), value: r.win_rate, text: pct(r.win_rate), n: r.games, few: r.games < 50,
@@ -45,7 +46,7 @@ export default async function meta() {
         : empty(view.map ? 'No tank win rates for this map yet.' : 'TyrStats win rates aren\'t fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'They arrive in the background with the next fetch.'),
       tableView([{ head: 'Tank', cell: r => r.name ?? tankName(r.tank) }, { head: 'Games', num: true, cell: r => num(r.games) }, { head: 'Win rate', num: true, cell: r => pct(r.win_rate) },
         { head: 'Damage', num: true, cell: r => num(r.avg_damage) }, { head: 'Blocked', num: true, cell: r => num(r.avg_blocked) }, { head: 'Assist', num: true, cell: r => num(r.avg_assist) }], sorted), credit),
-      card({ eyebrow: 'Builds', title: 'Popular builds', cls: 'span-2', summary: 'What other players run most on each tank. Share is of that tank\'s players.',
+      card({ eyebrow: 'Builds · everyone', title: 'Popular builds', cls: 'span-2', summary: [tyrBadge.cloneNode(true), ' What other players run most on each tank. Share is of that tank\'s players.'],
         actions: buildTanks.length ? picker('Tank', buildTanks.map(t => ({ key: t, name: tankName(t) })), view.tank, v => { view.tank = v; again(); }) : null },
       ofTank.length ? el('div', { class: 'meta-builds' }, ofTank.map(b => el('div', { class: 'meta-build' },
         el('div', { class: 'mb-rank' }, `#${b.rank}`),
@@ -56,7 +57,7 @@ export default async function meta() {
         b.code ? el('button', { class: 'act', type: 'button', onclick: () => copy(b.code) }, 'Copy code') : el('span', { class: 'note' }, 'No code')))) : empty('No popular builds fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : null), credit),
       c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: 'How often the upper and lower spawn win on each map, from TyrStats uploads. n is games with a known winner on that side; maps under 50 games are drawn faint.' },
         el('div', { class: 'sides' }, c.sides.map(sideRow)), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
-      card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null },
+      card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: [c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null, c.players != null ? ` ${num(c.players)} playing now${c.fetched_at?.players ? ` (${ago(c.fetched_at.players)})` : ''}.` : null] },
         c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
           el('summary', {}, el('b', {}, n.title), el('small', {}, date(n.date * 1000))),
           el('div', { class: 'news-body' }, n.paragraphs.map(p => p.startsWith('• ') ? el('p', { class: 'bullet' }, p.slice(2)) : el('p', {}, p)))))) : empty('No patch notes fetched yet.'))),
@@ -74,4 +75,49 @@ function sideRow(s) {
   return el('div', { class: 'side-row' + (thin ? ' is-few' : ''), title: `${s.map}: upper ${pct(s.upper_rate)} over ${games(up)}, lower ${pct(s.lower_rate)} over ${games(low)}${thin ? '\nUnder 50 games, so this split is jumpy' : ''}` },
     el('span', {}, s.map, thin ? el('small', { class: 'few' }, 'few games') : null), el('span', { class: 'split' }, el('i', { class: 'f-ally', style: `width:${share * 100}%` }), el('i', { class: 'f-enemy' })),
     el('small', {}, `${pct(s.upper_rate)} `, el('span', { class: 'n' }, `n=${num(up)}`), ` / ${pct(s.lower_rate)} `, el('span', { class: 'n' }, `n=${num(low)}`)));
+}
+
+// ---- From your own replays: which update, and damage per tank -------------------------
+const METRICS = [['damage', 'Damage dealt'], ['dpm', 'Per minute'], ['blocked', 'Blocked'], ['taken', 'Damage taken']];
+const updateDate = u => u?.first_seen ? date(u.first_seen) : null;
+
+function localSection(d) {
+  if (!d) return [];
+  const again = () => show('meta');
+  if (!d.updates.length) return [card({ eyebrow: 'Your matches', title: 'Damage by tank' }, empty('No replays yet.', 'Every player in your replays is counted here once Tyr saves some.'))];
+  const current = d.updates[0], chosen = d.updates.find(u => u.version === d.version);
+  const options = [{ key: '', name: `Current: ${current.label}` }, ...d.updates.slice(1).filter(u => u.matches).map(u => ({ key: String(u.version), name: u.label })), { key: 'all', name: 'All updates' }];
+  const isCurrent = d.version === current.version;
+  const badge = el('span', { class: 'update-badge' + (isCurrent ? ' current' : d.version == null ? ' all' : ' old'),
+    title: d.version == null ? `Every update in your replays: ${d.updates.map(u => u.label).join(', ')}` : `Game version ${d.version}, first seen in your replays ${updateDate(chosen) ?? '?'}${chosen?.last_seen ? `, last ${date(chosen.last_seen)}` : ''}` },
+    d.version == null ? 'All updates' : chosen.label, isCurrent ? el('b', {}, 'current') : d.version != null ? el('b', {}, 'older') : null);
+  const bar = el('div', { class: 'tools filterbar update-bar' },
+    el('span', { class: 'eyebrow' }, 'Game update'),
+    picker('Game update', options, view.version, v => { view.version = v; again(); }),
+    badge,
+    el('span', { class: 'count' }, `${plural(d.matches, 'match', 'matches')} · ${d.scored_matches} with a scoreboard`),
+    !isCurrent ? el('button', { class: 'link', type: 'button', onclick: () => { view.version = ''; again(); } }, 'Back to current') : null);
+
+  const rows = d.tanks.filter(r => r.n > 0), by = view.by;
+  const sorted = [...rows].sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1));
+  const max = Object.fromEntries(METRICS.map(([k]) => [k, Math.max(1, ...rows.map(r => r[k] ?? 0))]));
+  const barCell = (k, cls) => r => r[k] == null ? '–' : el('span', { class: 'mbar' + (k === by ? ' on' : '') }, el('span', {}, num(r[k])), el('i', { class: cls, style: `width:${Math.max(2, r[k] / max[k] * 100)}%` }));
+  const tip = r => [r.name, `${games(r.games)} by players in your matches; ${r.n} with a scoreboard`, `Damage ${num(r.damage)} (median ${num(r.median_damage)}), ${num(r.dpm)} a minute`,
+    `Blocked ${num(r.blocked)}, taken ${num(r.taken)}, assist ${num(r.assist)}, ${one(r.kills)} kills`, `Win rate ${rateText(r)}${r.unknown ? ` (${r.unknown} without a winner)` : ''}`, ...(r.few ? [`Under ${d.min_games} games: a hint, not a pattern`] : [])];
+  const cols = [
+    { head: 'Tank', cell: r => el('span', { class: 'tank-cell', tabindex: 0, ...tipOn(tip(r)) }, el('b', {}, r.name)) },
+    { head: 'Damage dealt', cls: 'mcol', cell: barCell('damage', 'f-ally') },
+    { head: 'Per minute', cls: 'mcol', cell: barCell('dpm', 'f-ally') },
+    { head: 'Blocked', cls: 'mcol', cell: barCell('blocked', 'f-me') },
+    { head: 'Damage taken', cls: 'mcol', cell: barCell('taken', 'f-enemy') },
+    { head: 'Assist', num: true, cell: r => num(r.assist) },
+    { head: 'Kills', num: true, cell: r => one(r.kills) },
+    { head: 'Win rate', num: true, cell: r => el('span', { title: r.unknown ? 'A range: some of these matches have no known winner' : null }, rateText(r)) },
+    { head: 'n', num: true, cell: r => el('span', { class: r.few ? 'few' : null, title: r.few ? `Under ${d.min_games} games: a hint, not a pattern` : null }, r.few ? `${num(r.n)}*` : num(r.n)) },
+  ];
+  const fewCount = rows.filter(r => r.few).length;
+  return [bar, card({ eyebrow: 'Your matches · every player', title: 'Damage by tank', cls: 'span-2',
+    summary: `Averages per match for every player in your replays${d.version == null ? '' : ' on this update'}, you included. n is games with the end-of-match scoreboard (a replay that stops early is left out); per minute uses the replay's length.${fewCount ? ` ${fewCount} of ${rows.length} tanks have under ${d.min_games} games, so they're faint and marked *: hints, not patterns.` : ''} Hover a tank for its median and win-rate detail.`,
+    actions: segmented('Sort by', METRICS, by, v => { view.by = v; again(); }, { small: true }) },
+  rows.length ? table(cols, sorted, { dense: true, rowClass: r => r.few ? 'is-few' : null }) : empty('No scoreboards on this update yet.', 'Pick another update above.'))];
 }

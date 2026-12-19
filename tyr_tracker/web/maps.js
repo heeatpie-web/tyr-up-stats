@@ -7,11 +7,12 @@ export const loadImage = name => images[name] ??= new Promise(done => {
 });
 
 // One scale for both axes, so distances stay true. With a fit, the view is the minimap
-// picture; otherwise it is as big as the points.
-export function plot(canvas, points, fit, image) {
+// picture; otherwise it is as big as the points. `size` ({w, h, ratio}) draws on a canvas
+// that isn't on the page, such as a cached base layer or a video frame.
+export function plot(canvas, points, fit, image, size) {
   const pictured = !!(fit && image);
   if (pictured) points = [[-fit.x * fit.size, -fit.y * fit.size], [(1 - fit.x) * fit.size, (1 - fit.y) * fit.size]];
-  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight, pad = pictured ? 0 : 28;
+  const ratio = size?.ratio ?? (devicePixelRatio || 1), w = size?.w ?? canvas.clientWidth, h = size?.h ?? canvas.clientHeight, pad = pictured ? 0 : 28;
   canvas.width = w * ratio; canvas.height = h * ratio;
   const g = canvas.getContext('2d'); g.scale(ratio, ratio);
   let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
@@ -47,11 +48,11 @@ export function drawHeat(p, points, size) {
 }
 
 // The same squares as the in-game minimap: A to J down, 1 to 0 across.
-export function drawSquares(p, fit) {
+export function drawSquares(p, fit, font = 12) {
   const at = (u, v) => p.at((u - fit.x) * fit.size, (v - fit.y) * fit.size), cell = fit.size * p.k / 10;
   p.g.strokeStyle = 'rgba(255,255,255,.16)'; p.g.lineWidth = 1; p.g.beginPath();
   for (let i = 0; i <= 10; i++) { p.g.moveTo(...at(i / 10, 0)); p.g.lineTo(...at(i / 10, 1)); p.g.moveTo(...at(0, i / 10)); p.g.lineTo(...at(1, i / 10)); }
-  p.g.stroke(); p.g.fillStyle = state.colors.soft; p.g.font = `12px ${css('--sans')}`;
+  p.g.stroke(); p.g.fillStyle = state.colors.soft; p.g.font = `${font}px ${css('--sans')}`;
   for (let i = 0; i < 10; i++) { const [x, y] = at(0, i / 10), [u, v] = at(i / 10, 0); p.g.fillText('ABCDEFGHIJ'[i], x - 16, y + cell / 2 + 4); p.g.fillText('1234567890'[i], u + cell / 2 - 3, v + 13); }
 }
 
@@ -81,3 +82,39 @@ export const hitAt = (canvas, spots, e, radius = 14) => {
   const box = canvas.getBoundingClientRect();
   return spots.findLast(s => Math.hypot(s.px - e.clientX + box.left, s.py - e.clientY + box.top) < radius);
 };
+
+
+// A small animated-GIF writer: a fixed 6x7x6 colour cube, no dithering, LZW per frame.
+// Enough for short map clips; WebM (MediaRecorder) looks better and is smaller.
+export function gifWriter(w, h, delayMs) {
+  const out = [], byte = b => out.push(b & 255), word = v => { byte(v); byte(v >> 8); }, text = s => [...s].forEach(c => byte(c.charCodeAt(0)));
+  text('GIF89a'); word(w); word(h); byte(0xF7); byte(0); byte(0);
+  for (let i = 0; i < 256; i++) { const r = Math.floor(i / 42), g = Math.floor(i / 6) % 7, b = i % 6; i < 252 ? (byte(r * 51), byte(Math.round(g * 42.5)), byte(b * 51)) : (byte(0), byte(0), byte(0)); }
+  byte(0x21); byte(0xFF); byte(11); text('NETSCAPE2.0'); byte(3); byte(1); word(0); byte(0);
+  const delay = Math.max(2, Math.round(delayMs / 10)), pixels = new Uint8Array(w * h);
+  return {
+    add(rgba) {
+      for (let i = 0, j = 0; i < pixels.length; i++, j += 4) pixels[i] = Math.round(rgba[j] / 51) * 42 + Math.round(rgba[j + 1] / 42.5) * 6 + Math.round(rgba[j + 2] / 51);
+      byte(0x21); byte(0xF9); byte(4); byte(0); word(delay); byte(0); byte(0);
+      byte(0x2C); word(0); word(0); word(w); word(h); byte(0); byte(8);
+      const blocks = []; let block = [], acc = 0, bits = 0, size = 9, next = 258, dict = new Map();
+      const emit = code => { acc |= code << bits; bits += size; while (bits >= 8) { block.push(acc & 255); acc >>>= 8; bits -= 8; if (block.length === 255) { blocks.push(block); block = []; } } };
+      emit(256);
+      let prefix = pixels[0];
+      for (let i = 1; i < pixels.length; i++) {
+        const k = pixels[i], key = prefix * 256 + k, found = dict.get(key);
+        if (found !== undefined) { prefix = found; continue; }
+        emit(prefix);
+        if (next < 4096) { dict.set(key, next++); if (next > (1 << size) && size < 12) size++; }
+        else { emit(256); dict = new Map(); next = 258; size = 9; }
+        prefix = k;
+      }
+      emit(prefix); emit(257);
+      if (bits > 0) block.push(acc & 255);
+      if (block.length) blocks.push(block);
+      for (const b of blocks) { byte(b.length); for (const v of b) byte(v); }
+      byte(0);
+    },
+    done() { byte(0x3B); return new Blob([new Uint8Array(out)], { type: 'image/gif' }); },
+  };
+}

@@ -379,6 +379,9 @@ class Telemetry(unittest.TestCase):
             avatar_links=[(0.0, 10, 99)],
             groups_by_path={},
             team_info={},
+            channel_opens=[{"time": 10.0, "actorGuid": 501, "archetypePath": "Default__BP_AbilityBush_C", "location": (100.0, 200.0, 0.0)},
+                           {"time": 20.0, "actorGuid": 502, "archetypePath": "Default__BP_AbilityBush_C", "location": (300.0, 200.0, 0.0)}],
+            channel_closes=[],
             raw_prop_samples={
                 ("BP_PlayerRecord_C", "PlayerTitle"): [(1.0, 0, 20, t_bits, t_bytes)],
                 ("BP_PlayerRecord_C", "PlayerTitleMasteryLevel"): [(1.0, 0, 20, 32, struct.pack("<i", 27))],
@@ -399,6 +402,92 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(tel["turret_states"], {"HoldAim": 1})
         self.assertEqual(tel["dispersion"], {"min": 0.2, "avg": 0.3, "max": 0.4, "samples": 2, "precise_events": 1})
         self.assertEqual(tel["game_constants"], {"max_spot_s": 0.1, "max_camo": 80.0})
+
+
+def moved(x, y):
+    """A movement payload for FakeMovement: two floats, in the decoder's metres for these actors."""
+    return 64, struct.pack("<ff", x, y)
+
+
+class FakeMovement:
+    """The real bit reader; movement read back from moved() instead of the game's format."""
+    BitReader = DECODER.BitReader
+
+    @staticmethod
+    def try_decode_rep_movement(payload, bits):
+        x, y = struct.unpack("<ff", payload)
+        return [{"loc": (x, y, 0.0)}]
+
+
+class AbilitiesAndShots(unittest.TestCase):
+    """Positions of zones, ability actors and shells, in the shapes seen in real replays."""
+
+    def state(self, samples, opens=(), closes=(), links=()):
+        return SimpleNamespace(
+            player_identity={"1": {"class": "BP_TyrPlayerState_C", "name": "Alpha", "actorGuid": 10},
+                             "2": {"class": "BP_TyrPlayerState_C", "name": "Bravo", "actorGuid": 11},
+                             "3": {"class": "BP_TyrPlayerState_C", "name": "Charlie", "actorGuid": 12}},
+            avatar_links=list(links), groups_by_path={}, team_info={}, raw_prop_samples=samples,
+            channel_opens=list(opens), channel_closes=list(closes))
+
+    def test_zone_sites_are_scaled_up_and_events_use_them(self):
+        state = self.state({("BP_AmmunitionZone_C", "ReplicatedMovement"): [(0.0, 0, 70, *moved(-56.8, 78.7))],
+                            ("BP_AbilityResourceZone_C", "ReplicatedMovement"): [(0.0, 0, 71, *moved(98.4, -118.5))],
+                            ("BP_AmmunitionZone_C", "bIsOnCooldown"): [(57.6, 0, 70, 1, bytes([1]))]})
+        sites = detail.collect_zone_sites(FakeMovement, state)
+        self.assertEqual(sorted(sites.values()), [("ability", 9840, -11850), ("ammo", -5680, 7870)])
+        self.assertEqual(detail.collect_zone_events(FakeMovement, state, sites), [{"t": 57.6, "kind": "ammo", "x": -5680, "y": 7870}])
+
+    def test_bubble_smoke_and_bush(self):
+        pawn, owner = Bits().packed(99).done(), Bits().packed(10).done()
+        state = self.state(
+            {("BP_ForcePush_C", "Instigator"): [(83.5, 0, 824, owner[1], owner[0])],
+             ("BP_ForcePush_C", "Duration"): [(83.5, 0, 824, 64, struct.pack("<d", 15.0))],
+             ("BP_AbilityBush_C", "Instigator"): [(126.5, 0, 1120, pawn[1], pawn[0]), (126.5, 0, 1122, pawn[1], pawn[0])]},
+            opens=[{"time": 83.5, "actorGuid": 824, "archetypePath": "Default__BP_ForcePush_C", "location": (34969.0, 30487.0, 0.0)},
+                   {"time": 27.5, "actorGuid": 548, "archetypePath": "Default__BP_SmokeWall_C", "location": (12988.0, 69915.0, 0.0)},
+                   {"time": 126.5, "actorGuid": 1120, "archetypePath": "Default__BP_AbilityBush_C", "location": (-6430.0, 32602.0, 0.0)},
+                   {"time": 126.5, "actorGuid": 1122, "archetypePath": "Default__BP_AbilityBush_C", "location": (-6580.0, 32032.0, 0.0)}],
+            closes=[{"time": 84.0, "actorGuid": 824, "reason": "Dormancy"}, {"time": 52.5, "actorGuid": 548, "reason": "TearOff"},
+                    {"time": 127.0, "actorGuid": 1120, "reason": "Dormancy"}],
+            links=[(0.0, 11, 99)])
+        players = [{"name": "Alpha", "tank": "Slow", "track": []}, {"name": "Bravo", "tank": "Bush", "track": []},
+                   {"name": "Charlie", "tank": "Sentinel", "track": [(27.0, 20000, 60000), (28.0, 20000, 60000)]}]
+        tel = detail.collect_telemetry(FakeMovement, state, {"deaths": [], "duration_s": 200.0, "players": players}, TABLE)
+        self.assertEqual(tel["abilities"], [
+            {"kind": "smoke", "t": 27.5, "end": 52.5, "x": 12988, "y": 69915, "player": "Charlie", "likely": True},
+            {"kind": "bubble", "t": 83.5, "end": 98.5, "x": 34969, "y": 30487, "player": "Alpha", "likely": False},
+            {"kind": "bush", "t": 126.5, "end": None, "x": -6580, "y": 32032, "player": "Bravo", "likely": False},
+            {"kind": "bush", "t": 126.5, "end": None, "x": -6430, "y": 32602, "player": "Bravo", "likely": False}])
+        self.assertEqual(tel["deployables"], {"Charlie": {"smoke": 1}, "Alpha": {"bubble": 1}, "Bravo": {"bush": 1}})
+
+    def test_smoke_with_two_tricera_far_away_stays_unknown(self):
+        state = self.state({}, opens=[{"time": 30.0, "actorGuid": 5, "archetypePath": "Default__BP_SmokeWall_C", "location": (0.0, 0.0, 0.0)}])
+        far = lambda name: {"name": name, "tank": "Sentinel", "track": [(30.0, 50000, 0)]}
+        found = detail.collect_abilities(FakeMovement, state, {}, {}, [far("Alpha"), far("Bravo")])
+        self.assertEqual((found[0]["player"], found[0]["likely"]), (None, False))
+
+    def test_shells_are_followed_and_traced_back_to_their_gun(self):
+        rows = [(40.31, 0, 530, *moved(110, 0)), (40.35, 0, 530, *moved(140, 0)), (40.40, 0, 530, *moved(180, 0)),
+                (40.43, 0, 530, *moved(180, 0)), (41.5, 0, 530, *moved(5, 5))]
+        state = self.state({("BP_Ammunition_Standard_C", "ReplicatedMovement"): rows},
+                           opens=[{"time": 40.3, "actorGuid": 530, "archetypePath": "Default__BP_Ammunition_Standard_C", "location": (11000.0, 0.0, 0.0)},
+                                  {"time": 11.4, "actorGuid": 522, "archetypePath": "Default__BP_Ammunition_Standard_C", "location": (9910.0, 3463.0, 0.0)}],
+                           closes=[{"time": 41.0, "actorGuid": 530, "reason": "Dormancy"}, {"time": 14.0, "actorGuid": 522, "reason": "Dormancy"}])
+        players = [{"name": "Alpha", "track": [(40.0, 2000, 100), (41.0, 2000, 100)]},   # on the line behind the shell
+                   {"name": "Bravo", "track": [(40.0, 2000, 9000), (41.0, 2000, 9000)]},  # far off it
+                   {"name": "Charlie", "track": [(40.0, 30000, 0), (41.0, 30000, 0)]}]    # ahead of it
+        shots = detail.collect_shots(FakeMovement, state, {}, {}, players)
+        self.assertEqual(shots, [{"t": 40.3, "end": 40.4, "x0": 11000, "y0": 0, "x1": 18000, "y1": 0,
+                                  "ammo": "Standard", "by": "Alpha", "exact": False}])
+        players[1]["track"] = [(40.0, 3000, -200), (41.0, 3000, -200)]  # two tanks on the line: nobody
+        self.assertIsNone(detail.collect_shots(FakeMovement, state, {}, {}, players)[0]["by"])
+
+    def test_timelines(self):
+        seq = {"Alpha": [(10.0, {"Gameplay.Vision.Spotted", "Ammunition.Cooldown"}), (12.0, {"Gameplay.Vision.Spotted"}),
+                         (20.0, {"Ability.CommanderAbility.Cooldown"}), (30.0, {"Gameplay.Vision.Spotted"})]}
+        self.assertEqual(detail.collect_timelines(seq, [{"victim": "Alpha", "t": 50.0}], 100.0),
+                         {"Alpha": {"spotted": [[10.0, 20.0], [30.0, 50.0]], "abilities": [20.0], "reloads": [10.0]}})
 
 
 if __name__ == "__main__":

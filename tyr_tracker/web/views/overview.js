@@ -1,7 +1,7 @@
 // The overview cockpit: headline numbers, form, where you win, and what stands out.
 import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, rankBuilds, MIN_GAMES } from '../core.js';
 import { card, segmented, picker, empty, tile, tag, note, rateTip } from '../ui.js';
-import { dateTicks, sparkline, lineChart, streakChart, columns, rangeRows, heatGrid, heatKey, scatter, legend, tableView, rangeDot } from '../charts.js';
+import { dateTicks, sparkline, lineChart, rangeRows, heatGrid, heatKey, scatter, legend, tableView, rangeDot } from '../charts.js';
 
 const KIND = { tank: 'Tank', map: 'Map', teammate: 'Teammate', enemy: 'Enemy tank' };
 const GLYPH = { tank: '◆', map: '▦', teammate: '◎', enemy: '✕' };
@@ -54,6 +54,17 @@ async function startupNudge() {
   return box;
 }
 
+// Makes a tile open something, by click or keyboard.
+const opens = (node, open, label) => {
+  node.classList.add('clickable'); node.tabIndex = 0; node.setAttribute('role', 'button'); node.title = label;
+  node.addEventListener('click', open); node.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  return node;
+};
+const PERIOD = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' };
+
+// Layout, top to bottom: one answer (your win rate, as a range while results are unknown),
+// four supporting numbers, what stands out, then the cards to act on. Every number opens
+// the matches, a drill-down, or a filter it came from.
 export default async function overview() {
   const d = state.data, t = d.total;
   const [c, community, progress, health, mine, replay, nudge] = await Promise.all([
@@ -64,120 +75,112 @@ export default async function overview() {
     empty(d.every ? 'Nothing matches this period, tank and map.' : 'Play a match with this app open and it appears here.', d.every ? 'Remove a filter above to see more.' : 'Replays and Tyr\'s log are read in the background.'))].filter(Boolean);
   const base = honest(t).mid, detailed = new Set(d.games.filter(g => g.detail).map(g => g.match_id));
   const openMatch = r => detailed.has(r.match_id) ? show('match', r.match_id) : null;
-  const winKpi = c?.kpis.find(k => k.key === 'win');
+  const kpi = key => c?.kpis.find(k => k.key === key);
+  const f = state.filter, tankName = k => d.all_tanks.find(x => x.key === k)?.name ?? k;
+  const scope = [f.tank && tankName(f.tank), f.map && `on ${f.map}`, f.days ? PERIOD[f.days] : 'all time'].filter(Boolean).join(' · ');
 
-  // Headline: the win rate as a range, then the other numbers with their trend.
-  const hero = el('section', { class: 'card hero' },
-    el('div', { class: 'hero-main' },
-      el('div', { class: 'eyebrow' }, t.unknown ? 'Win rate, between' : 'Win rate'),
-      el('div', { class: 'big' }, rateText(t)),
-      el('p', {}, t.unknown ? `${t.wins} won, ${t.losses} lost and ${t.unknown} without a result${t.left ? ` (${t.left} left early)` : ''}. Tyr's log records wins but few losses, so the rate is a range until replays fill the gaps.`
-        : `${t.wins} won of ${games(t.games)}. The true rate is likely ${pct(t.low)} to ${pct(t.high)}.`),
-      winKpi?.spark?.length ? el('div', { class: 'hero-spark' }, sparkline(winKpi.spark, { cls: 'me', domain: [0, 1] }), el('small', {}, 'Middle of your rolling 10-game range, oldest to newest')) : null),
-    el('div', { class: 'kpis' }, (c?.kpis ?? []).filter(k => k.key !== 'win').map(k => {
-      const value = k.key === 'form' ? pointsText(Math.round(k.value * 100)) : k.key === 'kills' ? one(k.value) : num(k.value);
-      const tone = k.key === 'form' ? (k.value > 0.02 ? 'good' : k.value < -0.02 ? 'bad' : null) : null;
-      return tile(k.label, value, k.sub, { tone, spark: k.spark?.length ? sparkline(k.key === 'form' && winKpi?.spark?.length ? winKpi.spark : k.spark, { cls: k.key === 'form' ? 'me' : 'ally' }) : null });
-    }), c ? null : [tile('Damage', num(t.damage), 'per game'), tile('Kills', one(t.kills), 'per game'), tile('Blocked', num(t.blocked), 'per game')]));
+  // 1. The answer. Recent form says which way it's heading.
+  const form = kpi('form'), formPts = form?.value != null ? Math.round(form.value * 100) : null;
+  const formTone = formPts == null ? '' : formPts > 2 ? 'up' : formPts < -2 ? 'down' : '';
+  const answer = el('div', { class: 'answer' },
+    el('div', { class: 'eyebrow' }, `Win rate · ${scope}`),
+    el('div', { class: 'big', title: t.unknown ? 'Low: every match without a result was a loss. High: every one was a win.' : null }, rateText(t)),
+    opens(el('p', { class: 'answer-count' },
+      el('b', { class: 'win-ink' }, `${t.wins} won`), ' · ', el('b', { class: 'loss-ink' }, `${t.losses} lost`),
+      t.unknown ? [' · ', el('b', {}, `${t.unknown} no result`)] : null, el('span', { class: 'of' }, ` of ${games(t.games)}`)), () => show('matches'), 'Open these matches'),
+    formPts != null ? el('p', { class: 'answer-form' }, 'Last 20 games: ', el('b', { class: 'delta ' + formTone }, pointsText(formPts)), ' against your rate above') : null,
+    t.unknown ? el('p', { class: 'answer-why' }, `A range, not one number: Tyr's log records wins but few losses, so ${t.unknown} ${t.unknown === 1 ? 'match has' : 'matches have'} no result${t.left ? ` (${t.left} left early)` : ''}.`) : null);
 
-  const rowOf = f => ({ tank: d.tanks, map: d.maps, enemy: d.against }[f.kind]?.find(r => r.key === f.key) ?? (f.kind === 'teammate' ? d.teammates.find(r => r.name === f.key) : null));
+  // 2. Four supporting numbers, each with its trend over your last games.
+  const stat = (key, label, value, sub, cls = 'ally') => {
+    const k = kpi(key);
+    return opens(tile(label, value, sub, { spark: k?.spark?.length > 2 ? sparkline(k.spark, { cls }) : null }), () => show('matches'), `${label}: open these matches`);
+  };
+  const dpm = kpi('dpm')?.value;
+  const numbers = el('div', { class: 'kpis four' },
+    stat('damage', 'Damage per match', num(t.damage), dpm != null ? `${num(dpm)} a minute` : null),
+    stat('kills', 'Kills per match', one(t.kills), null),
+    stat('blocked', 'Blocked per match', num(t.blocked), null),
+    opens(tile('Survived', t.detailed ? pct(t.survived / t.detailed) : '–', t.detailed ? `${t.survived} of ${t.detailed} replays` : 'needs replays'), () => show('matches'), 'Survived: open these matches'));
+  const hero = el('section', { class: 'card hero' }, answer, numbers);
+
+  // 3. What stands out: best build, tank, map, teammate; the enemy that beats you.
+  const rowOf = x => ({ tank: d.tanks, map: d.maps, enemy: d.against }[x.kind]?.find(r => r.key === x.key) ?? (x.kind === 'teammate' ? d.teammates.find(r => r.name === x.key) : null));
   // Best build: the same evidence ranking as the Builds page. Builds ignore the period and map
   // filters, so the card says it's all time, and it follows the tank filter.
-  const tankName = k => d.all_tanks.find(x => x.key === k)?.name ?? k;
-  const ranked = rankBuilds(mine, replay, { base, tankName }).filter(r => r.n > 0 && (!state.filter.tank || r.tank === state.filter.tank));
-  const bestBuild = ranked.find(r => r.n >= MIN_GAMES);
-  // No build has enough games to be crowned yet: show the one leading so far, muted.
-  const leader = bestBuild ? null : ranked[0];
-  const buildCard = leader ? (() => {
-    const h = honest(leader.record);
-    return el('button', { class: 'focus kind-build provisional', type: 'button', onclick: () => show('builds', leader.tank), title: `${leader.name}\nNot ranked until a build has ${MIN_GAMES} games. Open ${leader.tankName} builds.` },
-      el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '⬡'), el('span', { class: 'eyebrow' }, 'Leading so far')),
-      el('strong', {}, leader.name),
-      el('span', { class: 'focus-sub' }, `${leader.tankName} · ${rateText(leader.record)} · n=${h.n}`, el('span', { class: 'few' }, 'not ranked yet')));
-  })() : bestBuild ? (() => {
-    const h = honest(bestBuild.record), p = points(h.mid, base);
-    return el('button', { class: 'focus kind-build', type: 'button', onclick: () => show('builds', bestBuild.tank), title: `${bestBuild.name}\nOpen ${bestBuild.tankName} builds` },
-      el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '⬡'), el('span', { class: 'eyebrow' }, 'Best build · all time')),
-      el('strong', {}, bestBuild.name),
-      el('span', { class: 'focus-sub' }, `${bestBuild.tankName} · ${bestBuild.source} · ${rateText(bestBuild.record)} · n=${h.n}`,
-        p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null, few(h.n) ? el('span', { class: 'few' }, 'few games') : null));
-  })() : null;
-  // An even grid: up to 6 across on wide windows, 3 or 2 below, never a lone tile on a row.
-  const tiles = (buildCard ? 1 : 0) + Math.min(c?.focus?.length ?? 0, buildCard ? 5 : 6);
-  const shape = ['focus-grid', tiles % 2 && 'odd', tiles === 4 ? 'n4' : tiles % 3 ? `rem-${tiles % 3}` : null].filter(Boolean).join(' ');
-  const focus = tiles ? el('div', { class: shape, style: `--wide:${Math.min(6, tiles)}` }, buildCard, (c?.focus ?? []).slice(0, buildCard ? 5 : 6).map(f => {
-    const p = f.impact == null ? null : Math.round(f.impact * 100), row = rowOf(f);
-    return el('button', { class: `focus kind-${f.kind}`, type: 'button', onclick: () => drill(f.kind, f.key), title: `Open ${f.name}` },
-      el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPH[f.kind]), el('span', { class: 'eyebrow' }, f.title)),
-      el('strong', {}, f.name),
-      el('span', { class: 'focus-sub' }, f.count != null ? `${plural(f.count, 'time')} in ${games(f.games)}` : `${row ? rateText(row) : `about ${pct(f.mid)}`} · n=${f.games}`,
-        p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null,
-        few(f.games) ? el('span', { class: 'few' }, 'few games') : null));
-  })) : null;
+  const ranked = rankBuilds(mine, replay, { base, tankName }).filter(r => r.n > 0 && (!f.tank || r.tank === f.tank));
+  const bestBuild = ranked.find(r => r.n >= MIN_GAMES), leader = bestBuild ? null : ranked[0];
+  const delta = p => p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null;
+  const focusCard = ({ cls, glyph, title, name, sub, open, tip }) => el('button', { class: `focus ${cls}`, type: 'button', onclick: open, title: tip },
+    el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, glyph), el('span', { class: 'eyebrow' }, title)),
+    el('strong', {}, name), el('span', { class: 'focus-sub' }, sub));
+  const build = bestBuild ?? leader, bh = build && honest(build.record);
+  const buildCard = build ? focusCard({ cls: 'kind-build' + (leader ? ' provisional' : ''), glyph: '⬡', title: leader ? 'Leading build' : 'Best build', name: build.name,
+    open: () => show('builds', build.tank), tip: `${build.name}\n${leader ? `Not ranked until a build has ${MIN_GAMES} games. ` : ''}All time. Open ${build.tankName} builds.`,
+    sub: [`${rateText(build.record)} · n=${bh.n}`, leader ? el('span', { class: 'few' }, 'not ranked yet') : delta(points(bh.mid, base)), el('span', { class: 'focus-note' }, build.tankName)] }) : null;
+  const picks = (c?.focus ?? []).slice(0, buildCard ? 5 : 6).map(x => {
+    const row = rowOf(x), p = x.impact == null ? null : Math.round(x.impact * 100);
+    return focusCard({ cls: `kind-${x.kind}`, glyph: GLYPH[x.kind], title: x.title, name: x.name, open: () => drill(x.kind, x.key), tip: `Open ${x.name}`,
+      sub: x.count != null ? [`Killed you ${plural(x.count, 'time')}`, el('span', { class: 'focus-note' }, `in ${games(x.games)}`)]
+        : [`${row ? rateText(row) : '–'} · n=${x.games}`, delta(p), few(x.games) ? el('span', { class: 'few' }, 'few games') : null] });
+  });
+  const tiles = [buildCard, ...picks].filter(Boolean);
+  const focus = tiles.length ? el('section', { class: 'stands-out' }, el('div', { class: 'section-label' }, el('span', { class: 'eyebrow' }, 'What stands out'), el('small', {}, 'against your overall rate · click for details')),
+    el('div', { class: 'focus-grid', style: `--wide:${Math.min(6, tiles.length)}` }, tiles)) : null;
 
-  // Form over time: the rolling win-rate range, and damage, in two charts on one time axis.
+  // 4. Form over time: the rolling win-rate range, and damage, on one time axis.
   const trend = c?.trend ?? [], xTicks = dateTicks(trend, r => r.at), scored = trend.filter(r => r.damage != null);
   const trendTip = r => [`${day(r.at)} · ${r.map ?? '?'}`, `${r.tank} · ${r.won === true ? 'Win' : r.won === false ? 'Loss' : 'No result'}`, `${num(r.damage)} damage, ${r.kills ?? '–'} kills`,
     `Last 10: ${Math.round(r.low * 100) === Math.round(r.high * 100) ? pct(r.low) : `${Math.round(r.low * 100)}–${pct(r.high)}`} won`, ...(detailed.has(r.match_id) ? ['Click to open the match'] : [])];
-  const form = trend.length > 2 ? card({ eyebrow: 'Form', title: 'Rolling win rate', cls: 'span-2',
-    summary: `The band is where your last 10 games' win rate sits; it narrows as results are known. Dashed line is 50%.` },
+  const formCard = trend.length > 2 ? card({ eyebrow: 'Form', title: 'Win rate over your last 10 games', cls: 'span-2',
+    summary: `The band is your last 10 games' win rate; it narrows as results are known. ${c?.streak?.length > 1 ? streakSummary(c.streak) : ''}` },
   lineChart({ rows: trend, band: { low: r => r.low, high: r => r.high, cls: 'me' }, series: [{ get: r => (r.low + r.high) / 2, cls: 'me' }],
-    y: { min: 0, max: 1, ticks: [0, .25, .5, .75, 1], format: v => pct(v) }, ref: { value: .5, label: '50%' }, xTicks, height: 200, tip: trendTip, open: openMatch, label: 'Rolling win rate over your matches' }),
-  el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, `Damage per match · the ${games(scored.length)} with damage known`), legend([['win', 'Win'], ['loss', 'Loss'], ['dim', 'No result'], ['ally', 'Average of last 10', 'line']])),
-  lineChart({ rows: scored, series: [{ get: r => r.damage, cls: 'none', dots: true, thin: true }, { get: r => r.avg_damage, cls: 'ally' }], dotClass: r => r.won === true ? 'win' : r.won === false ? 'loss' : 'dim',
-    y: { min: 0, format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, xTicks: dateTicks(scored, r => r.at), height: 170, tip: trendTip, open: openMatch, label: 'Damage per match' }),
+    y: { min: 0, max: 1, ticks: [0, .5, 1], format: v => pct(v) }, ref: { value: .5, label: '50%' }, xTicks, height: 160, tip: trendTip, open: openMatch, label: 'Rolling win rate over your matches' }),
+  scored.length > 2 ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, `Damage per match · ${games(scored.length)} with damage known`), legend([['win', 'Win'], ['loss', 'Loss'], ['dim', 'No result'], ['ally', 'Average of last 10', 'line']])),
+    lineChart({ rows: scored, series: [{ get: r => r.damage, cls: 'none', dots: true, thin: true }, { get: r => r.avg_damage, cls: 'ally' }], dotClass: r => r.won === true ? 'win' : r.won === false ? 'loss' : 'dim',
+      y: { min: 0, format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, xTicks: dateTicks(scored, r => r.at), height: 130, tip: trendTip, open: openMatch, label: 'Damage per match' })] : null,
   tableView([{ head: 'Played', cell: r => day(r.at) }, { head: 'Map', cell: r => r.map }, { head: 'Tank', cell: r => r.tank }, { head: 'Result', cell: r => r.won === true ? 'Win' : r.won === false ? 'Loss' : '–' },
     { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Last 10', num: true, cell: r => `${pct(r.low)}–${pct(r.high)}` }], trend.toReversed())) : null;
 
-  const streak = c?.streak?.length > 1 ? card({ eyebrow: 'Streaks', title: 'Runs of wins and losses', summary: streakSummary(c.streak) },
-    streakChart(c.streak, { height: 130 })) : null;
-
-  const days = card({ eyebrow: 'Activity', title: 'Matches per day', summary: `${plural(d.days.length, 'day')} with games. Hover a day for its results.` },
-    legend([['win', 'Won'], ['loss', 'Lost'], ['dim', 'No result']]),
-    columns({ rows: d.days.slice(-30), stack: [{ get: x => x.wins, cls: 'win' }, { get: x => x.losses, cls: 'loss' }, { get: x => x.unknown, cls: 'dim' }],
-      label: x => date(x.day + 'T12:00'), tip: x => [date(x.day + 'T12:00'), `${x.wins} won, ${x.losses} lost, ${x.unknown} no result`], height: 160 }));
-
-  // Where you win: tank by map.
-  const m = c?.matrix, matrix = m?.cells?.length ? card({ eyebrow: 'Tank × map', title: 'Where each tank wins', cls: 'span-2',
-    summary: `Each square shows the win rate (a range while some results are unknown) and, below it, games. Colour is the middle of the range. Click a square to filter everything to that tank and map.` },
-  heatKey(),
-  heatGrid({ rows: m.tanks.map(x => ({ key: x.key, label: x.name, title: `${x.name}: ${games(x.games)}` })), cols: m.maps.map(x => ({ key: x, label: x })), label: 'Win rate by tank and map',
-    cell: (r, col) => { const v = m.cells.find(x => x.tank === r.key && x.map === col.key); return v && { n: v.games, mid: v.mid, text: shortRate(v), tip: [...rateTip(`${r.label} on ${col.label}`, v, base), `${num(v.damage)} damage a game`, 'Click to filter to this'], open: () => { state.filter = { ...state.filter, tank: r.key, map: col.key }; show('record'); } }; } })) : null;
-
-  const lengths = c?.durations?.length ? card({ eyebrow: 'Match length', title: 'Short games or long ones', summary: lengthSummary(c.durations, base) },
-    rangeRows(c.durations.map(x => ({ label: x.name, r: x, sub: `${num(x.damage)} dmg` })), { base })) : null;
-
-  const team = c?.team && c.team.matches ? card({ eyebrow: 'Teamplay', title: 'Near your team or alone', summary: teamSummary(c.team) },
-    el('div', { class: 'tiles three' }, [['close', `Within ${c.team.close_m} m`], ['mid', `${c.team.close_m}–${c.team.far_m} m`], ['far', `Over ${c.team.far_m} m`]].map(([k, label]) => {
-      const r = c.team[k], h = honest(r), p = points(h?.mid, base);
-      return tile(label, h?.n ? rateText(r) : '–', h?.n ? `${sampleText(h.n)}${p != null ? ` · ${pointsText(p)}` : ''}` : 'no games');
-    })),
-    el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Average gap to the nearest teammate, by match'), legend([['win', 'Win'], ['loss', 'Loss'], ['dim', 'No result']])),
-    scatter({ points: c.team.points.map(p => ({ x: p.gap, y: p.damage, cls: p.won === true ? 'win' : p.won === false ? 'loss' : 'dim',
-      tip: [`${p.map} · ${p.won === true ? 'Win' : p.won === false ? 'Loss' : 'No result'}`, `${p.gap} m from the nearest teammate on average`, `${num(p.damage)} damage`, 'Click to open the match'], open: () => show('match', p.match_id) })),
-    x: { label: 'Metres to the nearest teammate', refs: [[c.team.close_m, `${c.team.close_m} m`], [c.team.far_m, `${c.team.far_m} m`]] }, y: { format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, height: 230, label: 'Team gap against damage' })) : null;
-
-  const badges = c?.badges?.length ? card({ eyebrow: 'Highlights', title: 'Badges', cls: progress ? null : 'span-2' },
-    el('div', { class: 'badges' }, c.badges.map(b => el(b.match_id ? 'button' : 'div', { class: `badge tone-${b.tone}`, type: b.match_id ? 'button' : null, onclick: b.match_id && detailed.has(b.match_id) ? () => show('match', b.match_id) : null },
-      el('span', { class: 'glyph', 'aria-hidden': 'true' }, TONE[b.tone] ?? '●'), el('span', {}, el('b', {}, b.title), el('span', {}, b.text)))))) : null;
-
-  // Your tanks against everyone else's.
+  // 5. Your tanks and maps: where to play.
   const tyrstats = Object.fromEntries((community?.tanks?.overall ?? []).map(r => [r.tank, r.win_rate]));
   const others = r => tyrstats[r.key] ?? r.community?.winrate ?? null, hasOthers = d.tanks.some(r => others(r) != null);
   const recordCols = head => [{ head, cell: r => r.name }, { head: 'Games', num: true, cell: r => r.games }, { head: 'Won', num: true, cell: r => r.wins }, { head: 'Lost', num: true, cell: r => r.losses },
     { head: 'No result', num: true, cell: r => r.unknown }, { head: 'Win rate', num: true, cell: r => rateText(r) }, { head: 'Range', cell: rangeDot },
     { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) }, { head: 'Assist', num: true, cell: r => num(r.assist) },
     { head: 'Kills', num: true, cell: r => one(r.kills) }, { head: 'Survived', num: true, cell: r => r.detailed ? `${r.survived}/${r.detailed}` : '–' }];
-  const tanks = card({ eyebrow: 'Record', title: 'Your tanks', summary: hasOthers ? `Bars show where your win rate sits; the diamond is everyone else's on that tank${tyrstats && Object.keys(tyrstats).length ? ' (TyrStats community uploads)' : ' (938 shared matches, August 2026)'}. Click a tank for more.` : 'Bars show where your win rate sits. Click a tank for more.' },
-    hasOthers ? legend([['me', 'You (range and middle)', 'band'], ['ink', 'Everyone', 'diamond']]) : null,
+  const tanksCard = card({ eyebrow: 'Tanks', title: 'Your tanks', summary: `Your win rate on each tank, with its n and points against your overall rate.${hasOthers ? ' ◇ is everyone else on that tank (TyrStats).' : ''} Click for more.` },
     rangeRows(d.tanks.map(r => ({ label: r.name, r, open: () => drill('tank', r.key), sub: `${num(r.damage)} dmg` })), { base, compare: row => others(row.r) }),
     tableView(recordCols('Tank'), d.tanks, 'All numbers'));
-  const maps = card({ eyebrow: 'Record', title: 'Your maps', summary: 'Click a map for its tanks, lengths and matches.' },
+  const mapsCard = card({ eyebrow: 'Maps', title: 'Your maps', summary: 'Your win rate on each map. Click for its tanks, lengths and matches.' },
     rangeRows(d.maps.map(r => ({ label: r.name, r, open: () => drill('map', r.key), sub: `${num(r.damage)} dmg` })), { base }),
     tableView(recordCols('Map'), d.maps, 'All numbers'));
 
-  return [bar, nudge, replayWarning(health), c ? null : el('div', { class: 'banner' }, el('span', {}, 'Some charts couldn\'t load just now. They come back when the page refreshes after the next match, or when you open Overview again.')), hero, focus, el('div', { class: 'grid' }, form, streak, days, matrix, lengths, team, tanks, maps, progressCard(progress), badges),
-    note(`Damage, blocked, assist and kills come from the ${games(t.scored)} where they're known, and survival from the ${games(t.detailed)} with a replay.`)].filter(Boolean);
+  // 6. Where each tank wins.
+  const m = c?.matrix, matrix = m?.cells?.length && m.tanks.length > 1 ? card({ eyebrow: 'Tank × map', title: 'Where each tank wins', cls: 'span-2',
+    summary: 'Win rate (a range while results are unknown) with games below. Colour is the middle of the range. Click a square to filter the page to it.', actions: heatKey() },
+  heatGrid({ rows: m.tanks.map(x => ({ key: x.key, label: x.name, title: `${x.name}: ${games(x.games)}` })), cols: m.maps.map(x => ({ key: x, label: x })), label: 'Win rate by tank and map',
+    cell: (r, col) => { const v = m.cells.find(x => x.tank === r.key && x.map === col.key); return v && { n: v.games, mid: v.mid, text: shortRate(v), tip: [...rateTip(`${r.label} on ${col.label}`, v, base), `${num(v.damage)} damage a game`, 'Click to filter to this'], open: () => { state.filter = { ...state.filter, tank: r.key, map: col.key }; show('record'); } }; } })) : null;
+
+  // 7. How you play: match length and staying with your team.
+  const lengths = c?.durations?.length ? card({ eyebrow: 'Match length', title: 'Short games or long ones', summary: lengthSummary(c.durations, base) },
+    rangeRows(c.durations.map(x => ({ label: x.name, r: x, sub: `${num(x.damage)} dmg` })), { base })) : null;
+  const team = c?.team && c.team.matches ? card({ eyebrow: 'Teamplay', title: 'Near your team or alone', summary: teamSummary(c.team) },
+    rangeRows([['close', `Within ${c.team.close_m} m`], ['mid', `${c.team.close_m}–${c.team.far_m} m`], ['far', `Over ${c.team.far_m} m`]].filter(([k]) => c.team[k]?.games)
+      .map(([k, label]) => ({ label, r: c.team[k], sub: `${num(c.team[k].damage)} dmg` })), { base }),
+    el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Gap to the nearest teammate, by match'), legend([['win', 'Win'], ['loss', 'Loss'], ['dim', 'No result']])),
+    scatter({ points: c.team.points.map(p => ({ x: p.gap, y: p.damage, cls: p.won === true ? 'win' : p.won === false ? 'loss' : 'dim',
+      tip: [`${p.map} · ${p.won === true ? 'Win' : p.won === false ? 'Loss' : 'No result'}`, `${p.gap} m from the nearest teammate on average`, `${num(p.damage)} damage`, 'Click to open the match'], open: () => show('match', p.match_id) })),
+    x: { label: 'Metres to the nearest teammate', refs: [[c.team.close_m, `${c.team.close_m} m`], [c.team.far_m, `${c.team.far_m} m`]] }, y: { format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, height: 170, label: 'Team gap against damage' })) : null;
+
+  // 8. Rank and highlights.
+  const badges = c?.badges?.length ? card({ eyebrow: 'Highlights', title: 'Badges', cls: progress ? null : 'span-2' },
+    el('div', { class: 'badges' }, c.badges.map(b => el(b.match_id ? 'button' : 'div', { class: `badge tone-${b.tone}`, type: b.match_id ? 'button' : null, onclick: b.match_id && detailed.has(b.match_id) ? () => show('match', b.match_id) : null },
+      el('span', { class: 'glyph', 'aria-hidden': 'true' }, TONE[b.tone] ?? '●'), el('span', {}, el('b', {}, b.title), el('span', {}, b.text)))))) : null;
+
+  return [bar, nudge, replayWarning(health), c ? null : el('div', { class: 'banner' }, el('span', {}, 'Some charts couldn\'t load just now. They come back when the page refreshes after the next match, or when you open Overview again.')),
+    hero, focus, el('div', { class: 'grid' }, formCard, tanksCard, mapsCard, matrix, lengths, team, progressCard(progress), badges),
+    note(`Damage, blocked and kills are averages over the ${games(t.scored)} where they're known; survival is from the ${games(t.detailed)} with a replay.`)].filter(Boolean);
 }
 
 function streakSummary(rows) {

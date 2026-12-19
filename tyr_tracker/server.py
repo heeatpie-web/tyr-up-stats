@@ -10,13 +10,13 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, backup, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -106,13 +106,9 @@ def answer(store, path, query, saved=None):
             found["lines"].append(f"Build: {found['build']['name']}, the {found['build']['why']}.")
         return found
     if path == "/api/status":
-        activity = store.setting("activity")
-        try:
-            activity = json.loads(activity) if activity else None
-        except ValueError:
-            activity = None
-        return {"activity": activity, "last_check": store.setting("last_check"),
-                "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], "latest": latest(store, me)}
+        return status(store, me, saved)
+    if path == "/api/meta-local":
+        return analytics.local_meta(store.db, first("version"))
     if path == "/api/cockpit":
         days = first("days")
         return cockpit.cockpit(store.db, me, int(days) if days.isdigit() else None, first("tank"), first("map")) if me else None
@@ -198,12 +194,81 @@ def act(store, path, body):
     if path == "/api/hud":
         builds.save_hud_read(store, body.get("at"), body.get("slots"))
         return {}
+    if path == "/api/battles-ocr":
+        # Text the desktop app read off Tyr's Battles page; see battles_ocr.py.
+        lines, width = body.get("lines"), body.get("width")
+        if not isinstance(lines, list) or len(lines) > 500 or not isinstance(width, int) or not 200 <= width <= 10000:
+            raise ValueError("Bad OCR lines.")
+        clean = [{"text": l["text"][:120], **{k: float(l[k]) for k in ("x", "y", "w", "h")}} for l in lines
+                 if isinstance(l, dict) and isinstance(l.get("text"), str)
+                 and all(isinstance(l.get(k), (int, float)) for k in ("x", "y", "w", "h"))]
+        at = body.get("at")
+        when = datetime.fromtimestamp(at / 1000) if isinstance(at, (int, float)) and at > 0 else None
+        me = store.me()
+        if not me:
+            return {"rows": 0, "saved": 0}
+        rows = battles_ocr.parse(clean, width)
+        return {"rows": len(rows), "saved": battles_ocr.save(store, me, rows, when)}
     if path == "/api/backup":
         db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
         if not db_file:
             raise ValueError("Can't back up an in-memory database.")
         return backup.create_backup(db_file) or {}
     return None
+
+
+STALE_ACTIVITY = 15 * 60  # seconds; reading one replay never takes this long, so the watcher stopped
+
+
+def status(store, me, saved=None):
+    """What the importer is doing, for the sidebar. Besides the watcher's own `activity`:
+    `waiting`, archived copies not read yet (what a paused pass is holding back), and
+    `found`, replays Tyr wrote since the last check that the next pass will pick up, with
+    when that pass is due. Activity left behind by a watcher that stopped is dropped."""
+    activity = store.setting("activity")
+    try:
+        activity = json.loads(activity) if activity else None
+    except ValueError:
+        activity = None
+    if not isinstance(activity, dict) or not activity.get("text"):
+        activity = None
+    now = datetime.now()
+    if activity and not activity.get("paused") and activity.get("since"):
+        try:
+            if (now - datetime.fromisoformat(activity["since"])).total_seconds() > STALE_ACTIVITY:
+                activity = None
+        except (TypeError, ValueError):
+            pass
+    db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+    waiting, found, last_check = 0, 0, store.setting("last_check")
+    if db_file:
+        archive_dir = Path(db_file).parent / "replays"
+        try:
+            copies = {p.stem for p in archive_dir.glob("*.replay")} if archive_dir.exists() else set()
+        except OSError:
+            copies = set()
+        if copies:
+            read = {r[0] for r in store.db.execute("SELECT sha256 FROM replays")}
+            waiting = len(copies - read)
+    try:
+        checked = datetime.fromisoformat(last_check) if last_check else None
+    except ValueError:
+        checked = None
+    try:
+        since = checked.timestamp() if checked else None
+        demos = Path(saved or importer.saved_dir()) / "Demos"
+        if since is not None and demos.exists():
+            # Settled files only (as the importer waits for), so one still being written isn't counted.
+            # Tyr also writes a short stub when a match starts; the pill says "checking", not "adding".
+            settled = time.time() - importer.SETTLE_SECONDS
+            found = sum(1 for f in demos.glob("*.replay") if since < f.stat().st_mtime <= settled)
+    except (OSError, ValueError, KeyError):
+        found = 0
+    every = store.setting("check_every")
+    every = int(every) if every and every.isdigit() else int(SETTINGS["check_every"])
+    return {"activity": activity, "last_check": last_check, "check_every": every, "waiting": waiting, "found": found,
+            "next_check": (checked + timedelta(seconds=every)).isoformat(timespec="seconds") if checked else None,
+            "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], "latest": latest(store, me)}
 
 
 def latest(store, me):

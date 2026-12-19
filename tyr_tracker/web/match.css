@@ -1,0 +1,114 @@
+/* The match page: dense cards, the replay viewer with its side bars, the export panel. */
+main[data-view="match"] { display: grid; gap: 14px; align-content: start; }
+main[data-view="match"] > * { margin: 0; }
+main[data-view="match"] .mv-nav { margin: 0; }
+main[data-view="match"] .card { padding: 14px 16px; }
+main[data-view="match"] .card::before { left: 16px; }
+main[data-view="match"] .card-head { margin-bottom: 2px; gap: 10px; }
+main[data-view="match"] .card-head h2 { font-size: 15.5px; margin-top: 1px; }
+main[data-view="match"] .summary { font-size: 12.5px; margin: 2px 0 8px; }
+main[data-view="match"] .note { font-size: 11.5px; margin-top: 8px; }
+main[data-view="match"] .lessons { gap: 4px; font-size: 13px; }
+main[data-view="match"] .advice { font-size: 13px; }
+main[data-view="match"] .eyebrow.sub { margin: 10px 0 4px; }
+main[data-view="match"] .build-rows { gap: 6px; }
+main[data-view="match"] .build-row { grid-template-columns: 84px minmax(0, 1fr); gap: 8px; }
+main[data-view="match"] .build-row .chip { font-size: 12px; padding: 2px 8px 2px 3px; }
+main[data-view="match"] .build-row .chip img { width: 20px; height: 20px; }
+main[data-view="match"] .chips { gap: 4px; }
+main[data-view="match"] table.dense td, main[data-view="match"] table.dense th { padding-top: 4px; padding-bottom: 4px; }
+main[data-view="match"] .table-view { margin-top: 6px; }
+
+/* Header: title and result on the left, six tiles on the right when there is room. */
+main[data-view="match"] .mv-head { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.9fr); gap: 8px 18px; align-items: center; }
+main[data-view="match"] .mv-head h1 { font-size: 25px; margin: 2px 0 2px; }
+main[data-view="match"] .mv-head .summary { margin: 0; }
+main[data-view="match"] .mv-head .tiles { margin: 0; gap: 8px; }
+main[data-view="match"] .mv-head .tile { padding: 8px 10px; }
+main[data-view="match"] .mv-head .tile strong { font-size: 19px; }
+main[data-view="match"] .mv-left { margin: 6px 0 0; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--warn, #e0a030), transparent 55%); background: color-mix(in srgb, var(--warn, #e0a030), var(--surface) 90%); }
+
+/* Viewer: map and playback on the left, every tank's health and hits on the right. */
+main[data-view="match"] .mv-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 4px 0 8px; }
+main[data-view="match"] .mv-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+main[data-view="match"] .mv-checks label.check { font-size: 12.5px; gap: 6px; }
+main[data-view="match"] .mv-body { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 14px; align-items: start; }
+main[data-view="match"] .mv-stage canvas { max-height: 74vh; cursor: default; }
+main[data-view="match"] .mv-stage canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main[data-view="match"] .mv-stage .tools.player { margin: 8px 0 6px; gap: 8px; flex-wrap: nowrap; }
+main[data-view="match"] .mv-stage .tools.player input[type=range] { flex: 1; min-width: 80px; }
+main[data-view="match"] .mv-stage .tools.player .clock { min-width: 84px; }
+main[data-view="match"] .mv-keys .legend, main[data-view="match"] .mv-keys .summary { margin: 0; font-size: 11.5px; gap: 4px 12px; }
+.mv-sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); vertical-align: -1px; margin-right: 5px; flex: none; }
+.mv-sw.line { width: 14px; height: 2px; border-radius: 1px; vertical-align: 3px; }
+.mv-sw.ring { background: none; border: 2px solid var(--c); width: 9px; height: 9px; }
+.mv-sw.sq { border-radius: 2px; }
+
+main[data-view="match"] .mv-side { display: grid; gap: 3px; max-height: 80vh; overflow-y: auto; padding-right: 4px; font-size: 12px; }
+main[data-view="match"] .mv-side > .eyebrow { margin: 6px 0 2px; }
+main[data-view="match"] .mv-side > .eyebrow:first-child { margin-top: 0; }
+main[data-view="match"] .mv-row { display: grid; gap: 2px; padding: 4px 6px; border-radius: 7px; border: 1px solid transparent; cursor: pointer; }
+main[data-view="match"] .mv-row:hover, main[data-view="match"] .mv-row:focus-visible { background: var(--raise); outline: none; }
+main[data-view="match"] .mv-row.focus { border-color: var(--hair); background: var(--raise); }
+main[data-view="match"] .mv-row.dead { opacity: .5; }
+main[data-view="match"] .mv-who { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+main[data-view="match"] .mv-who .mv-sw { align-self: center; }
+main[data-view="match"] .mv-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+main[data-view="match"] .mv-who small { color: var(--dim); white-space: nowrap; }
+main[data-view="match"] .mv-who small.num { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--soft); }
+main[data-view="match"] .mv-hp { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--line), transparent 30%); overflow: hidden; }
+main[data-view="match"] .mv-hp i { display: block; height: 100%; background: #4ade80; transition: width .2s linear; }
+main[data-view="match"] .mv-hp i.mid { background: #fbbf24; }
+main[data-view="match"] .mv-hp i.low { background: #f87171; }
+main[data-view="match"] .mv-track { position: relative; height: 14px; }
+main[data-view="match"] .mv-strip { display: block; width: 100%; height: 14px; border: 0; border-radius: 3px; aspect-ratio: auto; max-height: none; background: none; cursor: crosshair; }
+main[data-view="match"] .mv-cursor { position: absolute; top: -1px; bottom: -1px; width: 1.5px; background: var(--ink); opacity: .7; pointer-events: none; }
+main[data-view="match"] .mv-feed { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+main[data-view="match"] .mv-feed li { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+main[data-view="match"] .mv-feed li .num { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+main[data-view="match"] .mv-feed li .mv-sw { width: 7px; height: 7px; align-self: center; margin: 0; }
+main[data-view="match"] .mv-feed li b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+main[data-view="match"] .mv-feed li small { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+main[data-view="match"] .mv-feed li.none { color: var(--dim); }
+
+/* Export panel. */
+main[data-view="match"] .mv-export { position: relative; }
+main[data-view="match"] .mv-export > summary { list-style: none; font-size: 12.5px; padding: 5px 10px; }
+main[data-view="match"] .mv-export > summary::-webkit-details-marker { display: none; }
+main[data-view="match"] .mv-export-box { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; width: min(560px, 80vw); display: grid; gap: 8px; padding: 12px;
+  border: 1px solid var(--hair); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 30px color-mix(in srgb, #000, transparent 65%); }
+main[data-view="match"] .mv-export-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 12.5px; }
+main[data-view="match"] .mv-export-row label { display: inline-flex; gap: 6px; align-items: center; color: var(--soft); }
+main[data-view="match"] .mv-export-row input[type=text] { width: 58px; font-family: var(--mono); font-size: 12px; padding: 5px 6px; }
+main[data-view="match"] .mv-export-row select { font-size: 12px; }
+main[data-view="match"] .act.small { padding: 4px 8px; font-size: 11.5px; }
+main[data-view="match"] .mv-export-status:empty { display: none; }
+
+/* Cards below the viewer flow into up to three columns, so short cards never leave holes. */
+main[data-view="match"] .mv-cards { columns: 3 330px; column-gap: 14px; }
+main[data-view="match"] .mv-cards > .card { break-inside: avoid; margin: 0 0 14px; display: block; }
+main[data-view="match"] .mv-cards > .card:last-child { margin-bottom: 0; }
+main[data-view="match"] .mv-two { display: grid; gap: 4px; }
+main[data-view="match"] .mv-boards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+main[data-view="match"] .mv-takeaway { margin: 10px 0 0; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--raise); border-radius: 0 8px 8px 0; font-size: 12.5px; }
+main[data-view="match"] .cellbar { min-width: 90px; }
+main[data-view="match"] .tel-chart { margin-bottom: 8px; }
+
+@media (min-width: 1700px) { main[data-view="match"] .mv-two { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; } }
+@media (max-width: 1280px) {
+  main[data-view="match"] .mv-head { grid-template-columns: 1fr; }
+  main[data-view="match"] .mv-head .tiles.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 1100px) {
+  main[data-view="match"] .mv-body { grid-template-columns: 1fr; }
+  main[data-view="match"] .mv-side { max-height: none; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+  main[data-view="match"] .mv-side > .eyebrow, main[data-view="match"] .mv-side > .mv-feed { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
+  main[data-view="match"] .mv-boards { grid-template-columns: 1fr; }
+  main[data-view="match"] .mv-head .tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* The export canvas while it records (Chromium only records canvases on the page). */
+canvas.mv-recording { position: fixed; left: 0; top: 0; width: 32px; height: 20px; opacity: .01; pointer-events: none; border: 0; aspect-ratio: auto; z-index: -1; }

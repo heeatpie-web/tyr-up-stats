@@ -5,6 +5,9 @@ const { execFile, spawn } = require('node:child_process');
 const hud = require('./hudreader.cjs');
 const chime = require('./chime.cjs');
 const tyrWindow = require('./tyrwindow.cjs');
+// Loaded on first use: the OCR runtime is large and most sessions never need it.
+let paddleModule = null;
+const paddle = { read: image => (paddleModule ??= require('./paddleocr.cjs')).read(image) };
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -238,6 +241,16 @@ async function readHud() {
   return kept === true;
 }
 async function readHudOnce() {
+  const shot = await captureTyr();
+  if (typeof shot === 'string') return shot;
+  const { width, height } = shot.getSize();
+  const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
+  if (!slots) return 'No loadout HUD found on screen';
+  await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  return true;
+}
+// A picture of Tyr's drawing area, or why there isn't one.
+async function captureTyr() {
   const rect = await tyrWindow.clientRect();
   if (!rect) return 'Tyr has no window open';
   if (!rect.front) return 'Tyr was not the window in front';
@@ -250,11 +263,59 @@ async function readHudOnce() {
   const full = (sources.find(s => s.display_id === String(display.d.id)) ?? sources[0])?.thumbnail;
   if (!full || full.isEmpty()) return 'The screen capture came back empty';
   const area = { x: rect.x - display.x, y: rect.y - display.y, width: Math.min(rect.width, display.width - (rect.x - display.x)), height: Math.min(rect.height, display.height - (rect.y - display.y)) };
-  const shot = full.crop(area), { width, height } = shot.getSize();
-  const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
-  if (!slots) return 'No loadout HUD found on screen';
-  await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  return full.crop(area);
+}
+
+// Tyr's Battles page lists your last 20 results, including matches you left after being
+// destroyed (the replay and log stop then, so the result is otherwise unknown). While
+// the log says that page is open, look every few seconds (you may scroll), read its
+// text with PaddleOCR (Windows' own OCR as a fallback) and send the lines to the backend, which ties rows to
+// matches (battles_ocr.py). Only text leaves this function; the picture isn't kept.
+const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 3000, BATTLES_MOST = 40;
+const OCR_SCRIPT = fs.readFileSync(path.join(__dirname, 'ocr.ps1'), 'utf8');
+let battlesLooks = 0, battlesLast = null, battlesBusy = false;
+const battlesStatus = { reads: 0, saved: 0, last_at: null, last_result: null };
+function ocr(file) {
+  const command = `& { ${OCR_SCRIPT} } -Path '${file.replaceAll("'", "''")}' -Scale 3`;
+  return new Promise((resolve, reject) => execFile(tyrWindow.POWERSHELL,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')],
+    { windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, out) => {
+      if (error) return reject(error);
+      try { resolve(JSON.parse(String(out).trim() || '[]')); } catch (e) { reject(e); }
+    }));
+}
+async function readBattles() {
+  const shot = await captureTyr();
+  if (typeof shot === 'string') return shot;
+  const png = shot.toPNG(), sample = png.length;  // the page didn't move if the picture is the same size
+  if (battlesLast === sample) return 'unchanged';
+  battlesLast = sample;
+  let lines;
+  try { lines = await paddle.read(shot); }  // PaddleOCR models, as in the Wildgate tracker
+  catch (error) {  // models missing or the runtime failed: fall back to Windows' own OCR
+    log(`battles: PaddleOCR failed (${error.message}); using Windows OCR`);
+    const file = path.join(os.tmpdir(), `tyr-up-stats-battles-${process.pid}.png`);
+    await fs.promises.writeFile(file, png);
+    try { lines = await ocr(file); } finally { fs.promises.rm(file, { force: true }).catch(() => {}); }
+  }
+  const answer = await (await api(`${address()}api/battles-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
+    body: JSON.stringify({ lines: lines.slice(0, 500), width: shot.getSize().width, at: Date.now() }) })).json();
+  battlesStatus.reads++; battlesStatus.saved += answer.saved ?? 0; battlesStatus.last_at = Date.now();
+  battlesStatus.last_result = `${answer.rows ?? 0} rows read, ${answer.saved ?? 0} matched`;
+  log(`battles: ${battlesStatus.last_result}`);
   return true;
+}
+async function battlesLoop() {
+  try {
+    tyrLog.read();
+    const open = tyrLog.screen != null && BATTLES_SCREEN.test(tyrLog.screen);
+    if (!open) { battlesLooks = 0; battlesLast = null; }
+    else if (config.readHud && port && !battlesBusy && !reading && battlesLooks < BATTLES_MOST) {
+      battlesBusy = true; battlesLooks++;
+      try { const r = await readBattles(); if (r !== true && r !== 'unchanged') log(`battles: ${r}`); } finally { battlesBusy = false; }
+    }
+  } catch (error) { log(`battles: ${error.message}`); }
+  setTimeout(battlesLoop, BATTLES_EVERY);
 }
 
 // Tyr's log says when its match HUD opens, so the screen is only looked at in a match:
@@ -321,7 +382,7 @@ function handle(name, work) {
     return work(...args);
   });
 }
-handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, readHud: config.readHud, update, hud: hudStatus }));
+handle('get', () => ({ startWithWindows: config.startWithWindows, keepRunning: config.keepRunning, autoUpdate: config.autoUpdate, pickUpBuilds: config.pickUpBuilds, readHud: config.readHud, update, hud: hudStatus, battles: battlesStatus }));
 handle('set', changes => {
   const allowed = Object.fromEntries(Object.entries(changes ?? {}).filter(([k, v]) => ['startWithWindows', 'keepRunning', 'autoUpdate', 'pickUpBuilds', 'readHud'].includes(k) && typeof v === 'boolean'));
   saveConfig(allowed);
@@ -371,6 +432,7 @@ else {
     setInterval(pickUpBuild, 1000);
     setInterval(watchMatches, 5000);
     setTimeout(hudLoop, HUD_LOOK);
+    setTimeout(battlesLoop, HUD_LOOK);
     if (!process.argv.includes('--hidden')) showWindow();
     if (updater) {
       const look = () => { if (config.autoUpdate) checkForUpdate(); };

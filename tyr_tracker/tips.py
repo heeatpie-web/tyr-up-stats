@@ -8,8 +8,8 @@ TIPS = {
     "Slow": [  # Helio
         "Helio is at its best brawling: keep the front plate angled and wiggle so shells bounce, then fire back fast.",
         "Bubble size and duration trade off: a short, large bubble is a push tool, a long one holds an area.",
-        "On energy builds, raise the bubble when you're about to gain energy from it (taking or bouncing shots, hitting enemies), and avoid using it under about 50 energy unless you need the cover or the healing.",
-        "Bubbles heal you over time and stall flanks and pushes, so drop them where the enemy wants to drive.",
+        "On energy builds, raise the bubble when you're about to gain energy from it (taking or bouncing shots, hitting enemies), and avoid using it under about 50 energy unless you need the cover right now.",
+        "Bubbles stall flanks and pushes, so drop them where the enemy wants to drive. They do not heal you over time.",
         "Gun depression is poor. Pure damage builds suit flat maps such as Core and Wind Valley; on hilly maps fight from level ground.",
         "Safe components are Duplicator, Calibration Agitator and Adaptive Hardening. Quick Slot and Hot Chamber hit harder but punish missed shots.",
         "Players agree Helio depends on the map more than any other heavy: tight walls and corridors (Core) suit it, while wide-open ground like Divide leaves it outranged, especially against artillery.",

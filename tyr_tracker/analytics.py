@@ -35,6 +35,18 @@ def rate(wins, games):
             "high": (mid + spread) / scale, "score": (wins + PRIOR_GAMES / 2) / (games + PRIOR_GAMES)}
 
 
+def ranged(results):
+    """rate() for a list of True / False / None results. While any are unknown there is no
+    single rate, only the lowest and highest it could be; the score uses the middle."""
+    games, wins = len(results), sum(r is True or r == 1 for r in results)
+    unknown = sum(r is None for r in results)
+    out = rate(wins, games)
+    if unknown:
+        out.update(rate=None, low=wins / games, high=(wins + unknown) / games,
+                   score=(wins + unknown / 2 + PRIOR_GAMES / 2) / (games + PRIOR_GAMES))
+    return {**out, "unknown": unknown, "losses": games - wins - unknown}
+
+
 def _mean(values):
     known = [v for v in values if v is not None]
     return round(sum(known) / len(known), 1) if known else None
@@ -103,11 +115,11 @@ def teammates(db, me, only=None):
         " o.party_id IS NOT NULL AND o.party_id = p.party_id AS squad"
         " FROM match_players p JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
         " JOIN match_players o ON o.match_id = p.match_id AND o.team = p.team AND o.steam_id != p.steam_id"
-        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL"
+        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom'"
         " ORDER BY m.started_at DESC", (me,)).fetchall()
     rows = [r for r in rows if only is None or r["match_id"] in only]
     people = [{"name": g[0]["name"], "squad": any(r["squad"] for r in g),
-               "my_damage": _mean(r["damage"] for r in g), **rate(sum(r["won"] for r in g), len(g))}
+               "my_damage": _mean(r["damage"] for r in g), **ranged([r["won"] for r in g])}
               for g in _group(rows, "steam_id").values()]
     return sorted(people, key=lambda p: (-p["score"], -p["games"], p["name"].lower()))
 
@@ -372,10 +384,12 @@ def _match(db, me, match_id, row):
             "me": p["steam_id"] is not None and p["steam_id"] == me, "tank": tanks.display_name(p["tank"]) or "Unknown",
             "components": parts.get((p["name"], "component"), []), "talents": parts.get((p["name"], "talent"), []),
             "shells": parts.get((p["name"], "shell"), []),
+            "keystone": label(p["main_talent"].rsplit(".", 1)[-1], p["tank"], "talent") if p["main_talent"] else None,
             "health": json.loads(p["health"] or "[]"), "track": json.loads(p["track"] or "[]")})
     deaths = [dict(d) for d in db.execute("SELECT victim, killer, t, x, y FROM deaths WHERE match_id = ? ORDER BY t", (match_id,))]
     found = {"match_id": match_id, "map": row["map"], "started_at": row["started_at"], "duration_s": row["duration_s"],
              "winning_team": row["winning_team"], "warnings": json.loads(row["warnings"]),
+             "status": row["status"],  # 'no_scoreboard': the replay stopped before the end
              "players": players, "deaths": deaths}
     me_name = next((p["name"] for p in players if p["me"]), None)
     found["review"] = review.review(found, me_name)
@@ -406,7 +420,7 @@ def against(db, me, only):
     rows = db.execute(
         "SELECT DISTINCT m.match_id, e.tank, w.winner = p.team AS won FROM match_players p"
         " JOIN matches m USING (match_id) JOIN match_winner w USING (match_id) JOIN match_players e ON e.match_id = p.match_id AND e.team != p.team"
-        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND w.winner IS NOT NULL AND e.tank IS NOT NULL", (me,))
+        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND e.tank IS NOT NULL", (me,))
     groups = _group([r for r in rows if r["match_id"] in only], "tank")
     kills = db.execute(
         "SELECT d.match_id, v.steam_id = :me AS lost, CASE WHEN v.steam_id = :me THEN k.tank ELSE v.tank END AS tank"
@@ -414,7 +428,7 @@ def against(db, me, only):
         " JOIN match_players k ON k.match_id = d.match_id AND k.name = d.killer"
         " WHERE (v.steam_id = :me OR k.steam_id = :me) AND v.name != k.name", {"me": me}).fetchall()
     kills = [k for k in kills if k["match_id"] in only]
-    return sorted(({"key": tank, "name": tanks.display_name(tank), **rate(sum(r["won"] for r in g), len(g)),
+    return sorted(({"key": tank, "name": tanks.display_name(tank), **ranged([r["won"] for r in g]),
                     "you_killed": sum(k["tank"] == tank and not k["lost"] for k in kills),
                     "killed_you": sum(k["tank"] == tank and bool(k["lost"]) for k in kills)}
                    for tank, g in groups.items()), key=lambda r: (-r["killed_you"], -r["games"], r["name"]))
@@ -455,3 +469,73 @@ def my_builds(store, me):
 def replay_builds(store, me):
     """Loadouts your replays show you played that match none of your saved builds."""
     return saved_builds.unsaved(store, me, all_games(store.db, me), summarise) if me else []
+
+
+# ---------- Meta from your own replays: game updates and damage per tank ----------
+MIN_META = 50  # player-games before a tank's averages are more than a hint (as on the Meta page)
+
+
+def game_updates(db):
+    """Every game version in your replays, newest first: the first and last time it was
+    seen, its real matches, and a readable label. Two versions can start on the same day,
+    so the label keeps the version number. The first row is the current update."""
+    rows = db.execute(
+        "SELECT m.game_version AS version, MIN(m.started_at) AS first_seen, MAX(m.started_at) AS last_seen,"
+        f" SUM(CASE WHEN {REAL_MATCH} THEN 1 ELSE 0 END) AS matches"
+        " FROM matches m WHERE m.game_version IS NOT NULL GROUP BY m.game_version"
+        " ORDER BY MAX(m.started_at) DESC, m.game_version DESC").fetchall()
+    out = []
+    for r in rows:
+        try:
+            when = datetime.fromisoformat((r["first_seen"] or "")[:19])
+            label = f"Update of {when:%b} {when.day} ({r['version']})"
+        except ValueError:
+            label = f"Update {r['version']}"
+        out.append({"version": r["version"], "label": label, "first_seen": r["first_seen"],
+                    "last_seen": r["last_seen"], "matches": r["matches"] or 0})
+    return out
+
+
+def tank_damage(db, version=None):
+    """Per tank, every player in your replays (you included): games, the win rate as a
+    range while winners are unknown, and average damage dealt, damage a minute, blocked,
+    damage taken, assist and kills. Averages use only matches with the end-of-match
+    scoreboard, since a replay that stops early has totals that stop early too.
+    `version` keeps one game update; None keeps all."""
+    rows = db.execute(
+        "SELECT p.tank, p.damage, p.blocked, p.damage_taken, p.assist, p.kills, m.duration_s, m.status,"
+        " CASE WHEN w.winner IS NULL OR p.team IS NULL THEN NULL ELSE w.winner = p.team END AS won"
+        " FROM match_players p JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
+        f" WHERE {REAL_MATCH} AND p.tank IS NOT NULL" + (" AND m.game_version = ?" if version is not None else ""),
+        (version,) if version is not None else ()).fetchall()
+    out = []
+    for tank, group in _group(rows, "tank").items():
+        full = [r for r in group if r["status"] == "complete" and r["damage"] is not None]
+        per_min = [r["damage"] / (r["duration_s"] / 60) for r in full if (r["duration_s"] or 0) >= 60]
+        dealt = sorted(r["damage"] for r in full)
+        out.append({"key": tank, "name": tanks.display_name(tank) or tank, "games": len(group), "n": len(full),
+                    "few": len(full) < MIN_META, **ranged([r["won"] for r in group]),
+                    "damage": _mean(r["damage"] for r in full), "dpm": _mean(per_min),
+                    "median_damage": (dealt[len(dealt) // 2] if len(dealt) % 2 else (dealt[len(dealt) // 2 - 1] + dealt[len(dealt) // 2]) / 2) if dealt else None,
+                    **{k: _mean(r[src] for r in full) for k, src in (("blocked", "blocked"), ("taken", "damage_taken"),
+                                                                      ("assist", "assist"), ("kills", "kills"))}})
+    return sorted(out, key=lambda r: (r["damage"] is None, -(r["damage"] or 0), r["name"]))
+
+
+def local_meta(db, version=""):
+    """The Meta page's own-replay section. `version`: "" for the current update, "all",
+    or a version number."""
+    updates = game_updates(db)
+    current = updates[0]["version"] if updates else None
+    if version == "all":
+        chosen = None
+    elif str(version).isdigit() and any(u["version"] == int(version) for u in updates):
+        chosen = int(version)
+    else:
+        chosen = current
+    picked = next((u for u in updates if u["version"] == chosen), None)
+    rows = tank_damage(db, chosen) if updates else []
+    count = db.execute(f"SELECT COUNT(*) AS n, SUM(m.status = 'complete') AS full FROM matches m WHERE {REAL_MATCH}"
+                       + (" AND m.game_version = ?" if chosen is not None else ""), (chosen,) if chosen is not None else ()).fetchone()
+    return {"updates": updates, "current": current, "version": chosen, "label": picked["label"] if picked else "All updates",
+            "matches": count["n"] or 0, "scored_matches": count["full"] or 0, "min_games": MIN_META, "tanks": rows}

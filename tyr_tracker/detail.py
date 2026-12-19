@@ -425,17 +425,45 @@ def collect_ping_wheel(decoder, state, table, name_of):
     return sorted(out, key=lambda x: (x["t"], x["tag"]))
 
 
-def collect_zone_events(decoder, state):
+# Zones, deployables and projectiles decode at 1/100 scale through the decoder's movement
+# reader (tanks decode at full scale): ForcePush [350, 305] opens at [34969, 30487] cm.
+# A channel-open location is exact, so it wins when there is one.
+NON_PAWN_SCALE = 100
+
+
+def _scaled_xy(decoder, payload, bits):
+    moved = decoder.try_decode_rep_movement(payload, bits)
+    if not moved:
+        return None
+    x, y = moved[0]["loc"][:2]
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return round(x * NON_PAWN_SCALE), round(y * NON_PAWN_SCALE)
+
+
+def _open_xy(opened):
+    loc = opened.get("location")
+    if not loc or not all(math.isfinite(v) for v in loc[:2]):
+        return None
+    return round(loc[0]), round(loc[1])
+
+
+def collect_zone_sites(decoder, state):
+    """{actor: (kind, x, y)} for every Heal, Ammo and Ability zone on the map, used or not.
+    They are level actors without an open location, so their movement is scaled up."""
+    sites = {}
+    for cls, kind in ZONE_CLASSES.items():
+        for _, _, actor, bits, payload in state.raw_prop_samples.get((cls, "ReplicatedMovement"), ()):
+            if actor not in sites:
+                xy = _scaled_xy(decoder, payload, bits)
+                if xy:
+                    sites[actor] = (kind, *xy)
+    return sites
+
+
+def collect_zone_events(decoder, state, sites=None):
     """[{t, kind, x, y}] when a Heal, Ammo or Ability zone enters cooldown (rising edge)."""
-    positions = {}
-    for cls in ZONE_CLASSES:
-        for t, _, actor, bits, payload in state.raw_prop_samples.get((cls, "ReplicatedMovement"), ()):
-            if actor in positions:
-                continue
-            moved = decoder.try_decode_rep_movement(payload, bits)
-            if moved:
-                x, y = moved[0]["loc"][:2]
-                positions[actor] = (round(x), round(y))
+    sites = collect_zone_sites(decoder, state) if sites is None else sites
     out = []
     for cls, kind in ZONE_CLASSES.items():
         on_cd = {}
@@ -447,8 +475,8 @@ def collect_zone_events(decoder, state):
             prev = on_cd.get(actor, False)
             on_cd[actor] = active
             if active and not prev:
-                xy = positions.get(actor)
-                out.append({"t": round(t, 1), "kind": kind, "x": xy[0] if xy else None, "y": xy[1] if xy else None})
+                site = sites.get(actor)
+                out.append({"t": round(t, 1), "kind": kind, "x": site[1] if site else None, "y": site[2] if site else None})
     return sorted(out, key=lambda x: (x["t"], x["kind"]))
 
 
@@ -468,12 +496,8 @@ def _edge_stats(seq, tag_name, end):
     return count, round(total, 1), first
 
 
-def collect_player_events(decoder, state, table, name_of, deaths, duration_s):
-    """Per-player tag transition counts from MinimalReplicationTags: spotting duration,
-    first spot, reloads, commander abilities, track/gun breaks, fires and flips."""
-    died_at = {}
-    for d in deaths:
-        died_at.setdefault(d["victim"], d["t"])
+def _tag_sequences(decoder, state, table, name_of):
+    """Player name -> [(seconds, {tag names})] from MinimalReplicationTags, in time order."""
     seq_by_player = {}
     for t, _, actor, bits, payload in sorted(_tag_rows(state), key=lambda r: r[0]):
         name = name_of.get(actor)
@@ -483,6 +507,31 @@ def collect_player_events(decoder, state, table, name_of, deaths, duration_s):
         if names is None:
             continue
         seq_by_player.setdefault(name, []).append((t, set(names)))
+    return seq_by_player
+
+
+def _windows(seq, tag_name, end):
+    """[[start, end], ...] while the tag is present; an open window ends at `end`."""
+    out, start = [], None
+    for t, s in seq:
+        if tag_name in s and start is None:
+            start = t
+        elif tag_name not in s and start is not None:
+            out.append([round(start, 1), round(t, 1)])
+            start = None
+    if start is not None and end is not None and end > start:
+        out.append([round(start, 1), round(end, 1)])
+    return out
+
+
+def collect_player_events(decoder, state, table, name_of, deaths, duration_s, seq_by_player=None):
+    """Per-player tag transition counts from MinimalReplicationTags: spotting duration,
+    first spot, reloads, commander abilities, track/gun breaks, fires and flips."""
+    died_at = {}
+    for d in deaths:
+        died_at.setdefault(d["victim"], d["t"])
+    if seq_by_player is None:
+        seq_by_player = _tag_sequences(decoder, state, table, name_of)
     out = {}
     for name, seq in sorted(seq_by_player.items()):
         alive_end = died_at.get(name, duration_s or seq[-1][0])
@@ -492,6 +541,24 @@ def collect_player_events(decoder, state, table, name_of, deaths, duration_s):
         for field, tag_name in PLAYER_EVENT_TAGS.items():
             entry[field] = _edge_stats(seq, tag_name, alive_end)[0]
         out[name] = entry
+    return out
+
+
+def collect_timelines(seq_by_player, deaths, duration_s):
+    """Player name -> {spotted: [[start, end]], abilities: [start], reloads: [start]}: when
+    the game marked the tank spotted, and when its ability and gun went on cooldown (a
+    reload starts when a shell is fired). Like the counts, never sent for the recorder."""
+    died_at = {}
+    for d in deaths:
+        died_at.setdefault(d["victim"], d["t"])
+    out = {}
+    for name, seq in sorted(seq_by_player.items()):
+        end = died_at.get(name, duration_s or seq[-1][0])
+        line = {"spotted": _windows(seq, "Gameplay.Vision.Spotted", end),
+                "abilities": [w[0] for w in _windows(seq, PLAYER_EVENT_TAGS["abilities"], end)],
+                "reloads": [w[0] for w in _windows(seq, PLAYER_EVENT_TAGS["reloads"], end)]}
+        if any(line.values()):
+            out[name] = line
     return out
 
 
@@ -506,13 +573,19 @@ def collect_team_health(state):
     return out
 
 
+# Ability actors. BP_ForcePush_C is Helio's Repulsor bubble: its Instigator is a Helio
+# pawn (class BP_SlowZone_C, codename Slow) and its Duration is 15 s, as GameData says.
+# BP_SmokeWall_C is Tricera's (Sentinel) smoke screen: it tears off 25 s after it opens,
+# Tricera's AbilityDuration, and names no instigator.
 DEPLOYABLE_CLASSES = {
     "BP_AbilityBush_C": "bush",
     "BP_SmokeWall_C": "smoke",
-    "BP_ForcePush_C": "push",
+    "BP_ForcePush_C": "bubble",
     "BP_BurnMortarBomb_C": "mortar",
     "BP_SpottingShellPulse_C": "spot_pulse",
 }
+SMOKE_OWNER = "Sentinel"
+SMOKE_REACH = 15000  # cm; with two or more Tricera alive, a wall goes to one only this close and twice as close as the next
 
 
 def collect_titles(decoder, state, table, rec_name_of):
@@ -539,24 +612,216 @@ def collect_titles(decoder, state, table, rec_name_of):
     return out
 
 
-def collect_deployables(decoder, state, name_of, pawn_of):
-    """Player name -> {kind: count} for tactical deployables (bush, smoke, push, mortar, spot_pulse)."""
-    out = {}
-    for cls, kind in DEPLOYABLE_CLASSES.items():
-        seen = set()
-        for _, _, actor, bits, payload in state.raw_prop_samples.get((cls, "Instigator"), ()):
-            if actor in seen:
-                continue
-            seen.add(actor)
-            try:
-                guid = decoder.BitReader(payload, bits).int_packed()
-            except Exception:
-                continue
-            player = pawn_of.get(guid) or name_of.get(guid)
-            if player:
-                counts = out.setdefault(player, {})
-                counts[kind] = counts.get(kind, 0) + 1
+def _guid(decoder, payload, bits):
+    try:
+        return decoder.BitReader(payload, bits).int_packed()
+    except Exception:  # the decoder raises its own error type on short data
+        return None
+
+
+def _rows_by_actor(state, cls, prop):
+    found = {}
+    for row in state.raw_prop_samples.get((cls, prop), ()):
+        found.setdefault(row[2], []).append(row)
+    for rows in found.values():
+        rows.sort(key=lambda r: r[0])
+    return found
+
+
+def _closes_by_actor(state):
+    found = {}
+    for closed in getattr(state, "channel_closes", None) or ():
+        found.setdefault(closed.get("actorGuid"), []).append(closed)
+    for rows in found.values():
+        rows.sort(key=lambda c: c["time"])
+    return found
+
+
+def _opens(state, prefix):
+    """(class, open) for every channel opened for an archetype whose class starts with prefix."""
+    for opened in getattr(state, "channel_opens", None) or ():
+        cls = (opened.get("archetypePath") or "").removeprefix("Default__")
+        if cls.startswith(prefix):
+            yield cls, opened
+
+
+def _who(decoder, rows, t0, t1, pawn_of, name_of):
+    """The player a nonzero Instigator or Owner sent between t0 and t1 points to."""
+    for t, _, _, bits, payload in rows:
+        if t0 - 0.2 <= t <= t1:
+            guid = _guid(decoder, payload, bits)
+            if guid and (guid in pawn_of or guid in name_of):
+                return pawn_of.get(guid) or name_of.get(guid)
+    return None
+
+
+def _position(track, t, gap=3.0):
+    """Where a [(t, x, y)] track was at t, straight between samples, None across a gap."""
+    before = after = None
+    for q in track:
+        if q[0] <= t:
+            before = q
+        else:
+            after = q
+            break
+    if before and after and after[0] - before[0] <= gap:
+        f = (t - before[0]) / (after[0] - before[0])
+        return before[1] + (after[1] - before[1]) * f, before[2] + (after[2] - before[2]) * f
+    near = before if before and t - before[0] <= 1.0 else after if after and after[0] - t <= 1.0 else None
+    return (near[1], near[2]) if near else None
+
+
+def _nearest(players, t, x, y, keep=lambda p: True, died=None):
+    """[(distance cm, name)] of tanks alive at t, nearest first."""
+    out = []
+    for p in players:
+        if not keep(p) or (died and died.get(p["name"], math.inf) < t):
+            continue
+        at = _position(p.get("track") or (), t)
+        if at:
+            out.append((math.hypot(at[0] - x, at[1] - y), p["name"]))
+    return sorted(out)
+
+
+def _double(payload, bits):
+    if bits == 64 and len(payload) == 8:
+        value = struct.unpack("<d", payload)[0]
+        return value if math.isfinite(value) else None
+    return None
+
+
+def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
+    """[{kind, t, end, x, y, player, likely}] for every ability actor the replay shows: Helio
+    bubbles, Tricera smoke walls, Ark bushes, Pyre mortars and spotting pulses. end is None
+    when the replay doesn't say (bushes and pulses only go dormant). player is None when
+    unknown; likely marks a smoke wall credited to the only Tricera near it."""
+    closes, died = _closes_by_actor(state), {}
+    for d in deaths:
+        died.setdefault(d["victim"], d["t"])
+    by_cls = {cls: (_rows_by_actor(state, cls, "Instigator"), _rows_by_actor(state, cls, "Owner"),
+                    _rows_by_actor(state, cls, "Duration"), _rows_by_actor(state, cls, "ReplicatedMovement"))
+              for cls in DEPLOYABLE_CLASSES}
+    out = []
+    for cls, opened in _opens(state, "BP_"):
+        kind = DEPLOYABLE_CLASSES.get(cls)
+        if not kind:
+            continue
+        instigators, owners, durations, moves = by_cls[cls]
+        actor, t0 = opened.get("actorGuid"), opened["time"]
+        xy = _open_xy(opened)
+        if not xy:
+            xy = next((m for r in moves.get(actor, ()) if r[0] >= t0 - 0.1
+                       for m in [_scaled_xy(decoder, r[4], r[3])] if m), None)
+        if not xy:
+            continue
+        closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
+        end = closed["time"] if closed and closed.get("reason") in ("Destroyed", "TearOff") else None
+        if kind == "bubble":
+            length = next((v for r in durations.get(actor, ()) if abs(r[0] - t0) < 1
+                           for v in [_double(r[4], r[3])] if v and 0 < v < 120), None)
+            end = t0 + length if length else None
+        player = (_who(decoder, instigators.get(actor, ()), t0, t0 + 1, pawn_of, name_of)
+                  or _who(decoder, owners.get(actor, ()), t0, t0 + 1, pawn_of, name_of))
+        likely = False
+        if not player and kind == "smoke":
+            alive = [p["name"] for p in players if p.get("tank") == SMOKE_OWNER and died.get(p["name"], math.inf) >= t0]
+            near = _nearest(players, t0, *xy, keep=lambda p: p.get("tank") == SMOKE_OWNER, died=died)
+            if len(alive) == 1:
+                player, likely = alive[0], True
+            elif near and near[0][0] <= SMOKE_REACH and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
+                player, likely = near[0][1], True
+        out.append({"kind": kind, "t": round(t0, 1), "end": round(end, 1) if end else None,
+                    "x": xy[0], "y": xy[1], "player": player, "likely": likely})
+    return sorted(out, key=lambda a: (a["t"], a["kind"], a["x"], a["y"]))
+
+
+def collect_deployables(abilities):
+    """Player name -> {kind: uses}. Bushes come several to a use, so actors placed by one
+    player within a second count once."""
+    out, last = {}, {}
+    for a in abilities:
+        if not a["player"]:
+            continue
+        key = (a["player"], a["kind"])
+        if key in last and a["t"] - last[key] <= 1.0:
+            continue
+        last[key] = a["t"]
+        counts = out.setdefault(a["player"], {})
+        counts[a["kind"]] = counts.get(a["kind"], 0) + 1
     return out
+
+
+AMMO_ACTOR = "BP_Ammunition_"
+SHOT_MIN_MOVE = 1000   # cm; a pooled shell that never flew this far isn't a shot
+# A shell is first sent some way into its flight (50-150 m out at about 850 m/s), so the
+# gun is found by following its path backwards: the one tank close to that line.
+BACK_REACH = 40000     # cm behind the first sighting
+BACK_WIDTH = 800       # cm off the line, or 4% of the way back if that is more
+
+
+def _shooter(players, t, start, stop, died):
+    """The only tank on the backward line of a flight, or None."""
+    dx, dy = start[0] - stop[0], start[1] - stop[1]
+    length = math.hypot(dx, dy)
+    if not length:
+        return None
+    dx, dy = dx / length, dy / length
+    fits = []
+    for p in players:
+        if died.get(p["name"], math.inf) < t:
+            continue
+        at = _position(p.get("track") or (), t)
+        if not at:
+            continue
+        vx, vy = at[0] - start[0], at[1] - start[1]
+        along, off = vx * dx + vy * dy, abs(vx * dy - vy * dx)
+        if 0 < along <= BACK_REACH:
+            fits.append((off / max(BACK_WIDTH, 0.04 * along), p["name"]))
+    fits.sort()
+    if fits and fits[0][0] <= 1 and (len(fits) == 1 or fits[1][0] > 2):
+        return fits[0][1]
+    return None
+
+
+def collect_shots(decoder, state, name_of, pawn_of, players=(), deaths=()):
+    """[{t, end, x0, y0, x1, y1, ammo, by, exact}] for every shell in flight the replay shows.
+    Shells are pooled actors, so each channel open is one flight, followed until its
+    movement stops. Only shells the server sent to the recording player are there. by is
+    the Instigator when sent (exact) or the only tank on the path traced back (not exact), else None."""
+    closes, died = _closes_by_actor(state), {}
+    for d in deaths:
+        died.setdefault(d["victim"], d["t"])
+    cache, out = {}, []
+    for cls, opened in _opens(state, AMMO_ACTOR):
+        if cls not in cache:
+            cache[cls] = (_rows_by_actor(state, cls, "ReplicatedMovement"), _rows_by_actor(state, cls, "Instigator"))
+        moves, instigators = cache[cls]
+        actor, t0 = opened.get("actorGuid"), opened["time"]
+        closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
+        t1 = closed["time"] if closed else t0 + 5
+        path = [(t0, *_open_xy(opened))] if _open_xy(opened) else []
+        for t, _, _, bits, payload in moves.get(actor, ()):
+            if t0 - 0.05 <= t <= t1:
+                xy = _scaled_xy(decoder, payload, bits)
+                if xy:
+                    path.append((t, *xy))
+        if len(path) < 2:
+            continue
+        # The shell stops moving when it lands; later samples repeat the spot.
+        last = len(path) - 1
+        while last > 0 and math.hypot(path[last][1] - path[last - 1][1], path[last][2] - path[last - 1][2]) < 50:
+            last -= 1
+        start, stop = path[0], path[last]
+        if math.hypot(stop[1] - start[1], stop[2] - start[2]) < SHOT_MIN_MOVE:
+            continue
+        by = _who(decoder, instigators.get(actor, ()), t0, t1, pawn_of, name_of)
+        exact = by is not None
+        if not by:
+            by = _shooter(players, start[0], start[1:], stop[1:], died)
+        out.append({"t": round(start[0], 2), "end": round(stop[0], 2), "x0": start[1], "y0": start[2],
+                    "x1": stop[1], "y1": stop[2], "ammo": cls[len(AMMO_ACTOR):].removesuffix("_C"),
+                    "by": by, "exact": exact})
+    return sorted(out, key=lambda s: s["t"])
 
 
 def collect_turret_states(decoder, state, table):
@@ -612,15 +877,23 @@ def collect_telemetry(decoder, state, match, table):
     pawn_of = {pawn: name_of[carrier] for _, carrier, pawn in (getattr(state, "avatar_links", None) or ())
                if pawn and carrier in name_of}
     deaths = match.get("deaths") or ()
+    players = match.get("players") or ()
+    sequences = _tag_sequences(decoder, state, table, name_of)
+    sites = collect_zone_sites(decoder, state)
+    abilities = collect_abilities(decoder, state, name_of, pawn_of, players, deaths)
     return {
         "pings": collect_pings(state, name_of),
         "disconnects": collect_disconnects(state, rec_name_of, deaths),
         "ping_wheel": collect_ping_wheel(decoder, state, table, name_of),
-        "zones": collect_zone_events(decoder, state),
-        "player_events": collect_player_events(decoder, state, table, name_of, deaths, match.get("duration_s")),
+        "zones": collect_zone_events(decoder, state, sites),
+        "zone_sites": sorted(({"kind": k, "x": x, "y": y} for k, x, y in sites.values()), key=lambda z: (z["kind"], z["x"], z["y"])),
+        "player_events": collect_player_events(decoder, state, table, name_of, deaths, match.get("duration_s"), sequences),
+        "timelines": collect_timelines(sequences, deaths, match.get("duration_s")),
         "team_health": collect_team_health(state),
         "titles": collect_titles(decoder, state, table, rec_name_of),
-        "deployables": collect_deployables(decoder, state, name_of, pawn_of),
+        "abilities": abilities,
+        "deployables": collect_deployables(abilities),
+        "shots": collect_shots(decoder, state, name_of, pawn_of, players, deaths),
         "turret_states": collect_turret_states(decoder, state, table),
         "dispersion": collect_dispersion(state),
         "game_constants": collect_game_constants(state),

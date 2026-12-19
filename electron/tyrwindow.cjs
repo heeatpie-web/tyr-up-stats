@@ -75,4 +75,4 @@ function logWatcher(logsDir) {
   };
 }
 
-module.exports = { clientRect, logWatcher, MATCH_SCREENS };
+module.exports = { clientRect, logWatcher, MATCH_SCREENS, POWERSHELL };

@@ -1,0 +1,4 @@
+PaddleOCR models (det.onnx: PP-OCRv5 text detection; v5_en/rec.onnx + dict.txt: PP-OCRv5 English recognition)
+Copyright (c) PaddlePaddle Authors. Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Source: https://github.com/PaddlePaddle/PaddleOCR (converted to ONNX). Used unmodified.

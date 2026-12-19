@@ -1,5 +1,5 @@
 // Boot, navigation and the status pill. Each page lives in views/<name>.js.
-import { $, el, get, state, nav, desktop, doing, toast, hideTip, readColors, day, ago, num } from './core.js';
+import { $, el, get, state, nav, desktop, doing, toast, hideTip, readColors, day, ago, num, plural, clock } from './core.js';
 import { disposeCharts } from './charts.js';
 import { openDrill } from './views/drill.js';
 import overview from './views/overview.js';
@@ -53,15 +53,34 @@ async function load(filtered) {
 }
 
 // What the importer is doing, in the rail. New matches refresh the page you're on.
-let lastCount = null;
+// The watcher only writes `activity` while it works, and a pass can be over between two
+// polls, so the pill also says when Tyr has written a replay the next pass will read,
+// what a paused pass is holding back, and for a while afterwards what was added.
+let lastCount = null, added = null;
+const ADDED_FOR = 15000;
+export function statusText(s, now = Date.now()) {
+  const a = s.activity, text = a?.text ?? '';
+  const replays = n => plural(n, 'new replay');
+  if (a?.paused) return s.waiting ? { state: 'paused', main: `Waiting for Tyr to close before reading ${replays(s.waiting)}`, sub: 'Settings → Performance' }
+    : { state: 'paused', main: 'Paused while Tyr runs', sub: 'New replays are read after it closes' };
+  if (a && /^Reading/.test(text)) return { state: 'busy', main: `Reading ${replays(a.total ?? 1)}…`, sub: a.total > 1 ? `${a.number} of ${a.total}` : null, part: a.total > 1 ? (a.number - 1) / a.total : null };
+  if (a && /^Updating/.test(text)) return { state: 'busy', main: 'Updating saved matches…', sub: a.total ? `${a.number} of ${a.total}` : null, part: a.total ? (a.number - 1) / a.total : null };
+  if (added && now - added.at < ADDED_FOR) return { state: 'done', main: `Added ${plural(added.n, 'match', 'matches')}`, sub: added.text };
+  if (s.found) {
+    const due = s.next_check ? Math.max(0, Math.round((new Date(s.next_check) - now) / 1000)) : null;
+    return { state: 'busy', main: s.found === 1 ? 'Tyr saved a replay' : `Tyr saved ${s.found} replays`, sub: due ? `Checking within ${clock(due)}` : 'Checking it next' };
+  }
+  if (s.waiting) return { state: 'paused', main: `${replays(s.waiting)} waiting to be read`, sub: 'Read on the next check' };
+  if (a) return { state: 'idle', main: 'Checking for new matches…', sub: null };
+  return { state: 'idle', main: s.last_check ? 'Up to date' : 'Starting…', sub: s.last_check ? `Checked ${ago(s.last_check)}` : null };
+}
 async function watchStatus() {
+  let busy = false;
   try {
-    const s = await get('/api/status'), badge = $('#status'), a = s.activity;
-    badge.dataset.state = a ? (a.paused ? 'paused' : 'busy') : 'idle';
-    badge.textContent = a ? (a.total > 1 ? `${a.text} (${a.number} of ${a.total})` : a.text) : s.last_check ? `Up to date · ${ago(s.last_check)}` : 'Starting…';
-    badge.title = a?.since ? `Since ${day(a.since)}` : badge.textContent;
+    const s = await get('/api/status'), badge = $('#status');
     if (lastCount !== null && s.matches > lastCount) {
       const l = s.latest, n = s.matches - lastCount;
+      added = { at: Date.now(), n, text: l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} · ${l.tank}` : null };
       // In the desktop app the main process plays the tune and sends the notice.
       if (!desktop) toast(l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${num(l.damage)} damage, ${l.kills ?? 0} kills` : ''}.${n > 1 ? ` ${n} new matches in all.` : ''}`
         : n === 1 ? 'A new match was imported.' : `${n} new matches were imported.`);
@@ -70,8 +89,15 @@ async function watchStatus() {
       if (['record', 'insights', 'matches', 'deaths', 'people'].includes(here) && !$('#drill').open) show(here);
     }
     lastCount = s.matches;
+    const t = statusText(s);
+    busy = t.state === 'busy' || t.state === 'done';
+    badge.dataset.state = t.state;
+    badge.replaceChildren(...[el('span', { class: 'st-text' }, el('span', { class: 'st-main' }, t.main), t.sub ? el('small', {}, t.sub) : null),
+      t.part != null ? el('span', { class: 'st-bar', 'aria-hidden': 'true' }, el('i', { style: `width:${Math.round(t.part * 100)}%` })) : null].filter(Boolean));
+    badge.title = [t.main, t.sub, s.activity?.since ? `Since ${day(s.activity.since)}` : null].filter(Boolean).join('\n');
   } catch { /* the backend is restarting; try again next time */ }
-  setTimeout(watchStatus, 4000);
+  // Quicker while something is happening, so a short pass isn't missed.
+  setTimeout(watchStatus, busy ? 1500 : 4000);
 }
 state.watchStatus = watchStatus;
 
