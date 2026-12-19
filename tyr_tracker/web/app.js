@@ -1,5 +1,5 @@
 // Boot, navigation and the status pill. Each page lives in views/<name>.js.
-import { $, el, get, state, nav, desktop, doing, toast, hideTip, readColors, day, ago, num, plural, clock } from './core.js';
+import { $, el, svg, get, post, state, nav, desktop, doing, toast, hideTip, readColors, day, ago, num, plural } from './core.js';
 import { disposeCharts } from './charts.js';
 import { openDrill } from './views/drill.js';
 import overview from './views/overview.js';
@@ -20,9 +20,9 @@ const view = $('#view');
 export const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
 state.setTheme = setTheme;
 
-let turn = 0, redraw = null;
+let turn = 0, redraw = null, current = ['record'];
 async function show(name, arg) {
-  const mine = ++turn; nav.cleanup(); nav.cleanup = () => {}; redraw = null; hideTip();
+  const mine = ++turn; current = [name, arg]; nav.cleanup(); nav.cleanup = () => {}; redraw = null; hideTip();
   for (const b of document.querySelectorAll('nav button')) {
     if (b.dataset.view === (parent[name] ?? name)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
@@ -67,8 +67,8 @@ export function statusText(s, now = Date.now()) {
   if (a && /^Updating/.test(text)) return { state: 'busy', main: 'Updating saved matches…', sub: a.total ? `${a.number} of ${a.total}` : null, part: a.total ? (a.number - 1) / a.total : null };
   if (added && now - added.at < ADDED_FOR) return { state: 'done', main: `Added ${plural(added.n, 'match', 'matches')}`, sub: added.text };
   if (s.found) {
-    const due = s.next_check ? Math.max(0, Math.round((new Date(s.next_check) - now) / 1000)) : null;
-    return { state: 'busy', main: s.found === 1 ? 'Tyr saved a replay' : `Tyr saved ${s.found} replays`, sub: due ? `Checking within ${clock(due)}` : 'Checking it next' };
+    // The watcher wakes for a finished replay within a couple of seconds, so no countdown.
+    return { state: 'busy', main: s.found === 1 ? 'Tyr saved a replay' : `Tyr saved ${s.found} replays`, sub: 'Reading it in a few seconds' };
   }
   if (s.waiting) return { state: 'paused', main: `${replays(s.waiting)} waiting to be read`, sub: 'Read on the next check' };
   if (a) return { state: 'idle', main: 'Checking for new matches…', sub: null };
@@ -100,6 +100,32 @@ async function watchStatus() {
   setTimeout(watchStatus, busy ? 1500 : 4000);
 }
 state.watchStatus = watchStatus;
+
+// The refresh button beside the pill: the watcher starts a pass now instead of at its
+// interval, community data is fetched again (the server limits how often), and in the
+// desktop app the Battles page reader gets a minute to look even if Tyr's log doesn't
+// say that page is open. It spins until the pass is over, then reloads the page you're on.
+const REFRESH_MOST = 45000;
+const refreshButton = el('button', { id: 'refresh', type: 'button', 'aria-label': 'Check for new matches now', title: 'Check for new matches now' },
+  svg('svg', { viewBox: '0 0 20 20', 'aria-hidden': 'true' }, svg('path', { d: 'M16 10a6 6 0 1 1-1.8-4.3' }), svg('path', { d: 'M16.2 3.2v3.6h-3.6' })));
+{ const pill = $('#status'), row = el('div', { class: 'st-row' }); pill.before(row); row.append(pill, refreshButton); }
+async function refreshNow() {
+  if (refreshButton.getAttribute('aria-busy') === 'true') return;
+  refreshButton.setAttribute('aria-busy', 'true'); refreshButton.setAttribute('aria-disabled', 'true');
+  try {
+    await post('/api/refresh');
+    desktop?.refresh?.().catch(() => {});
+    const until = Date.now() + REFRESH_MOST;
+    let s;
+    do { await new Promise(r => setTimeout(r, 1000)); s = await get('/api/status'); }
+    while (Date.now() < until && (s.refresh_pending || s.community_refreshing));  // the watcher clears it after its pass
+    if (s.refresh_pending) toast('The importer didn\'t answer. It may be off or busy reading replays.');
+    state.community = null;  // getCommunity keeps its first answer; take the new one
+    if (!$('#drill').open) await show(...current);
+  } catch (error) { toast(error.message); }
+  finally { refreshButton.removeAttribute('aria-busy'); refreshButton.removeAttribute('aria-disabled'); }
+}
+refreshButton.addEventListener('click', refreshNow);
 
 // A short synthesised tune, so no sound file ships with the app: rising for a win,
 // falling for a loss, one note when the result isn't known.

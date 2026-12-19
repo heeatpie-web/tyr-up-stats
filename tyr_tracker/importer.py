@@ -143,6 +143,35 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
         yield name, result
 
 
+WAKE_SETTLE = SETTLE_SECONDS + 1  # a second past what archive() waits for, so the early pass can copy it
+
+
+def wake_reason(demos, seen, woke, last_pass, requested=None, now=None, settle=WAKE_SETTLE):
+    """Whether the watcher should start its next pass now instead of at its interval:
+    "refresh" when the app asked after the last pass started (`requested` and `last_pass`
+    are epoch seconds), "replay" when Tyr finished writing a replay the importer hasn't
+    copied, else None. `seen` is import_folder's dict; `woke` remembers files that already
+    caused a pass, so one that never copies (not a replay, or still locked) wakes it once.
+    The small stub Tyr writes at match start wakes it once too, then sits in `seen`."""
+    if requested is not None and requested > last_pass:
+        return "refresh"
+    now = time.time() if now is None else now
+    try:
+        files = list(demos.glob("*.replay"))
+    except OSError:
+        return None
+    for source in files:
+        try:
+            stamp = _stamp(source)
+        except OSError:
+            continue
+        if stamp in (seen.get(source.name), woke.get(source.name)) or now - stamp[1] / 1e9 < settle:
+            continue
+        woke[source.name] = stamp
+        return "replay"
+    return None
+
+
 def reprocess(store, archive_dir, everything=False, read=extract, starting=None):
     """Looks in the current archive folder, so moving the app folder is safe."""
     rows = store.outdated(EXTRACTOR_VERSION, everything)

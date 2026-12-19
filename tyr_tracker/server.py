@@ -209,12 +209,45 @@ def act(store, path, body):
             return {"rows": 0, "saved": 0}
         rows = battles_ocr.parse(clean, width)
         return {"rows": len(rows), "saved": battles_ocr.save(store, me, rows, when)}
+    if path == "/api/refresh":
+        # The watcher is another process: it sees this setting within a couple of seconds
+        # and starts a pass early (see wait() in __main__.py), clearing it when done.
+        store.set_setting("refresh_requested", repr(time.time()))
+        db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+        community_started = bool(db_file) and settings(store)["community"] and refresh_community(Path(db_file).parent)
+        return {"requested": True, "community": community_started}
     if path == "/api/backup":
         db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
         if not db_file:
             raise ValueError("Can't back up an in-memory database.")
         return backup.create_backup(db_file) or {}
     return None
+
+
+COMMUNITY_FORCE_EVERY = 10 * 60  # seconds; the refresh button re-pulls community data at most this often
+_community_lock, _community_forced = threading.Lock(), {"at": 0.0, "running": False}
+
+
+def refresh_community(data_dir, now=None, start=None):
+    """Re-fetch community data in the background for the refresh button, ignoring each
+    source's usual interval but at most once per COMMUNITY_FORCE_EVERY however often it's
+    clicked. Returns whether a fetch was started."""
+    now = time.time() if now is None else now
+    with _community_lock:
+        if _community_forced["running"] or 0 <= now - _community_forced["at"] < COMMUNITY_FORCE_EVERY:
+            return False
+        _community_forced.update(at=now, running=True)
+
+    def work():
+        try:
+            if community.refresh(data_dir, force=True).get("busy"):
+                _community_forced["at"] = 0.0  # the background loop was mid-fetch; don't use up the cooldown
+        except Exception as error:  # never let this stop the app
+            print(f"community: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        finally:
+            _community_forced["running"] = False
+    (start or (lambda job: threading.Thread(target=job, daemon=True).start()))(work)
+    return True
 
 
 STALE_ACTIVITY = 15 * 60  # seconds; reading one replay never takes this long, so the watcher stopped
@@ -268,6 +301,7 @@ def status(store, me, saved=None):
     every = int(every) if every and every.isdigit() else int(SETTINGS["check_every"])
     return {"activity": activity, "last_check": last_check, "check_every": every, "waiting": waiting, "found": found,
             "next_check": (checked + timedelta(seconds=every)).isoformat(timespec="seconds") if checked else None,
+            "refresh_pending": bool(store.setting("refresh_requested")), "community_refreshing": _community_forced["running"],
             "matches": store.db.execute("SELECT COUNT(*) FROM matches").fetchone()[0], "latest": latest(store, me)}
 
 

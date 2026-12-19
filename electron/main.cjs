@@ -273,7 +273,11 @@ async function captureTyr() {
 // matches (battles_ocr.py). Only text leaves this function; the picture isn't kept.
 const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 3000, BATTLES_MOST = 40;
 const OCR_SCRIPT = fs.readFileSync(path.join(__dirname, 'ocr.ps1'), 'utf8');
-let battlesLooks = 0, battlesLast = null, battlesBusy = false;
+let battlesLooks = 0, battlesLast = null, battlesBusy = false, battlesUntil = 0;
+// The page's refresh button opens a minute in which the Battles page is read even if the
+// log doesn't say it's open (a patch may rename it). Not in a match: the picture changes
+// every frame there, so it would be read every few seconds for nothing.
+function readBattlesSoon() { battlesUntil = Date.now() + 60_000; battlesLooks = 0; battlesLast = null; }
 const battlesStatus = { reads: 0, saved: 0, last_at: null, last_result: null };
 function ocr(file) {
   const command = `& { ${OCR_SCRIPT} } -Path '${file.replaceAll("'", "''")}' -Scale 3`;
@@ -308,7 +312,7 @@ async function readBattles() {
 async function battlesLoop() {
   try {
     tyrLog.read();
-    const open = tyrLog.screen != null && BATTLES_SCREEN.test(tyrLog.screen);
+    const open = (tyrLog.screen != null && BATTLES_SCREEN.test(tyrLog.screen)) || (Date.now() < battlesUntil && !tyrLog.inMatch());
     if (!open) { battlesLooks = 0; battlesLast = null; }
     else if (config.readHud && port && !battlesBusy && !reading && battlesLooks < BATTLES_MOST) {
       battlesBusy = true; battlesLooks++;
@@ -392,6 +396,7 @@ handle('copy', text => { if (typeof text === 'string' && text.length < 10_000) {
 handle('open-data', async () => { const problem = await shell.openPath(dataDir()); if (problem) throw new Error(problem); });
 handle('move-data', chooseData);
 handle('check-update', checkForUpdate);
+handle('refresh', () => { readBattlesSoon(); });
 // Feedback for Claude: the message and a picture of this window, in the data folder.
 let feedbackPicture = null;
 handle('feedback-picture', async () => { feedbackPicture = window ? (await window.webContents.capturePage()).toPNG() : null; });

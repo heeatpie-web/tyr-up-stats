@@ -51,6 +51,42 @@ def history(store):
               f"{'  (has warnings)' if json.loads(m['warnings']) else ''}")
 
 
+WAKE_STEP = 1.5  # seconds between looks while the watcher waits for its next pass
+
+
+def requested_at(value):
+    """The `refresh_requested` setting (epoch seconds as text) as a number, or None."""
+    try:
+        return float(value) if value else None
+    except ValueError:
+        return None
+
+
+def finish_refresh(store, asked):
+    """Clear the refresh request this pass answered, unless the app asked again meanwhile."""
+    try:
+        if asked and store.setting("refresh_requested") == asked:
+            store.set_setting("refresh_requested", "")
+    except Exception:  # a locked database: the request is older than the next pass anyway
+        pass
+
+
+def wait(store, demos, seen, woke, last_pass, seconds, sleep=time.sleep, clock=time.time):
+    """Sleep until the next pass is due, or less when the app's refresh button was clicked or
+    Tyr finished writing a replay (importer.wake_reason). Returns why it woke early, or None."""
+    deadline = clock() + seconds
+    while clock() < deadline:
+        sleep(min(WAKE_STEP, max(0, deadline - clock())))
+        try:
+            asked = requested_at(store.setting("refresh_requested"))
+        except Exception:  # locked: look again next step
+            asked = None
+        reason = importer.wake_reason(demos, seen, woke, last_pass, asked)
+        if reason:
+            return reason
+    return None
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if stream:  # None under pythonw
@@ -103,8 +139,11 @@ def main():
                 # Matches saved by an older version are read again with this one's fixes.
                 for item in importer.reprocess(store, archive_dir, starting=starting):
                     show(*item)
+                woke = {}
                 while True:
+                    last_pass, asked = time.time(), None
                     try:
+                        asked = store.setting("refresh_requested")
                         starting("Checking the game's log", 1, 1)
                         gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
                         # Copying is instant; decoding can wait until the game closes if asked.
@@ -117,8 +156,10 @@ def main():
                         print(f"import pass failed: {type(error).__name__}: {error}", file=sys.stderr)
                         store.set_setting("activity", "")
                     store.set_setting("last_check", datetime.now().isoformat(timespec="seconds"))
+                    finish_refresh(store, asked)
                     every = store.setting("check_every")
-                    time.sleep(int(every) if every and every.isdigit() and 5 <= int(every) <= 600 else 10)
+                    wait(store, demos, seen, woke, last_pass,
+                         int(every) if every and every.isdigit() and 5 <= int(every) <= 600 else 10)
             finally:
                 store.set_setting("activity", "")
         elif args.command == "history":
