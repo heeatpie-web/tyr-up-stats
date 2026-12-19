@@ -87,8 +87,13 @@ def advice(db, me, found, fit):
                                                  "but you dealt no damage in the opening third. Getting an angle on the first fight helps your team take it."})
         elif s.get("died") and s.get("lasted_after_first_hit") is not None and s["lasted_after_first_hit"] < 30:
             out.append({"tone": "warn", "text": f"You lasted {round(s['lasted_after_first_hit'])} s after the first hit on you. Backing off to cover when the first shell lands keeps you in the fight."})
+    # 4. Holistic 3D shell trajectory, elevation, armor-angle and clip coaching.
+    sa = found.get("shot_analysis") or {}
+    for line in (sa.get("insights") or [])[:2]:
+        if len(out) < 4:
+            out.append({"tone": "info", "text": line})
     out += _fallback(db, me, found, fit, mine, s, codename, tank, len(out))
-    return out[:3]
+    return out[:4]
 
 
 def _clock(t):

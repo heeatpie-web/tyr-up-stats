@@ -13,6 +13,27 @@ export function impactZone(hullDeg, atX, atY, fromX, fromY) {
   return { zone, rel: Math.round(rel), abs: Math.round(abs), plateAngle };
 }
 
+// Separate turret vs. hull vs. tracks/lower hits using 3D impact height above the tank origin
+// and turret yaw (for turret panels) vs. hull yaw (for hull/lower panels).
+// Returns { part: 'turret'|'hull'|'lower'|null, panel, zone, rel, abs, plateAngle, usedTurret }.
+const TURRET_CUT = { Light: 1.8, Medium: 2.1, Heavy: 2.4 };
+export function impactPanel(relHeightM, tankClass, hullDeg, turretDeg, atX, atY, fromX, fromY) {
+  let part = null;
+  if (relHeightM != null && isFinite(relHeightM)) {
+    const cut = TURRET_CUT[tankClass] ?? 2.1;
+    if (relHeightM < 0.85) part = 'lower';
+    else if (relHeightM < cut) part = 'hull';
+    else if (relHeightM <= 5.0) part = 'turret';
+  }
+  const usedTurret = part === 'turret' && turretDeg != null;
+  const z = impactZone(usedTurret ? turretDeg : hullDeg, atX, atY, fromX, fromY);
+  const panel = part === 'turret' ? `Turret ${z.zone.toLowerCase()}`
+    : part === 'hull' ? `Hull ${z.zone.toLowerCase()}`
+    : part === 'lower' ? 'Tracks / lower hull'
+    : z.zone;
+  return { part, panel, ...z, usedTurret };
+}
+
 // The depth-map ramp: f 0 (lowest ground) to 1 (highest). One function colours the map and the legend, so they agree.
 // Returns [r, g, b, a] with a 0..255.
 const lerp = (a, b, f) => a + (b - a) * f;

@@ -13,7 +13,9 @@ export default async function meta() {
   const credit = el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)', c?.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const turnOn = el('button', { class: 'act main', type: 'button', onclick: doing(async () => { await post('/api/settings', { community: true }); state.community = null; toast('Community data is on. It is fetched in the background, so give it a few minutes.'); await show('meta'); }) }, 'Fetch community data');
   const chip = playersChip(c);
-  if (!c || !c.on) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
+  if (!c) return [...local, card({ eyebrow: 'Meta', title: 'Community data couldn\'t load' },
+    empty('The backend didn\'t answer for community data.', 'Try again in a moment, or check Settings if it keeps failing.'))];
+  if (!c.on) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
     empty('Turn it on to see tank win rates and popular builds from TyrStats, Steam patch notes and players online.', 'Only public pages are read; nothing about you is sent.'), el('div', { class: 'tools', style: 'margin-top:16px' }, turnOn))];
   const fetched = c.fetched_at?.tyrstats || c.fetched_at?.news || c.fetched_at?.players;
   if (!fetched) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data' },
@@ -74,7 +76,8 @@ export default async function meta() {
 // 90 minutes (the app refreshes it every 20) is shown as "last seen" rather than "now".
 const STALE_MS = 90 * 60 * 1000;
 function playersChip(c) {
-  if (!c || !c.on) return el('p', { class: 'note players-note' }, 'The Steam player count is hidden while community data is off.');
+  if (!c) return null;
+  if (!c.on) return el('p', { class: 'note players-note' }, 'The Steam player count is hidden while community data is off.');
   const at = c.fetched_at?.players, count = c.players;
   if (count == null) return el('div', { class: 'players-chip none', role: 'status' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('b', {}, 'Steam player count'),
     el('small', {}, c.errors?.find(e => e.startsWith('Players:')) ?? 'not fetched yet; it arrives with the next community fetch'));

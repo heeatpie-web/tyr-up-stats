@@ -1,5 +1,5 @@
 // Every match, newest first, with its own filters (the overview's filters don't apply here).
-import { el, get, dropTank, state, show, num, day, date, clock, games, plural, table } from '../core.js';
+import { el, get, dropTank, state, show, nav, num, day, date, clock, games, plural, table } from '../core.js';
 import { card, segmented, picker, empty, resultChip, tag } from '../ui.js';
 import { cellBar } from '../charts.js';
 
@@ -43,6 +43,7 @@ export default async function matches() {
   const tankName = Object.fromEntries(d.played_tanks);
   const tags = [f.map && tag(f.map, () => set('map')('')), f.tank && tag(tankName[f.tank] ?? f.tank, () => set('tank')('')), needle && tag(`With “${f.mate.trim()}”`, () => set('mate')(''))].filter(Boolean);
   let typing;
+  nav.cleanup = () => clearTimeout(typing);
   const search = searchable ? el('input', { type: 'search', class: 'search', placeholder: 'Teammate name', 'aria-label': 'Show matches with this teammate', value: f.mate ?? '',
     oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(async () => { f.mate = v; await show('matches'); const box = document.querySelector('input.search'); if (box) { box.focus(); box.setSelectionRange(v.length, v.length); } }, 300); } }) : null;
   const bar = el('div', { class: 'tools filterbar' },

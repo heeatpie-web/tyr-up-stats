@@ -47,4 +47,15 @@ const bgra = new Uint8Array([10, 20, 30, 255, 10, 20, 30, 0]);
 const grey = hud.icon(bgra, 1);
 assert.ok(Math.abs(grey[0] - (0.114 * 10 + 0.587 * 20 + 0.299 * 30)) < 1e-4);
 assert.ok(Math.abs(hud.icon(bgra.subarray(4), 1)[0] - (0.114 * hud.BACK.b + 0.587 * hud.BACK.g + 0.299 * hud.BACK.r)) < 1e-4);
+
+// cropRegions + readCrops must match read() identically while copying only the 5 boxes.
+const fullGrey = screenWith(parts, 0);
+const fullBgra = new Uint8Array(width * height * 4);
+for (let i = 0; i < fullGrey.length; i++) {
+  const v = fullGrey[i], p = i * 4;
+  fullBgra[p] = v; fullBgra[p + 1] = v; fullBgra[p + 2] = v; fullBgra[p + 3] = 255;
+}
+const crops = hud.cropRegions(fullBgra, width, height);
+assert.equal(crops.length, 5);
+assert.deepEqual(hud.readCrops(crops, width, height, icons), hud.read(fullGrey, width, height, icons));
 console.log('ok hud reader');

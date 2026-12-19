@@ -250,25 +250,35 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
 
   for (const it of items) { if (it[1] === 0) drawQuad(it[2], it[3]); else if (it[1] === 1) drawBlock(it[2], it[3]); else drawTank(it[2]); }
 
-  // Ability domes and smoke, over the scene.
+  // Ability domes, smoke, and deployed bushes, over the scene.
   if (view.abilities) {
     for (const a of abilities) {
-      if (a.t > t || (a.end != null && t > a.end) || (a.end == null && t - a.t > 20) || a.x == null || a.kind === 'bush') continue;
-      const cp = proj(a.x, a.y, sampleZ(a.x, a.y)), rad = Math.max(8, (a.kind === 'bubble' ? 2800 * (a.scale ?? 1) : 2200) * baseScale), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
-      g.save(); g.globalAlpha = fade * (a.kind === 'bubble' ? 0.26 : 0.36);
+      if (a.t > t || (a.end != null && t > a.end) || (a.end == null && t - a.t > 20) || a.x == null) continue;
+      const isBubble = a.kind === 'bubble', isBush = a.kind === 'bush';
+      const worldR = isBubble ? 2800 * (a.scale ?? 1) : isBush ? 900 : 2200;
+      const cp = proj(a.x, a.y, a.z != null ? a.z / 100 : sampleZ(a.x, a.y)), rad = Math.max(isBush ? 6 : 8, worldR * baseScale), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
+      g.save(); g.globalAlpha = fade * (isBubble ? 0.26 : isBush ? 0.34 : 0.36);
       const gr = g.createRadialGradient(cp[0] - rad * 0.25, cp[1] - rad * 0.45, 2, cp[0], cp[1] - rad * 0.2, rad);
-      gr.addColorStop(0, a.kind === 'bubble' ? '#bae6fd' : '#e2e8f0'); gr.addColorStop(1, a.kind === 'bubble' ? 'rgba(56,189,248,.06)' : 'rgba(148,163,184,.05)');
+      gr.addColorStop(0, isBubble ? '#bae6fd' : isBush ? '#4ade80' : '#e2e8f0');
+      gr.addColorStop(1, isBubble ? 'rgba(56,189,248,.06)' : isBush ? 'rgba(22,163,74,.08)' : 'rgba(148,163,184,.05)');
       g.fillStyle = gr; g.beginPath(); g.arc(cp[0], cp[1] - rad * 0.22, rad, 0, 7); g.fill(); g.restore();
     }
   }
-  // Shell arcs.
+  // Shell arcs: use real 3D z0/z_mid/z1 from Extractor v13 replays when present, else ground estimate.
   if (view.shots) {
     for (const s of shots) {
       if (s.t > t || t - s.end > 1.25 || s.x0 == null || s.x1 == null) continue;
       const frac = clamp((t - s.t) / Math.max(0.05, s.end - s.t), 0, 1), fade = t <= s.end ? 1 : 1 - (t - s.end) / 1.25;
-      const z0 = (s.shooter ? orientAt(s.shooter, s.t)?.z : null) ?? sampleZ(s.x0, s.y0), z1 = sampleZ(s.x1, s.y1), arc = Math.min(8, Math.hypot(s.x1 - s.x0, s.y1 - s.y0) / 7000);
+      const has3d = s.z0 != null && s.z1 != null;
+      const z0 = has3d ? s.z0 / 100 : ((s.shooter ? orientAt(s.shooter, s.t)?.z : null) ?? sampleZ(s.x0, s.y0)) + 2.2;
+      const z1 = has3d ? s.z1 / 100 : sampleZ(s.x1, s.y1) + 1.8;
+      // Quadratic Bezier control Z that passes through z_mid at t=0.5 (or adds a visual arc on 2D replays).
+      const zMid = has3d && s.z_mid != null ? s.z_mid / 100 : (z0 + z1) * 0.5 + (has3d ? 0 : Math.min(8, Math.hypot(s.x1 - s.x0, s.y1 - s.y0) / 7000));
+      const zCtrl = 2 * zMid - 0.5 * (z0 + z1);
+      const qz = u => (1 - u) * (1 - u) * z0 + 2 * (1 - u) * u * zCtrl + u * u * z1;
       const ex = lerp(s.x0, s.x1, frac), ey = lerp(s.y0, s.y1, frac);
-      const p0 = proj(s.x0, s.y0, z0 + 2.2), pm = proj((s.x0 + ex) * 0.5, (s.y0 + ey) * 0.5, lerp(z0, z1, frac * 0.5) + 2.2 + arc), p1 = proj(ex, ey, lerp(z0, z1, frac) + 1.8);
+      const ez = qz(frac), em = qz(frac * 0.5);
+      const p0 = proj(s.x0, s.y0, z0), pm = proj((s.x0 + ex) * 0.5, (s.y0 + ey) * 0.5, em), p1 = proj(ex, ey, ez);
       const col = s.outcome === 'hit' ? '#f87171' : s.outcome === 'deflect' ? '#fbbf24' : '#94a3b8';
       g.save(); g.globalAlpha = fade * (s.outcome === 'miss' ? 0.55 : 0.95); g.strokeStyle = col; g.lineWidth = s.outcome === 'hit' ? 2.2 : 1.5;
       g.beginPath(); g.moveTo(p0[0], p0[1]); g.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]); g.stroke();

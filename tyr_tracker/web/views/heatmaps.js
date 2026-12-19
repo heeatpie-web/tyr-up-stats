@@ -51,7 +51,7 @@ export default async function heatmaps(asked) {
   const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${what}, ${WHO[heat.who]}${heat.result ? `, ${RESULT_NAME[heat.result]} only` : ''}` });
   let spots = [];
   const draw = () => {
-    const p = plot(canvas, [...d.routes.flat(), ...d.deaths.map(x => [x.x, x.y])], d.fit, image); drawRoutes(p, d.routes);
+    const p = plot(canvas, [...d.routes.flat(), ...d.deaths.filter(x => x.x != null && x.y != null).map(x => [x.x, x.y])], d.fit, image); drawRoutes(p, d.routes);
     spots = [];
     if (teams) {
       if (heat.show === 'met') drawHeat(p, tm.contact.map(([x, y]) => [x, y, 1]), 1600);

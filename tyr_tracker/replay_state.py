@@ -241,7 +241,7 @@ def collect_energy(ctx):
         if not name or not points:
             continue
         stop = ctx.last(name)
-        if stop:
+        if stop is not None:
             points = [p for p in points if p[0] <= stop + 1]
         costs = _series(cost.get(actor, ()))
         casts = find_casts(points, costs)
@@ -354,7 +354,7 @@ def collect_cues(decoder, ctx):
     """{players, tags, ev: [[t, player, tag]], crits, counts}: crits per player by module,
     pickups, collisions and ability cues as events; high-volume ones as counts."""
     table, names = ctx.table, ctx.name_of
-    seen, events, counts, crits = {}, [], defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
+    seen, counts, crits = {}, defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
     taken = []
     for rpc in CUE_RPCS:
         for t, _, actor, _, bits, payload in ctx.state.event_rpcs.get(rpc, ()):
@@ -522,7 +522,7 @@ def collect_objectives(decoder, state):
     zones = defaultdict(dict)
     for key, prop in (("points", "CapturePoints"), ("allies", "NumAllies"), ("enemies", "NumEnemies"), ("team", "PubTeamID")):
         for actor, rows in _by_actor(state.raw_prop_samples.get(("BP_CaptureZone_C", prop), ())).items():
-            values = [[round(r[0], 1), _int(r[4])] for r in rows if r[3] == 32]
+            values = [[round(r[0], 1), struct.unpack("<i", r[4])[0]] for r in rows if r[3] == 32 and len(r[4]) == 4]
             if values:
                 zones[actor][key] = values[-1][1] if key == "team" else _thin(values, 80)
     capture = [{"team": z.get("team"), **{k: z[k] for k in ("points", "allies", "enemies") if k in z}}
@@ -542,13 +542,13 @@ def collect_objectives(decoder, state):
                 if run is None:
                     if value <= 0:
                         continue
-                    run = {"kind": kind, "t": round(t, 1), "low": value, "prev": value, "last": t}
+                    run = {"kind": kind, "t": round(t, 1), "start": t, "low": value, "prev": value, "last": t}
                 else:
                     run["low"], run["prev"], run["last"] = min(run["low"], value), value, t
             if run:
                 timers.append(run)
     return {"capture": capture, "timers": [{"kind": r["kind"], "t": r["t"], "end": round(r["last"], 1), "low": round(r["low"], 1)}
-                                           for r in sorted(timers, key=lambda r: r["t"]) if r["last"] - float(r["t"]) >= 0.5]}
+                                           for r in sorted(timers, key=lambda r: r["t"]) if r["last"] - r["start"] >= 0.5]}
 
 
 # --- Putting it together ------------------------------------------------------------------------

@@ -4,7 +4,7 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
-import { impactZone, depthColor, depthCss, depthRaster } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster } from '../viewmath.js';
 
 const timeTicks = end => Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => [i * 60, clock(i * 60)]);
 const PREFS = 'tyr.viewer';
@@ -20,9 +20,12 @@ const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? '')
 const lerp = (a, b, f) => a + (b - a) * f;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-export default async function match(id) {
-  const [m, catalog] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null)]), r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
+export default async function match(id, navCtx) {
+  const [m, catalog] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null)]);
+  if (navCtx?.isStale?.()) return [];
+  const r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
   const fullElev = m.map ? await get('/api/map-elevation', { map: m.map }).catch(() => null) : null;
+  if (navCtx?.isStale?.()) return [];
   const tel = m.telemetry ?? {};
   const side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy', byName = new Map(m.players.map(p => [p.name, p]));
   const teamSide = team => me ? (team === me.team ? 'ally' : 'enemy') : team === 0 ? 'ally' : 'enemy';
@@ -57,7 +60,15 @@ export default async function match(id) {
     const cr = (p0, p1, p2, p3) => 0.5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
     return { x: cr(p.X[a], p.X[i], p.X[j], p.X[b]), y: cr(p.Y[a], p.Y[i], p.Y[j], p.Y[b]), age: 0 };
   };
-  const hpAt = (p, t) => { let v = null; for (const [s, h] of p.health) { if (s > t) break; v = h; } return v; };
+  const latestAt = (arr, t) => {
+    const n = arr?.length ?? 0;
+    if (!n || t < arr[0][0]) return null;
+    let lo = 0, hi = n - 1;
+    if (t >= arr[hi][0]) return arr[hi][1];
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (arr[mid][0] <= t) lo = mid; else hi = mid; }
+    return arr[lo][1];
+  };
+  const hpAt = (p, t) => latestAt(p.health, t);
   const lerpDeg = (a, b, f) => ((a + (((b - a + 540) % 360) - 180) * f) + 360) % 360;
   const compass = deg => ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'][Math.round(((deg % 360) + 360) % 360 / 45) % 8];
   const orientAt = (p, t) => {
@@ -109,9 +120,18 @@ export default async function match(id) {
     }
     return best;
   };
-  const inWindow = (list, t) => list?.some(([a, b]) => a <= t && t <= b);
+  const inWindow = (list, t) => {
+    const n = list?.length ?? 0;
+    if (!n) return false;
+    let lo = 0, hi = n - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1, [a, b] = list[mid];
+      if (t < a) hi = mid - 1; else if (t > b) lo = mid + 1; else return true;
+    }
+    return false;
+  };
   // Ability energy (a share of what the tank can hold), module-break cues and the match clock, all straight from the replay.
-  const energyAt = (p, t) => { const e = p.en; if (!e?.pts?.length || !e.max) return null; let v = null; for (const [at, x] of e.pts) { if (at > t) break; v = x; } return v == null ? null : clamp(v / e.max, 0, 1); };
+  const energyAt = (p, t) => { const e = p.en; if (!e?.pts?.length || !e.max) return null; const v = latestAt(e.pts, t); return v == null ? null : clamp(v / e.max, 0, 1); };
   const CRIT = { engine: 'Engine', gun: 'Gun', turret: 'Turret', track: 'Track', fire: 'Fire', ability: 'Ability module' };
   const critList = (() => {
     const c = tel.cue_log, out = []; if (!c?.ev) return out;
@@ -120,9 +140,14 @@ export default async function match(id) {
   })();
   const matchLeft = t => tel.clock && t >= tel.clock.t0 ? Math.max(0, tel.clock.left0 - (t - tel.clock.t0)) : null;
   // Spotting, estimated by the backend from the game's spotting bonus. The recorder has no timeline, so their own spotted state is unknown.
-  const spotting = tel.spotting ?? null, spotList = spotting?.spots ?? [], reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const spotting = tel.spotting ?? null, spotList = spotting?.spots ?? [];
+  const spotByTarget = new Map();
+  for (const s of spotList) {
+    if (!spotByTarget.has(s.target)) spotByTarget.set(s.target, []);
+    spotByTarget.get(s.target).push(s);
+  }
   const nm = n => n === me?.name ? 'you' : n;
-  const spotAt = (name, t) => spotList.find(s => s.target === name && s.t <= t && t <= (s.end ?? end));
+  const spotAt = (name, t) => spotByTarget.get(name)?.find(s => s.t <= t && t <= (s.end ?? end)) ?? null;
   const spotWho = (p, t) => { const s = spotAt(p.name, t); return s ? { by: s.spotters ?? [], likely: s.likely ?? null, dist: s.dist_m ?? null } : null; };
   const spotText = (p, t) => { const w = spotWho(p, t); return !w ? null : w.by.length ? `Spotted by ${w.by.map(nm).join(', ')} (estimated)` : w.likely ? `Likely ${nm(w.likely)}${w.dist != null ? `, ${Math.round(w.dist)} m` : ''} (estimated)` : 'Spotted, spotter not identified'; };
 
@@ -133,9 +158,20 @@ export default async function match(id) {
     return before != null && after != null && after < before;
   };
   const muzzles = (tel.shots ?? []).filter(s => s.x1 == null).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null }));
+  const dist3 = (s, p, at, t) => {
+    const dx = s.x1 - at.x, dy = s.y1 - at.y;
+    const oz = s.z1 != null ? orientAt(p, t)?.z : null;
+    if (s.z1 != null && oz != null) return { d: Math.hypot(dx, dy, s.z1 - oz * 100), is3d: true };
+    return { d: Math.hypot(dx, dy), is3d: false };
+  };
   const shots = (tel.shots ?? []).filter(s => s.x1 != null).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null, outcome: 'miss', outcomeNote: null, hit: null, nearestM: null, targetTank: null }));
   const hits = r.hits.map(h => {
-    const v = PB.get(h.victim), at = v && pos(v, h.t), near = at && shots.filter(s => s.shooter && s.shooter.team !== v.team && Math.abs(s.end - h.t) <= 0.6 && Math.hypot(s.x1 - at.x, s.y1 - at.y) <= 1500);
+    const v = PB.get(h.victim), at = v && pos(v, h.t);
+    const near = at && shots.filter(s => {
+      if (s.outcome === 'hit' || !s.shooter || s.shooter.team === v.team || Math.abs(s.end - h.t) > 0.6) return false;
+      const { d, is3d } = dist3(s, v, at, h.t);
+      return d <= (is3d ? 1800 : 1500);
+    });
     const shot = near?.sort((a, b) => Math.abs(a.end - h.t) - Math.abs(b.end - h.t))[0] ?? null;
     if (shot) { shot.outcome = 'hit'; shot.hit = h; shot.targetTank = v.name; shot.outcomeNote = `${num(h.amount)} dmg to ${nm(h.victim)}`; }
     // In the API `from` is the shooter's [x, y] and `source` the shooter's name. `src` is the name we settle on, `fromXY` the position.
@@ -144,44 +180,57 @@ export default async function match(id) {
   for (const s of shots) {
     if (s.outcome === 'hit') continue;
     const foes = P.filter(p => (p.died == null || p.died >= s.end - 0.2) && (!s.shooter || p.team !== s.shooter.team));
-    let best = null, bestD = Infinity;
+    let best = null, bestD = Infinity, best3d = false;
     for (const f of foes) {
       const at = pos(f, s.end); if (!at) continue;
-      const d = Math.hypot(s.x1 - at.x, s.y1 - at.y);
-      if (d < bestD) { bestD = d; best = f; }
+      const { d, is3d } = dist3(s, f, at, s.end);
+      if (d < bestD) { bestD = d; best = f; best3d = is3d; }
     }
     if (best && isFinite(bestD)) { s.nearestM = Math.round(bestD / 100); if (bestD <= 3500) s.targetTank = best.name; }
-    if (best && bestD <= 1800 && hpDroppedNear(best, s.end)) {
-      s.outcome = 'hit'; s.targetTank = best.name; s.outcomeNote = `connected near ${nm(best.name)} (estimated)`;
-    } else if (blockedTimes.some(bt => Math.abs(bt - s.end) <= 0.25)) {
+    const exactBlocked = !!s.blocked, rpcBlocked = exactBlocked || blockedTimes.some(bt => Math.abs(bt - s.end) <= 0.25);
+    if (exactBlocked) {
+      s.outcome = 'deflect'; if (best && bestD <= 3000) s.targetTank = best.name;
+      s.outcomeNote = best && bestD <= 3000 ? `bounced off ${nm(best.name)} (exact shell blocked)` : 'blocked/bounced (exact shell RPC)';
+    } else if (best && bestD <= (best3d ? 2000 : 1800) && hpDroppedNear(best, s.end)) {
+      s.outcome = 'hit'; s.targetTank = best.name; s.outcomeNote = `connected near ${nm(best.name)} (${best3d ? '3D' : '2D'} est.)`;
+    } else if (rpcBlocked) {
       s.outcome = 'deflect'; if (best && bestD <= 3000) s.targetTank = best.name;
       s.outcomeNote = best && bestD <= 2500 ? `bounced off ${nm(best.name)} (blocked RPC)` : 'blocked/bounced (blocked RPC)';
-    } else if (best && bestD <= 1400) {
-      s.outcome = 'deflect'; s.targetTank = best.name; s.outcomeNote = `stopped on ${nm(best.name)} with no HP loss (estimated)`;
+    } else if (best && bestD <= (best3d ? 1500 : 1400)) {
+      s.outcome = 'deflect'; s.targetTank = best.name; s.outcomeNote = `stopped on ${nm(best.name)} with no HP loss (${best3d ? '3D' : '2D'} est.)`;
     } else {
-      s.outcome = 'miss'; s.outcomeNote = s.nearestM != null ? `missed (nearest tank ${s.nearestM} m away)` : 'no hit recorded';
+      s.outcome = 'miss'; s.outcomeNote = s.nearestM != null ? `missed (nearest tank ${s.nearestM} m away${best3d ? ' in 3D' : ''})` : 'no hit recorded';
     }
   }
   // Estimate which part of a tank each shell hit or bounced off from the victim's hull angle,
   // incoming shell bearing, shooter height difference, and real track-hit cues.
-  const trackHits = tel?.cues?.track_hits ?? [];
-  const impactOn = (target, t, fromX, fromY, shooter) => {
+  // Prefer uncapped, deduplicated cue_log Module.Track.Destruct (matching shots.py); fall back to legacy cues.track_hits.
+  const trackHits = (() => {
+    const cl = tel?.cue_log;
+    if (cl?.ev?.length && cl.players?.length && cl.tags?.length) {
+      return cl.ev
+        .filter(ev => ev.length >= 3 && cl.tags[ev[2]] === 'Module.Track.Destruct' && cl.players[ev[1]])
+        .map(ev => [ev[0], cl.players[ev[1]]]);
+    }
+    return tel?.cues?.track_hits ?? [];
+  })();
+  const impactOn = (target, t, fromX, fromY, shooter, impactZ = null) => {
     if (!target || fromX == null || fromY == null) return null;
     const ori = orientAt(target, t); if (!ori) return null;
     const at = pos(target, t); if (!at) return null;
-    // World +Y is south, so bearings run clockwise on screen: rel +90 is the tank's right, -90 its left (see viewmath.js and its test).
-    const { zone, rel, abs, plateAngle } = impactZone(ori.hull, at.x, at.y, fromX, fromY);
+    const relH = impactZ != null && ori.z != null ? +(impactZ / 100 - ori.z).toFixed(2) : null;
+    const { part, panel, zone, rel, abs, plateAngle, usedTurret } = impactPanel(relH, target.tclass, ori.hull, ori.turret, at.x, at.y, fromX, fromY);
     const trackHit = trackHits.some(([ct, cn]) => cn === target.name && Math.abs(ct - t) <= 0.45);
     const sOri = shooter ? orientAt(shooter, t) : null;
     const dz = sOri?.z != null && ori.z != null ? +(sOri.z - ori.z).toFixed(1) : null;
     const vert = dz != null && dz >= 6 ? 'from above' : dz != null && dz <= -6 ? 'from below' : null;
     const angleWord = plateAngle >= 32 ? 'steep angle' : plateAngle >= 18 ? 'angled' : 'straight on';
-    const label = trackHit ? `Tracks (${zone.toLowerCase()})` : zone;
-    return { zone, label, rel, abs, plateAngle, angleWord, trackHit, dz, vert, exactHull: !!ori.exact };
+    const label = trackHit ? `Tracks (${zone.toLowerCase()})` : panel;
+    return { part: trackHit ? 'lower' : part, panel: trackHit ? 'Tracks' : panel, zone, label, rel, abs, plateAngle, angleWord, trackHit, relH, usedTurret, dz, vert, exactHull: !!ori.exact };
   };
   for (const s of shots) {
     if ((s.outcome === 'hit' || s.outcome === 'deflect') && s.targetTank) {
-      s.impact = impactOn(PB.get(s.targetTank), s.end, s.x0, s.y0, s.shooter);
+      s.impact = impactOn(PB.get(s.targetTank), s.end, s.x0, s.y0, s.shooter, s.z1 ?? null);
     }
   }
   // Also tag damage hits with the side struck when hull angle and shooter position are known.
@@ -652,9 +701,9 @@ export default async function match(id) {
   let isoTerrain = null;
   const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); return isoTerrain; };
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
-  function drawFrame(g, v, t, { hover = false, stamp = false } = {}) {
+  function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
-    if (view.layer === 'iso') {
+    if (layer === 'iso') {
       drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
@@ -662,7 +711,7 @@ export default async function match(id) {
     const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
     g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h);
     g.drawImage(v.base, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
-    if (view.layer === 'replay') {
+    if (layer === 'replay') {
       if (view.depth) drawDepthMap(g, v);
       if (view.zones) drawZones(g, v, t);
       if (view.spotting) drawSpotting(g, v, t);
@@ -718,25 +767,34 @@ export default async function match(id) {
     const impLine = imp
       ? `${s.outcome === 'deflect' ? 'Bounced off' : 'Hit'}: ${imp.label} · ${imp.plateAngle}° (${imp.angleWord})${imp.vert ? `, ${imp.vert}` : ''}${imp.exactHull ? '' : ' (est. facing)'}`
       : null;
+    const traj = [
+      s.dist_m != null ? `${s.dist_m} m` : null,
+      s.speed0 != null ? `${s.speed0} m/s` : null,
+      s.pitch0 != null ? `pitch ${s.pitch0}°` : null,
+      s.z0 != null && s.z1 != null ? `Δz ${s.z0 >= s.z1 ? '+' : ''}${((s.z0 - s.z1) / 100).toFixed(1)} m` : null,
+    ].filter(Boolean).join(' · ');
     return [`${lbl} · ${s.ammo ?? 'Shell'} at ${clock(s.end)}`,
       s.shooter ? `${s.exact ? 'Fired by' : 'Likely'} ${s.shooter.me ? 'you' : `${s.shooter.name} (${s.shooter.tank})`}` : 'Shooter not in replay',
+      traj || null,
       impLine,
       s.outcomeNote].filter(Boolean);
   };
   const hitZoneSvg = (imp, outcome) => {
     if (!imp) return null;
     const col = outcome === 'deflect' ? '#fbbf24' : '#f87171';
-    const hi = z => imp.zone === z ? col : 'rgba(148,163,184,0.22)';
-    const trCol = imp.trackHit ? col : 'rgba(148,163,184,0.32)';
+    const isTurret = imp.part === 'turret';
+    const hi = z => !isTurret && imp.zone === z ? col : 'rgba(148,163,184,0.22)';
+    const trCol = imp.trackHit || imp.part === 'lower' ? col : 'rgba(148,163,184,0.32)';
+    const turFill = isTurret ? col : 'rgba(15,23,42,0.85)';
     return svg('svg', { viewBox: '0 0 88 104', class: 'mv-hitzone', role: 'img', 'aria-label': `Estimated impact on ${imp.label}` },
-      svg('text', { x: 44, y: 11, 'text-anchor': 'middle', class: 'mv-hz-lbl' }, 'FRONT'),
+      svg('text', { x: 44, y: 11, 'text-anchor': 'middle', class: 'mv-hz-lbl' }, isTurret ? 'TURRET' : 'FRONT'),
       svg('rect', { x: 22, y: 20, width: 8, height: 64, rx: 3, fill: trCol }),
       svg('rect', { x: 58, y: 20, width: 8, height: 64, rx: 3, fill: trCol }),
       svg('polygon', { points: '30,22 58,22 54,36 34,36', fill: hi('Front') }),
       svg('polygon', { points: '30,82 58,82 54,68 34,68', fill: hi('Rear') }),
       svg('polygon', { points: '30,22 34,36 34,68 30,82', fill: hi('Left side') }),
       svg('polygon', { points: '58,22 54,36 54,68 58,82', fill: hi('Right side') }),
-      svg('circle', { cx: 44, cy: 52, r: 9, fill: 'rgba(15,23,42,0.85)', stroke: '#e2e8f0', 'stroke-width': 1.5 }),
+      svg('circle', { cx: 44, cy: 52, r: 9, fill: turFill, stroke: '#e2e8f0', 'stroke-width': 1.5 }),
       svg('line', { x1: 44, y1: 52, x2: 44, y2: 18, stroke: '#e2e8f0', 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
       svg('text', { x: 44, y: 98, 'text-anchor': 'middle', class: 'mv-hz-lbl' }, `${imp.label} · ${imp.plateAngle}°`));
   };
@@ -847,7 +905,7 @@ export default async function match(id) {
   canvas.addEventListener('mousemove', e => {
     if (drag?.moved) return hideTip();
     const hit = hitAt(canvas, spots, e, 12);
-    canvas.style.cursor = hit ? 'pointer' : (cam.z > 1.001 ? 'grab' : 'default');
+    canvas.style.cursor = hit ? 'pointer' : (view.layer === 'iso' || cam.z > 1.001 ? 'grab' : 'default');
     if (!hit) return hideTip();
     if (hit.tank) return showTip(e, tankText(hit.tank, now));
     if (hit.shot) return showTip(e, shotText(hit.shot));
@@ -901,7 +959,15 @@ export default async function match(id) {
     play.textContent = 'Pause'; play.setAttribute('aria-pressed', 'true'); lastFrame = performance.now(); raf = requestAnimationFrame(tick);
   });
   slider.addEventListener('input', () => seek(+slider.value));
-  canvas.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); play.click(); } else if (e.key === 'ArrowRight') seek(now + 5); else if (e.key === 'ArrowLeft') seek(now - 5); else if (e.key === 'Escape') closePopup(); else if (e.key === '+' || e.key === '=') zoomAt(1.3); else if (e.key === '-') zoomAt(1 / 1.3); else if (e.key === '0') resetZoom(); });
+  canvas.addEventListener('keydown', e => {
+    if (e.key === ' ') { e.preventDefault(); play.click(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); seek(now + 5); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); seek(now - 5); }
+    else if (e.key === 'Escape') closePopup();
+    else if (e.key === '+' || e.key === '=') view.layer === 'iso' ? zoomIso(1.25) : zoomAt(1.3);
+    else if (e.key === '-') view.layer === 'iso' ? zoomIso(1 / 1.25) : zoomAt(1 / 1.3);
+    else if (e.key === '0') view.layer === 'iso' ? resetIso() : resetZoom();
+  });
   let exporting = null;
   nav.cleanup = () => { stop(); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
 
@@ -1000,18 +1066,23 @@ export default async function match(id) {
   });
   const sideRows = [...rowsFor(P.filter(p => p.side !== 'enemy')), ...rowsFor(P.filter(p => p.side === 'enemy'))];
   const feed = el('ol', { class: 'mv-feed' });
+  const topHit = Math.max(1, ...hits.map(x => x.amount));
+  const hitsByVictim = new Map();
+  for (const hh of hits) {
+    if (!hitsByVictim.has(hh.victim)) hitsByVictim.set(hh.victim, []);
+    hitsByVictim.get(hh.victim).push(hh);
+  }
   const drawStrips = () => {
     for (const s of sideRows) {
-      const w = s.strip.clientWidth, h = s.strip.clientHeight, ratio = devicePixelRatio || 1; if (!w) continue;
+      const w = s.strip.clientWidth, h = s.strip.clientHeight, ratio = devicePixelRatio || 1; if (!w || !end) continue;
       s.strip.width = w * ratio; s.strip.height = h * ratio; const g = s.strip.getContext('2d'); g.scale(ratio, ratio);
       g.fillStyle = 'rgba(127,127,127,.12)'; g.fillRect(0, 0, w, h);
       if (s.p.died != null) { g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(s.p.died / end * w, 0, w, h); }
       for (const at of s.p.en?.casts ?? []) { g.fillStyle = '#c4b5fd'; g.beginPath(); const x = at / end * w; g.moveTo(x - 3, 0); g.lineTo(x + 3, 0); g.lineTo(x, 5); g.closePath(); g.fill(); }
       for (const c of critList) if (c.p === s.p) { g.fillStyle = '#fb923c'; g.fillRect(c.t / end * w - 1, h - 3, 2.5, 3); }
-      const top = Math.max(1, ...hits.map(x => x.amount));
-      for (const hh of hits) if (hh.victim === s.p.name) {
+      for (const hh of hitsByVictim.get(s.p.name) ?? []) {
         const src = hh.src && PB.get(hh.src); g.fillStyle = src ? color(src) : C.soft;
-        const bh = Math.max(3, h * Math.sqrt(hh.amount / top)); g.fillRect(hh.t / end * w - 1, h - bh, 2.5, bh);
+        const bh = Math.max(3, h * Math.sqrt(hh.amount / topHit)); g.fillRect(hh.t / end * w - 1, h - bh, 2.5, bh);
       }
     }
   };
@@ -1050,12 +1121,12 @@ export default async function match(id) {
       const dead = s.p.died != null && t >= s.p.died, hp = dead ? 0 : hpAt(s.p, t), f = s.p.maxHp && hp != null ? clamp(hp / s.p.maxHp, 0, 1) : 0;
       s.bar.style.width = `${f * 100}%`; s.bar.className = f > .5 ? 'ok' : f > .25 ? 'mid' : 'low';
       s.hpText.textContent = dead ? 'destroyed' : hp == null ? '–' : num(hp); s.row.classList.toggle('dead', dead); s.row.classList.toggle('focus', view.focus === s.p.name);
-      s.cursor.style.left = `${t / end * 100}%`;
+      s.cursor.style.left = `${end ? t / end * 100 : 0}%`;
       if (s.enBar) { const e = dead ? null : energyAt(s.p, t); s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ''; }
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);
       s.row.title = `${s.p.name} · ${s.p.tank}${dead ? ' · destroyed' : ''}${dead ? '' : (spotText(s.p, t) ?? (seen ? ' · spotted by the other team' : '')).replace(/^(?=\S)/, ' · ')}`;
     }
-    spotCursor.style.left = `${t / end * 100}%`;
+    spotCursor.style.left = `${end ? t / end * 100 : 0}%`;
     const recent = [];
     for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? 'You' : h.victim} −${num(h.amount)}`, h.src ? `${h.exact ? 'killed by' : h.shot ? 'shell from' : 'likely'} ${h.src === me?.name ? 'you' : PB.get(h.src)?.tank ?? '?'}` : 'unseen', PB.get(h.victim)]);
     for (const a of abilities) if (a.t <= t && t - a.t <= 12 && a.kind !== 'bush') recent.push([a.t, `${KIND[a.kind]}`, a.owner ? `${a.likely ? 'likely ' : ''}${a.owner.me ? 'you' : a.owner.tank}` : '', a.owner]);
@@ -1076,7 +1147,8 @@ export default async function match(id) {
     frame: (w, h, ratio, useZoom) => {
       const base = makeView(w, h, ratio);
       let v = base;
-      if (view.layer === 'iso') {   // the default camera, or the one on screen with its pan scaled to this size
+      const lockedLayer = view.layer;
+      if (lockedLayer === 'iso') {   // the default camera, or the one on screen with its pan scaled to this size
         const sx = V ? w / V.w : 1, sy = V ? h / V.h : 1;
         v = { ...base, isoCam: useZoom ? { ...isoCam, panX: isoCam.panX * sx, panY: isoCam.panY * sy } : { ...ISO_DEFAULT, zScale: isoCam.zScale } };
       } else if (useZoom && cam.z > 1.001 && V) {
@@ -1085,7 +1157,7 @@ export default async function match(id) {
         v = { ...base, k: base.k * z, at, z, ox, oy };
       }
       const off = el('canvas', { width: Math.round(w * ratio), height: Math.round(h * ratio) });
-      return { off, draw: t => drawFrame(off.getContext('2d'), v, t, { stamp: true }) };
+      return { off, draw: t => drawFrame(off.getContext('2d'), v, t, { stamp: true, layer: lockedLayer }) };
     } });
 
   const won = m.result === 'win' ? true : m.result === 'loss' ? false : 'result' in m ? null : me && m.winning_team != null ? me.team === m.winning_team : null;
@@ -1169,23 +1241,21 @@ export default async function match(id) {
       fightsCard)];
   builders.board = () => [cardGrid(loadoutCard(P, me), buildCard(m.loadout, me, catalog), effectiveBuildCard(P, me, catalog))];
   builders.spot = () => [cardGrid(spotBox ? card({ eyebrow: 'Spotting', title: 'Enemies spotted over time', cls: 'mv-wide' }, spotBox) : null, spottingCard(m, tel, me, end, jump),
-    shotsCard(P, shots, me), verticalCard(P, hits, elev, me, orientAt, jump), matchActivationsCard(P, tel, me))];
+    shotsCard(P, shots, me), trajectoryCard(m.shot_analysis), abilityImpactCard(m.ability_impact, me), verticalCard(P, hits, elev, me, orientAt, jump), matchActivationsCard(P, tel, me))];
   builders.adv = () => [cardGrid(stateCard(P, tel, end, me), telemetryCard(tel, m.players, me, end), winnersCard(m.match_id))];
 
-  let activeTab = 'map';
   const tabBar = el('div', { class: 'mv-tabs', role: 'tablist', 'aria-label': 'Match sections' });
   const tabBtn = {};
   function activate(name, focus) {
     if (!panels[name]) return;
     if (name !== 'map' && raf) stop();   // do not keep animating a map nobody is looking at
-    activeTab = name;
     for (const [k] of TABS) {
       const on = k === name; tabBtn[k].setAttribute('aria-selected', String(on)); tabBtn[k].tabIndex = on ? 0 : -1; panels[k].hidden = !on;
       if (on && !panels[k].childNodes.length) panels[k].append(...builders[k]().filter(Boolean));
     }
     if (focus) tabBtn[name].focus();
     if (name === 'map') requestAnimationFrame(() => redraw(true));
-    else if (name === 'spot') requestAnimationFrame(() => { drawSpotStrip(); spotCursor.style.left = `${now / end * 100}%`; });
+    else if (name === 'spot') requestAnimationFrame(() => { drawSpotStrip(); spotCursor.style.left = `${end ? now / end * 100 : 0}%`; });
     else if (name !== 'map') hideTip();
   }
   for (const [k, text] of TABS) {
@@ -1288,16 +1358,24 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
     const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => window.MediaRecorder?.isTypeSupported(t));
     if (!type) return finish('This app can\'t record WebM here.');
     off.className = 'mv-recording'; document.body.append(off);
-    const stream = off.captureStream(rate), track = stream.getVideoTracks()[0];
-    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: +quality.value }), chunks = [];
+    const stream = off.captureStream(0), track = stream.getVideoTracks()[0];
+    const stopStream = () => stream.getTracks().forEach(tr => tr.stop());
+    let rec;
+    try { rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: +quality.value }); }
+    catch (err) { stopStream(); off.remove(); return finish(`Could not start recording: ${err.message}`); }
+    const chunks = []; let timer = 0;
+    const cleanup = text => { clearTimeout(timer); stopStream(); off.remove(); finish(text); };
     rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-    rec.onstop = () => { off.remove(); if (cancelled) return finish('Cancelled.'); download(new Blob(chunks, { type: 'video/webm' }), 'webm', first, last); finish('Video saved.'); };
-    rec.start(500);
+    rec.onerror = () => cleanup('Recording failed.');
+    rec.onstop = () => { clearTimeout(timer); stopStream(); off.remove(); if (cancelled) return finish('Cancelled.'); download(new Blob(chunks, { type: 'video/webm' }), 'webm', first, last); finish('Video saved.'); };
+    try { rec.start(500); } catch (err) { return cleanup(`Could not start recording: ${err.message}`); }
     let t = first;
-    const timer = setInterval(() => {
-      if (cancelled || t > last) { clearInterval(timer); rec.stop(); return; }
-      draw(t); track.requestFrame?.(); status.textContent = `Recording… ${clock(t)} of ${clock(last)} (it records in real time at the chosen speed)`; t += step;
-    }, 1000 / rate);
+    const stepFrame = () => {
+      if (cancelled || t > last) { if (rec.state !== 'inactive') rec.stop(); else cleanup(cancelled ? 'Cancelled.' : 'Video saved.'); return; }
+      draw(t); track?.requestFrame?.(); status.textContent = `Recording… ${clock(t)} of ${clock(last)} (it records in real time at the chosen speed)`; t += step;
+      timer = setTimeout(stepFrame, 1000 / rate);
+    };
+    stepFrame();
   });
   const nowBtn = (input, text) => el('button', { class: 'act ghost small', type: 'button', onclick: () => { input.value = clock(getNow()); refresh(); } }, text);
   const presetBtn = (text, fn) => el('button', { class: 'act ghost small', type: 'button', onclick: fn }, text);
@@ -1616,18 +1694,18 @@ function shotsCard(P, shots, me) {
     .sort((a, b) => (b.fired + b.inMissed + b.inDeflected) - (a.fired + a.inMissed + a.inDeflected));
   if (!rows.length) return null;
   const nm = p => p.me ? 'You' : p.name;
-  // Armor impact breakdown (Front / Left side / Right side / Rear / Tracks) from hull facing angles + track cues.
-  const zoneOrder = ['Front', 'Left side', 'Right side', 'Rear', 'Tracks'];
-  const zoneMap = new Map(zoneOrder.map(z => [z, { zone: z, hits: 0, bounces: 0, mineHits: 0, mineBounces: 0 }]));
+  // Individual armor panel breakdown (Turret front/side/rear, Hull front/side/rear, Tracks / lower) from 3D height, turret/hull angle & track cues.
+  const zoneMap = new Map();
   for (const s of shots) {
     if (!s.impact) continue;
-    const key = s.impact.trackHit ? 'Tracks' : s.impact.zone;
-    const z = zoneMap.get(key); if (!z) continue;
+    const key = s.impact.trackHit ? 'Tracks' : (s.impact.panel ?? s.impact.zone);
+    if (!zoneMap.has(key)) zoneMap.set(key, { zone: key, hits: 0, bounces: 0, mineHits: 0, mineBounces: 0 });
+    const z = zoneMap.get(key);
     const onMe = me && s.targetTank === me.name;
     if (s.outcome === 'hit') { z.hits++; if (onMe) z.mineHits++; }
     else if (s.outcome === 'deflect') { z.bounces++; if (onMe) z.mineBounces++; }
   }
-  const zoneRows = [...zoneMap.values()].filter(z => z.hits || z.bounces);
+  const zoneRows = [...zoneMap.values()].filter(z => z.hits || z.bounces).sort((a, b) => (b.hits + b.bounces) - (a.hits + a.bounces));
   return card({ eyebrow: 'Estimated, kept apart from the scoreboard', title: 'Shots fired and incoming fire', cls: 'mv-wide',
     summary: `Based on ${shots.length} shells the server sent to your game (${shots.filter(s => s.outcome === 'hit').length} hit, ${shots.filter(s => s.outcome === 'deflect').length} deflected/blocked, ${shots.filter(s => s.outcome === 'miss').length} missed). Your scoreboard numbers are not changed by any of this.` },
     table([
@@ -1640,9 +1718,9 @@ function shotsCard(P, shots, me) {
       { head: 'Incoming missed near', num: true, cell: x => num(x.inMissed) },
     ], rows, { mark: x => x.p.me, dense: true }),
     zoneRows.length ? [
-      el('div', { class: 'eyebrow sub' }, 'Where shots hit vs. bounced (estimated, directional: from hull angle and track cues)'),
+      el('div', { class: 'eyebrow sub' }, 'Where shots hit vs. bounced (by armor panel: 3D impact height + turret/hull angle + track cues)'),
       table([
-        { head: 'Tank area', cell: z => z.zone },
+        { head: 'Armor panel', cell: z => z.zone },
         { head: 'Hits (all)', num: true, cell: z => num(z.hits) },
         { head: 'Bounced (all)', num: true, cell: z => num(z.bounces) },
         { head: 'Bounce rate', num: true, cell: z => pct(z.bounces / Math.max(1, z.hits + z.bounces)) },
@@ -1650,7 +1728,143 @@ function shotsCard(P, shots, me) {
         { head: 'Bounced off you', num: true, cell: z => num(z.mineBounces) },
       ], zoneRows, { dense: true }),
     ] : null,
-    note('Impact side (Front / Left / Right / Rear) is estimated from the tank\'s hull angle when the shell arrived, and Tracks comes straight from the game\'s track-damage cues. Replays don\'t store the exact armor plate or turret pixel hit, so think of this as directional armor feedback.'));
+    note('Turret vs. Hull vs. Tracks/lower is estimated from the shell\'s 3D impact height above the tank origin (using turret angle for turret hits and hull angle for hull hits); Track cues confirm exact track strikes. Replays don\'t store exact armor-plate IDs, so treat this as directional armor feedback.'));
+}
+
+function trajectoryCard(sa) {
+  if (!sa?.total) return null;
+  const ov = sa.overall ?? {};
+  const cols = [
+    { head: 'Group', cell: r => r.label },
+    { head: 'Fired', num: true, cell: r => num(r.fired) },
+    { head: 'Hit', num: true, cell: r => `${num(r.hits)} (${pct(r.hit_rate)})` },
+    { head: 'Bounced', num: true, cell: r => `${num(r.bounces)}${r.bounce_on_target != null ? ` (${pct(r.bounce_on_target)})` : ''}` },
+    { head: 'Missed', num: true, cell: r => num(r.misses) },
+    { head: 'Avg range', num: true, cell: r => r.avg_dist_m != null ? `${r.avg_dist_m} m` : '–' },
+    { head: 'Avg speed', num: true, cell: r => r.avg_speed != null ? `${r.avg_speed} m/s` : '–' },
+  ];
+  const extras = [
+    sa.mines?.count ? `${sa.mines.count} Sentinel mines` : null,
+    sa.missiles?.count ? `${sa.missiles.count} missiles${sa.missiles.ks27 ? ` (${sa.missiles.ks27} KS27)` : ''}` : null,
+    sa.clip_stats?.clip_size ? `Clip ${sa.clip_stats.clip_size} (${sa.clip_stats.empty_reloads} empty / ${sa.clip_stats.early_reloads} early reloads)` : null,
+  ].filter(Boolean);
+  return card({ eyebrow: '3D trajectory · holistic view', title: 'Ballistics, elevation, angle & context', cls: 'mv-wide',
+    summary: `${sa.has_3d}/${sa.total} shells include full 3D position, speed & pitch; ${sa.exact_blocked} bounces matched directly to their shell actor.` + (extras.length ? ` Also tracked: ${extras.join(' · ')}.` : '') },
+    el('div', { class: 'tiles four' },
+      tile('Hit rate', pct(ov.hit_rate), `${ov.hits ?? 0} of ${ov.fired ?? 0}`),
+      tile('Bounce rate', ov.bounce_on_target != null ? pct(ov.bounce_on_target) : '–', `${ov.bounces ?? 0} blocked/stopped`),
+      tile('Over/under misses', String(sa.over_miss_count ?? 0), '≥3 m vertical gap in 3D'),
+      tile('Exact blocked', String(sa.exact_blocked ?? 0), 'shell-matched RPC')),
+    sa.insights?.length ? el('ul', { class: 'lessons' }, sa.insights.map(t => el('li', {}, t))) : null,
+    sa.by_part?.length ? [el('div', { class: 'eyebrow sub' }, 'Turret vs. Hull vs. Tracks'), table(cols, sa.by_part, { dense: true })] : null,
+    sa.by_panel?.length ? [el('div', { class: 'eyebrow sub' }, 'By individual armor panel'), table(cols, sa.by_panel, { dense: true })] : null,
+    sa.by_elevation?.length ? [el('div', { class: 'eyebrow sub' }, 'By elevation'), table(cols, sa.by_elevation, { dense: true })] : null,
+    sa.by_angle?.length ? [el('div', { class: 'eyebrow sub' }, 'By armor plate angle'), table(cols, sa.by_angle, { dense: true })] : null,
+    sa.by_ammo?.length ? [el('div', { class: 'eyebrow sub' }, 'By shell type'), table(cols, sa.by_ammo, { dense: true })] : null,
+    (sa.by_spotted?.length || sa.by_ally?.length) ? el('div', { class: 'two', style: 'margin-top:12px' },
+      sa.by_spotted?.length ? el('div', {}, el('h3', {}, 'Spotted vs. unspotted'), table(cols.slice(0, 5), sa.by_spotted, { dense: true })) : null,
+      sa.by_ally?.length ? el('div', {}, el('h3', {}, 'Near teammate vs. isolated'), table(cols.slice(0, 5), sa.by_ally, { dense: true })) : null) : null,
+    sa.panel_elev?.length ? tableView([
+      { head: 'Armor part', cell: r => r.part }, { head: 'Elevation', cell: r => r.elev },
+      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
+      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
+    ], sa.panel_elev, 'Armor part × elevation matrix') : null,
+    sa.elev_range?.length ? tableView([
+      { head: 'Elevation', cell: r => r.elev }, { head: 'Range', cell: r => r.range },
+      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
+      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
+    ], sa.elev_range, 'Elevation × range matrix') : null,
+    note('Combines 3D shell trajectories, exact shell-level block RPCs, hull orientation, spotted state, and teammate spacing.'));
+}
+
+// Signature tank abilities: Arbalest Siege Shot damage, Fortis Mines (estimated), Terrapin Armored Shell duration.
+function abilityImpactCard(ab, me) {
+  if (!ab) return null;
+  const siege = ab.siege ?? [], mines = ab.mines ?? [], terrapin = ab.terrapin ?? [];
+  if (!siege.length && !mines.length && !terrapin.length) return null;
+  const nm = r => el('span', {}, r.me ? 'You' : r.player, el('small', { class: 'few' }, ` ${r.tank}`));
+  const summaryBits = [];
+  if (siege.length) {
+    const sh = siege.reduce((a, r) => a + r.shots, 0), dmg = siege.reduce((a, r) => a + r.total_damage, 0);
+    summaryBits.push(`Arbalest Siege: ${num(sh)} shot${sh === 1 ? '' : 's'}, ${num(dmg)} dmg`);
+  }
+  if (mines.length) {
+    const dep = mines.reduce((a, r) => a + r.deployed, 0), dmg = mines.reduce((a, r) => a + r.est_damage, 0);
+    summaryBits.push(`Fortis Mines: ${num(dep)} deployed, ~${num(dmg)} est. dmg`);
+  }
+  if (terrapin.length) {
+    const casts = terrapin.reduce((a, r) => a + r.casts, 0), sec = terrapin.reduce((a, r) => a + (r.total_active_s ?? 0), 0);
+    summaryBits.push(`Terrapin Shell: ${num(casts)} cast${casts === 1 ? '' : 's'}, ${sec.toFixed(1)} s active`);
+  }
+  const siegeEvents = siege.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
+  const mineEvents = mines.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
+  const terEvents = terrapin.flatMap(r => (r.casts_detail ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
+  return card({ eyebrow: 'Signature abilities', title: 'Ability damage & duration', cls: 'mv-wide', summary: summaryBits.join(' · ') },
+    siege.length ? [
+      el('div', { class: 'eyebrow sub' }, 'Arbalest — Siege Shot'),
+      table([
+        { head: 'Player', cell: nm },
+        { head: 'Windups', num: true, cell: r => num(r.windups) },
+        { head: 'Boosts', num: true, cell: r => num(r.boosts) },
+        { head: 'Cancels', num: true, cell: r => num(r.cancels) },
+        { head: 'Shots', num: true, cell: r => num(r.shots) },
+        { head: 'H / B / M', num: true, cell: r => `${num(r.hits)} / ${num(r.bounces)} / ${num(r.misses)}` },
+        { head: 'Total dmg', num: true, cell: r => num(r.total_damage) },
+        { head: 'Max hit', num: true, cell: r => r.max_hit ? num(r.max_hit) : '–' },
+        { head: 'Avg dmg', num: true, cell: r => r.avg_damage != null ? num(r.avg_damage) : '–' },
+        { head: 'Avg range', num: true, cell: r => r.avg_dist_m != null ? `${r.avg_dist_m} m` : '–' },
+      ], siege, { mark: r => r.me, dense: true }),
+      siegeEvents.length ? tableView([
+        { head: 'Time', num: true, cell: ev => clock(ev.t) },
+        { head: 'Shooter', cell: ev => ev.by },
+        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? 'You' : ev.target) : '–' },
+        { head: 'Result', cell: ev => ev.outcome === 'deflect' ? 'Bounced' : ev.outcome === 'hit' ? 'Hit' : 'Miss' },
+        { head: 'Damage', num: true, cell: ev => ev.damage ? num(ev.damage) : '–' },
+        { head: 'Range', num: true, cell: ev => ev.dist_m != null ? `${ev.dist_m} m` : '–' },
+        { head: 'Panel', cell: ev => ev.panel ?? '–' },
+      ], siegeEvents.sort((a, b) => a.t - b.t), 'Each Siege shot') : null,
+    ] : null,
+    mines.length ? [
+      el('div', { class: 'eyebrow sub' }, 'Fortis — Mines (estimated)'),
+      table([
+        { head: 'Player', cell: nm },
+        { head: 'Casts', num: true, cell: r => num(r.casts) },
+        { head: 'Deployed', num: true, cell: r => num(r.deployed) },
+        { head: 'Est. hits', num: true, cell: r => num(r.est_hits) },
+        { head: 'Track breaks', num: true, cell: r => num(r.track_breaks) },
+        { head: 'Est. dmg', num: true, cell: r => num(r.est_damage) },
+      ], mines, { mark: r => r.me, dense: true }),
+      mineEvents.length ? tableView([
+        { head: 'Time', num: true, cell: ev => clock(ev.t) },
+        { head: 'Owner', cell: ev => ev.by },
+        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? 'You' : ev.target) : '–' },
+        { head: 'Est. dmg', num: true, cell: ev => num(ev.damage) },
+        { head: 'Track break', cell: ev => ev.track_break ? 'Yes' : 'No' },
+        { head: 'Dist.', num: true, cell: ev => ev.dist_m != null ? `${ev.dist_m} m` : '–' },
+      ], mineEvents.sort((a, b) => a.t - b.t), 'Estimated mine hits') : null,
+    ] : null,
+    terrapin.length ? [
+      el('div', { class: 'eyebrow sub' }, 'Terrapin — Armored Shell'),
+      table([
+        { head: 'Player', cell: nm },
+        { head: 'Casts', num: true, cell: r => num(r.casts) },
+        { head: 'Total active', num: true, cell: r => `${(r.total_active_s ?? 0).toFixed(1)} s` },
+        { head: 'Avg duration', num: true, cell: r => r.avg_duration_s != null ? `${r.avg_duration_s.toFixed(1)} s` : '–' },
+        { head: 'Full / broken', num: true, cell: r => `${num(r.full_timer)} / ${num(r.broken_early)}` },
+        { head: 'HP lost active', num: true, cell: r => num(r.damage_taken_active) },
+        { head: 'Hits taken active', num: true, cell: r => num(r.hits_taken_active) },
+      ], terrapin, { mark: r => r.me, dense: true }),
+      terEvents.length ? tableView([
+        { head: 'Start', num: true, cell: ev => clock(ev.t) },
+        { head: 'End', num: true, cell: ev => ev.end != null ? clock(ev.end) : '–' },
+        { head: 'Player', cell: ev => ev.by },
+        { head: 'Duration', num: true, cell: ev => ev.duration_s != null ? `${ev.duration_s.toFixed(1)} s` : '–' },
+        { head: 'Outcome', cell: ev => ev.broken_early === true ? 'Broken early' : ev.broken_early === false ? 'Full timer' : 'Match ended' },
+        { head: 'HP lost', num: true, cell: ev => num(ev.damage_taken) },
+        { head: 'Hits', num: true, cell: ev => num(ev.hits_taken) },
+      ], terEvents.sort((a, b) => a.t - b.t), 'Each Armored Shell cast') : null,
+    ] : null,
+    note('Arbalest Siege shots and Terrapin Armored Shell active-to-cooldown durations come directly from replay cues and tags. Fortis mine hits are estimated by matching unmatched enemy damage within 12 m of an armed mine (replays do not log a separate detonation event).'));
 }
 
 // Separate per-match category: abilities & components activated across both teams.
@@ -1749,6 +1963,7 @@ function narrativeCard(n, m, me, jump) {
     const head = el('h3', { class: 'mv-nar-h' }, sec.title);
     if (kind === 'prose') return el('div', { class: 'mv-nar-sec' }, head, ...sec.paragraphs.flatMap(p => chunkSentences(p).map(c => el('p', { class: 'mv-nar-p' }, ...richText(c)))));
     if (kind === 'tips') return el('div', { class: 'mv-nar-sec mv-nar-tips' }, head, el('ul', { class: 'lessons' }, sec.tips.map(tp => el('li', {}, ...richText(tp)))));
+    if (!sec.items?.length) return sec.paragraphs?.length ? el('div', { class: 'mv-nar-sec' }, head, ...sec.paragraphs.flatMap(p => chunkSentences(p).map(c => el('p', { class: 'mv-nar-p' }, ...richText(c))))) : null;
     return el('div', { class: `mv-nar-sec mv-nar-${kind}` }, head, more(sec.items, it => {
       const tag = it.t ?? it.who ?? '', isMe = it.who === 'You', at = it.t ? parseClock(it.t) : null;
       const chip = tag ? (at != null ? el('button', { class: `mv-nar-tag ${kind}`, type: 'button', title: 'Show this on the map', onclick: () => jump(Math.max(0, at - 3)) }, tag) : el('span', { class: `mv-nar-tag ${kind}${isMe ? ' me' : ''}` }, tag)) : null;

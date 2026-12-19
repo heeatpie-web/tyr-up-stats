@@ -367,20 +367,15 @@ def import_logs(store, folder, seen=None):
             stamp = stat.st_size, stat.st_mtime_ns
             if seen.get(path.name) == stamp:
                 continue
-            with path.open(encoding="utf-8", errors="replace") as lines:
-                found = [m for m in read_log(lines, finished=path.name != "Tyr.log") if m["match_id"]]
-            customs = [m["match_id"] for m in found if m["custom"]]
-            found = [m for m in found if not m["custom"]]
+            text = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:  # being rotated by the game; try again next time
             continue
+        found = [m for m in read_log(text, finished=path.name != "Tyr.log") if m["match_id"]]
+        customs = [m["match_id"] for m in found if m["custom"]]
+        found = [m for m in found if not m["custom"]]
         added += store.save_log_matches(found)
-        try:
-            with path.open(encoding="utf-8", errors="replace") as lines:
-                store.save_log_events(read_progress(lines))
-            with path.open(encoding="utf-8", errors="replace") as lines:
-                store.save_log_events(read_xp(lines))
-        except OSError:
-            pass
+        store.save_log_events(read_progress(text))
+        store.save_log_events(read_xp(text))
         if customs:
             store.forget_log_matches(customs)
         seen[path.name] = stamp

@@ -39,7 +39,7 @@ export default async function settings() {
       .map(t => el('a', { href: `#set-${t.toLowerCase()}`, onclick: e => { e.preventDefault(); document.getElementById(`set-${t.toLowerCase()}`)?.scrollIntoView({ block: 'start' }); } }, t))),
     el('div', { class: 'settings-body' },
       card({ eyebrow: 'Player', title: 'Active player', id: 'set-player', summary: 'All stats are for this player. Accounts that played on this PC have their full history. Anyone else only has the matches you shared that have a replay.' },
-        s.people.length ? el('select', { 'aria-label': 'Active player', onchange: choose }, s.me ? null : el('option', {}, 'Choose a player'),
+        s.people.length ? el('select', { 'aria-label': 'Active player', onchange: choose }, s.me ? null : el('option', { value: '', disabled: true, selected: true }, 'Choose a player'),
           group('Played on this PC', s.people.filter(p => p.local)), group('Seen in your matches', s.people.filter(p => !p.local)))
           : empty('No players yet.', 'They appear after the first imported match.')),
       card({ eyebrow: 'Look', title: 'Colors', id: 'set-look', summary: 'Every chart follows the theme.' }, el('div', { class: 'themes' }, THEMES.map(([key, title]) => el('button', { type: 'button', 'data-theme': key, 'aria-pressed': String(s.theme === key),
@@ -54,7 +54,11 @@ export default async function settings() {
           toggle(s.community, async e => { await post('/api/settings', { community: e.target.checked }); state.community = null; toast(e.target.checked ? 'Community data on. It arrives in a few minutes.' : 'Community data off.'); }))),
       card({ eyebrow: 'Suggestions', title: 'Suggestions', id: 'set-suggestions', summary: 'How sure a pattern must be before the app suggests it.' },
         row('Games needed before suggesting a component', 'Higher is more reliable. Lower gives suggestions sooner.',
-          el('input', { type: 'number', min: 1, max: 100, value: s.min_games, 'aria-label': 'Games needed', onchange: doing(async e => { const r = await post('/api/settings', { min_games: Math.round(+e.target.value) }); e.target.value = r.min_games; }) }))),
+          el('input', { type: 'number', min: 1, max: 100, value: s.min_games, 'aria-label': 'Games needed', onchange: doing(async e => {
+            const raw = Math.round(+e.target.value);
+            if (!Number.isFinite(raw) || raw < 1) { e.target.value = s.min_games; return; }
+            const r = await post('/api/settings', { min_games: Math.min(100, raw) }); e.target.value = r.min_games; s.min_games = r.min_games;
+          }) }))),
       card({ eyebrow: 'Performance', title: 'Performance', id: 'set-performance', summary: 'Keep the app light while you play.' },
         row('Wait for Tyr to close before reading replays', 'New replays are still copied right away, so none is lost. Reading them takes a few seconds of CPU each, which this leaves for after you play.',
           toggle(s.pause_while_playing, e => post('/api/settings', { pause_while_playing: e.target.checked }))),

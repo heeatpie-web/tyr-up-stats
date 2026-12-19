@@ -4,8 +4,7 @@ A private, local stat tracker for [Tyr](https://store.steampowered.com/app/24452
 It reads the replay files the game saves, so there's no screen capture, and it
 never touches the running game. Nothing is uploaded.
 
-**Status:** the desktop app, importers, dashboard and build codes work. Not done:
-screen reading (OCR) and a TyrStats connection.
+**Status:** the desktop app, importers, dashboard, build codes and local HUD/Battles/scoreboard OCR work. Not done: direct TyrStats upload/sync.
 
 ## Desktop app
 

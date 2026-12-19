@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import re
+import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta
 
@@ -360,27 +361,41 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
             "dealt": dealt_at[:3000], "taken": taken_at[:3000]}
 
 
-_reviews = OrderedDict()  # LRU (match_id, me, replay, winner) -> match with review; a replay never changes once saved
+_reviews = OrderedDict()  # LRU (db, match_id, me, replay, winner, extractor, extra_len) -> match with review
+_reviews_lock = threading.Lock()
 _MAX_REVIEWS = 300
 
 
 def match(db, me, match_id, shared=False):
     """One match with its review. shared=True returns the cached object itself,
     which is faster for callers that only read it; never change it."""
-    row = db.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
+    row = db.execute(
+        "SELECT m.*, r.extractor_version, LENGTH(e.data) AS extra_len"
+        " FROM matches m LEFT JOIN replays r ON r.sha256 = m.replay_sha256"
+        " LEFT JOIN match_extra e ON e.match_id = m.match_id WHERE m.match_id = ?", (match_id,)
+    ).fetchone()
     if not row:
         return None
-    key = (match_id, me, row["replay_sha256"], row["winning_team"])
-    if key in _reviews:
-        _reviews.move_to_end(key)
-    else:
-        if len(_reviews) >= _MAX_REVIEWS:
-            _reviews.popitem(last=False)
-        _reviews[key] = _match(db, me, match_id, row)
+    db_file = db.execute("PRAGMA database_list").fetchone()["file"]
+    key = (db_file or id(db), match_id, me, row["replay_sha256"], row["winning_team"],
+           row["extractor_version"], row["extra_len"])
+    with _reviews_lock:
+        if key in _reviews:
+            _reviews.move_to_end(key)
+            cached = _reviews[key]
+        else:
+            cached = None
+    if cached is None:
+        cached = _match(db, me, match_id, row)
+        with _reviews_lock:
+            _reviews[key] = cached
+            _reviews.move_to_end(key)
+            while len(_reviews) > _MAX_REVIEWS:
+                _reviews.popitem(last=False)
     if shared:
-        return _reviews[key]
+        return cached
     # Saved builds change while the replay doesn't, so this is never cached.
-    found = copy.deepcopy(_reviews[key])
+    found = copy.deepcopy(cached)
     found["loadout"] = saved_builds.match_loadout(db, found)
     found["result"] = result(db, me, match_id)
     found["result_note"] = result_note(db, me, match_id)
@@ -420,7 +435,7 @@ def result(db, me, match_id):
     the same source as the match list."""
     row = db.execute("SELECT w.winner, p.team FROM match_winner w JOIN match_players p USING (match_id)"
                      " WHERE match_id = ? AND p.steam_id = ?", (match_id, me)).fetchone()
-    if not row or row["winner"] is None:
+    if not row or row["winner"] is None or row["team"] is None:
         return None
     return "win" if row["winner"] == row["team"] else "loss"
 
@@ -648,8 +663,9 @@ def activations(db, me=None):
         mid = row["match_id"]
         tel = (json.loads(row["data"]).get("telemetry") or {})
         cues = tel.get("cues") or {}
+        cue_log = tel.get("cue_log") or {}
         deploy = tel.get("deployables") or {}
-        if not cues and not deploy:
+        if not cues and not cue_log and not deploy:
             continue
         matches_seen += 1
         pmap = players_by_match.get(mid, {})
@@ -671,11 +687,23 @@ def activations(db, me=None):
                     bump(comp_stats, comp, cname, who, int(count))
 
         smoke_cue_seen = False
-        for item in (cues.get("ability_cues") or ()):
-            if len(item) >= 3 and item[2] in PRIMARY_ABILITY_CUES:
-                if item[2] == "SmokeWall.Burst":
-                    smoke_cue_seen = True
-                bump(ab_stats, item[2], PRIMARY_ABILITY_CUES[item[2]], item[1], 1)
+        # Prefer cue_log: it isn't capped at 200 entries and includes owner-only cues.
+        cl_players, cl_tags, cl_ev = cue_log.get("players") or (), cue_log.get("tags") or (), cue_log.get("ev") or ()
+        if cl_ev and cl_players and cl_tags:
+            for item in cl_ev:
+                if len(item) >= 3 and 0 <= item[1] < len(cl_players) and 0 <= item[2] < len(cl_tags):
+                    raw_tag = cl_tags[item[2]]
+                    key = raw_tag[len("CommanderAbilities."):] if raw_tag.startswith("CommanderAbilities.") else raw_tag
+                    if key in PRIMARY_ABILITY_CUES:
+                        if key == "SmokeWall.Burst":
+                            smoke_cue_seen = True
+                        bump(ab_stats, key, PRIMARY_ABILITY_CUES[key], cl_players[item[1]], 1)
+        else:
+            for item in (cues.get("ability_cues") or ()):
+                if len(item) >= 3 and item[2] in PRIMARY_ABILITY_CUES:
+                    if item[2] == "SmokeWall.Burst":
+                        smoke_cue_seen = True
+                    bump(ab_stats, item[2], PRIMARY_ABILITY_CUES[item[2]], item[1], 1)
 
         if not smoke_cue_seen:
             for who, dmap in deploy.items():
@@ -713,6 +741,7 @@ def activations(db, me=None):
 
 
 _ELEV_CACHE = {}
+_ELEV_LOCK = threading.Lock()
 
 
 def _interp_track(trk, idx, t):
@@ -754,8 +783,9 @@ def map_elevation(db, map_name):
     ).fetchone())
     db_file = db.execute("PRAGMA database_list").fetchone()["file"]
     ckey = (db_file, map_name, sig)
-    if ckey in _ELEV_CACHE:
-        return _ELEV_CACHE[ckey]
+    with _ELEV_LOCK:
+        if ckey in _ELEV_CACHE:
+            return _ELEV_CACHE[ckey]
 
     rows = db.execute(
         "SELECT m.match_id, json_extract(e.data, '$.telemetry.orientations'), json_extract(e.data, '$.telemetry.elevation')"
@@ -825,9 +855,10 @@ def map_elevation(db, map_name):
         z_min, z_max = vals[0], vals[-1]
     res = {"map": map_name, "matches": matches, "cell_cm": cell_cm, "z_min": z_min, "z_max": z_max, "points": points}
     if db_file:
-        if len(_ELEV_CACHE) > 64:
-            _ELEV_CACHE.clear()
-        _ELEV_CACHE[ckey] = res
+        with _ELEV_LOCK:
+            if len(_ELEV_CACHE) > 64:
+                _ELEV_CACHE.clear()
+            _ELEV_CACHE[ckey] = res
     return res
 
 

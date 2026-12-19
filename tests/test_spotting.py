@@ -273,6 +273,24 @@ class ExtendedTelemetry(unittest.TestCase):
         # Multi-phase Stealth.End must not be double-counted alongside Stealth.Cast.
         self.assertEqual([(a["key"], a["total"]) for a in got["abilities"]], [("ForcePush.Spawn", 1), ("Stealth.Cast", 1)])
 
+    def test_activations_prefers_uncapped_cue_log_for_abilities(self):
+        import json
+        from tyr_tracker import analytics, store
+        s = store.Store(":memory:")
+        self.addCleanup(s.db.close)
+        s.db.execute("INSERT INTO replays (sha256, archive_path, imported_at) VALUES ('sha1', 'sha1.replay', '2026-12-18T12:00:00')")
+        s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, warnings) VALUES ('m1', 'sha1', '2026-12-18T12:00:00', 180, 'Scorch', 'complete', '[]')")
+        s.db.executemany("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)",
+                         [("m1", "me1", "Ann", 0, "Slow"), ("m1", "foe1", "Bo", 1, "Stealth")])
+        extra = {"telemetry": {
+            "cues": {"ability_cues": [[10.0, "Ann", "ForcePush.Spawn"]]},
+            "cue_log": {"players": ["Ann", "Bo"], "tags": ["CommanderAbilities.ForcePush.Spawn", "CommanderAbilities.Stealth.Cast"],
+                        "ev": [[10.0, 0, 0], [20.0, 0, 0], [30.0, 1, 1]]},
+        }}
+        s.db.execute("INSERT INTO match_extra (match_id, data) VALUES ('m1', ?)", (json.dumps(extra),))
+        got = analytics.activations(s.db, "me1")
+        self.assertEqual([(a["key"], a["total"]) for a in got["abilities"]], [("ForcePush.Spawn", 2), ("Stealth.Cast", 1)])
+
     def test_compositions_class_edge_and_lineups(self):
         from tyr_tracker import analytics, store
         s = store.Store(":memory:")

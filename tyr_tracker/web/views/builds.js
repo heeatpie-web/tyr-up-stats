@@ -25,7 +25,7 @@ export async function builds(tank = state.data.tanks[0]?.key ?? state.data.all_t
   const addCodes = doing(async () => {
     const r = await post('/api/builds/add', { text: paste.value });
     if (r.errors.length && !r.added && !r.repeated) throw new Error(r.errors[0]);
-    const newest = r.added ? (await get('/api/my-builds')).reduce((p, q) => q.id > p.id ? q : p) : null;
+    const newest = r.added ? (await get('/api/my-builds')).reduce((p, q) => !p || q.id > p.id ? q : p, null) : null;
     await show('builds', newest?.tank ?? tank);
     toast([`${r.added} added`, r.repeated && `${r.repeated} already saved`, r.errors.length && `${r.errors.length} unreadable`].filter(Boolean).join(', '));
   });
@@ -66,9 +66,11 @@ export async function edit({ tank, from }) {
   const chosen = [0, 1, 2].map(i => old?.components[i] ?? ''), ammo = [0, 1].map(i => old?.ammo[i] ?? 'Standard');
   const name = el('input', { type: 'text', maxlength: 40, value: old?.name ?? '', placeholder: 'Build name', 'aria-label': 'Build name' });
   const total = el('strong', { class: 'points' }), grid = el('div', { class: 'tree' });
+  const saveBtn = el('button', { class: 'act main', type: 'button' }, 'Save and copy code');
   const draw = () => {
     const used = Object.values(points).reduce((a, b) => a + b, 0);
     total.textContent = `Points used: ${used} of 31`; total.classList.toggle('over', used > 31);
+    saveBtn.disabled = used > 31; saveBtn.title = used > 31 ? 'Remove talent points to 31 or fewer before saving.' : '';
     grid.replaceChildren(...tree.nodes.map(n => {
       const t = catalog.talents[n.talent], now = points[n.talent] ?? 0, step = by => () => { points[n.talent] = now + by; draw(); };
       return el('div', { class: 'node' + (now ? ' on' : ''), style: `grid-column:${n.tier + 1};grid-row:${n.row + 1}`, title: t.text }, picture('talents', t.id, t.name), el('span', {}, t.name),
@@ -78,16 +80,19 @@ export async function edit({ tank, from }) {
   };
   draw();
   const save = doing(async () => {
+    const totalPts = Object.values(points).reduce((a, b) => a + b, 0);
+    if (totalPts > 31) throw new Error(`A build can use at most 31 talent points (${totalPts} used).`);
     const used = Object.fromEntries(Object.entries(points).filter(([, n]) => n));
     const r = await post('/api/builds/make', { tank, name: name.value, components: chosen.filter(Boolean), ammo, points: used });
     await show('builds', tank); await copy(r.code);
   });
+  saveBtn.addEventListener('click', save);
   return [el('div', { class: 'tools' }, el('button', { class: 'act ghost', type: 'button', onclick: () => show('builds', tank) }, 'Back to builds')),
     card({ eyebrow: 'Build maker', title: `${catalog.tanks[tank]?.name ?? tank} build`, level: 1,
       summary: 'Full builds use 31 points. The game decides which talents unlock others, so check the build there after importing it.' },
     el('div', { class: 'tools' }, name, chosen.map((v, i) => picker(`Component ${i + 1}`, parts, v, k => { chosen[i] = k; })),
       ammo.map((v, i) => picker(`Extra shell ${i + 1}`, shells, v, k => { ammo[i] = k; }))),
-    el('div', { class: 'tools' }, total, el('button', { class: 'act main', type: 'button', onclick: save }, 'Save and copy code')), el('div', { class: 'scroll' }, grid))];
+    el('div', { class: 'tools' }, total, saveBtn), el('div', { class: 'scroll' }, grid))];
 }
 
 function savedBuild(x, again, catalog) {

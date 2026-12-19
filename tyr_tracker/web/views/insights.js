@@ -10,10 +10,11 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default async function insights() {
-  const [o, c, community, cross, acts, comps] = await Promise.all([
+  const [o, c, community, cross, acts, comps, shotStats, abilityStats] = await Promise.all([
     get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
     get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
-    get('/api/compositions').catch(() => null),
+    get('/api/compositions').catch(() => null), get('/api/shots-analytics').catch(() => null),
+    get('/api/ability-impact').catch(() => null),
   ]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
@@ -88,7 +89,80 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, shotStatsCard(shotStats), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+}
+
+function abilityImpactCard(ab) {
+  if (!ab) return null;
+  const s = ab.siege ?? {}, m = ab.mines ?? {}, t = ab.terrapin ?? {};
+  if (!s.matches && !m.matches && !t.matches) return null;
+  return card({ eyebrow: 'Signature abilities', title: 'Ability damage & duration across matches', cls: 'span-2',
+    summary: `Across your replays: Arbalest Siege (${plural(s.matches ?? 0, 'match', 'matches')}), Fortis Mines (${plural(m.matches ?? 0, 'match', 'matches')}), and Terrapin Armored Shell (${plural(t.matches ?? 0, 'match', 'matches')}).` },
+    el('div', { class: 'three' },
+      el('div', {},
+        el('h3', {}, 'Arbalest — Siege Shot'),
+        s.matches ? el('div', { class: 'tiles two-up' },
+          tile('Total damage', num(s.damage), `${num(s.hits)} / ${num(s.shots)} hit`),
+          tile('Avg / max hit', s.avg_damage != null ? num(s.avg_damage) : '–', s.max_hit ? `max ${num(s.max_hit)}` : null),
+          tile('Bounced / missed', `${num(s.bounces)} / ${num(s.misses)}`, `${num(s.player_games)} player-games`),
+          tile('Windups / cancels', `${num(s.windups)} / ${num(s.cancels)}`, `${num(s.boosts)} boosts`))
+          : empty('No Siege shots yet.')),
+      el('div', {},
+        el('h3', {}, 'Fortis — Mines (estimated)'),
+        m.matches ? el('div', { class: 'tiles two-up' },
+          tile('Est. damage', num(m.est_damage), m.avg_damage_per_cast != null ? `${num(m.avg_damage_per_cast)} avg / cast` : null),
+          tile('Est. hits', num(m.est_hits), `${num(m.track_breaks)} track breaks`),
+          tile('Mines deployed', num(m.deployed), `${num(m.casts)} casts`),
+          tile('Player-games', num(m.player_games), `${plural(m.matches, 'match', 'matches')}`))
+          : empty('No Fortis mines yet.')),
+      el('div', {},
+        el('h3', {}, 'Terrapin — Armored Shell'),
+        t.matches ? el('div', { class: 'tiles two-up' },
+          tile('Median duration', t.median_duration_s != null ? `${t.median_duration_s.toFixed(1)} s` : '–', t.avg_duration_s != null ? `avg ${t.avg_duration_s.toFixed(1)} s` : null),
+          tile('Range', t.min_duration_s != null && t.max_duration_s != null ? `${t.min_duration_s.toFixed(1)}–${t.max_duration_s.toFixed(1)} s` : '–', `${(t.total_active_s ?? 0).toFixed(1)} s total`),
+          tile('Full / broken early', `${num(t.full_timer)} / ${num(t.broken_early)}`, `${num(t.casts)} casts`),
+          tile('HP lost active', num(t.damage_taken_active), `${num(t.hits_taken_active)} hits taken`))
+          : empty('No Terrapin casts yet.'))),
+    note('Arbalest Siege damage and Terrapin Armored Shell active-to-cooldown duration come directly from replay cues and tags. Fortis mine hits are proximity estimates (unmatched enemy damage within 12 m of an armed mine).'));
+}
+
+function shotStatsCard(sa) {
+  if (!sa?.total) return null;
+  const ov = sa.overall ?? {};
+  const cols = [
+    { head: 'Group', cell: r => r.label },
+    { head: 'Fired', num: true, cell: r => num(r.fired) },
+    { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
+    { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
+    { head: 'Avg range', num: true, cell: r => r.avg_dist_m != null ? `${r.avg_dist_m} m` : '–' },
+  ];
+  return card({ eyebrow: '3D ballistics · holistic view', title: 'Shells, elevation, angle & context', cls: 'span-2',
+    summary: `Across ${plural(sa.matches, 'match', 'matches')} (${sa.matches_3d} with full 3D trajectory, ${num(sa.total)} shells, ${num(sa.exact_blocked)} exact shell-matched blocks, ${num(sa.mines)} mines, ${num(sa.missiles)} missiles).` },
+    el('div', { class: 'tiles four' },
+      tile('Overall hit rate', pct(ov.hit_rate), `${num(ov.hits)} / ${num(ov.fired)}`),
+      tile('Bounce rate', ov.bounce_on_target != null ? pct(ov.bounce_on_target) : '–', `${num(ov.bounces)} blocked/stopped`),
+      tile('Over/under misses', num(sa.over_miss_count), '≥3 m vertical gap'),
+      tile('Your shells', sa.you?.fired ? pct(sa.you.hit_rate) : '–', sa.you?.fired ? `${sa.you.hits} / ${sa.you.fired}` : 'reprocess for 3D')),
+    sa.insights?.length ? el('ul', { class: 'lessons' }, sa.insights.map(t => el('li', {}, t))) : null,
+    el('div', { class: 'two', style: 'margin-top:14px' },
+      sa.by_part?.length ? el('div', {}, el('h3', {}, 'Turret vs. Hull vs. Tracks'), table(cols, sa.by_part, { dense: true })) : null,
+      sa.by_panel?.length ? el('div', {}, el('h3', {}, 'By individual armor panel'), table(cols, sa.by_panel.slice(0, 10), { dense: true })) : null),
+    el('div', { class: 'two', style: 'margin-top:14px' },
+      sa.by_elevation?.length ? el('div', {}, el('h3', {}, 'By elevation'), table(cols, sa.by_elevation, { dense: true })) : null,
+      sa.by_angle?.length ? el('div', {}, el('h3', {}, 'By armor angle'), table(cols, sa.by_angle, { dense: true })) : null),
+    el('div', { class: 'two', style: 'margin-top:14px' },
+      sa.by_ammo?.length ? el('div', {}, el('h3', {}, 'By shell type'), table(cols, sa.by_ammo.slice(0, 8), { dense: true })) : null,
+      sa.by_spotted?.length ? el('div', {}, el('h3', {}, 'Spotted vs. unspotted'), table(cols, sa.by_spotted, { dense: true })) : null),
+    sa.panel_elev?.length ? tableView([
+      { head: 'Armor part', cell: r => r.part }, { head: 'Elevation', cell: r => r.elev },
+      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
+      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
+    ], sa.panel_elev, 'Armor part × elevation matrix') : null,
+    sa.elev_range?.length ? tableView([
+      { head: 'Elevation', cell: r => r.elev }, { head: 'Range', cell: r => r.range },
+      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
+      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
+    ], sa.elev_range, 'Elevation × range matrix') : null);
 }
 
 function whenSummary(grid, base) {

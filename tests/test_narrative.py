@@ -203,7 +203,8 @@ class NarrativeEdgeTests(unittest.TestCase):
         m = _base_match(result="loss", winning_team=0)  # the match_winner view said loss
         self.assertTrue(narrative.build(m)["headline"].startswith("Defeat"))
         m = _base_match(result=None, winning_team=0)  # unknown stays unknown
-        self.assertTrue(narrative.build(m)["headline"].startswith("Unfinished"))
+        self.assertTrue(narrative.build(m)["headline"].startswith("Match on "))
+        self.assertIn("not recorded", narrative.build(m)["headline"])
 
     def test_stopped_replay_with_known_result_says_so(self):
         m = _base_match(status="no_scoreboard", result="win", duration_s=120)
@@ -305,6 +306,18 @@ class NarrativeEdgeTests(unittest.TestCase):
         blob = _text(narrative.build(_base_match()))
         for phrase in ("clearest statistical driver", "consistently won", "leaned toward winning teams"):
             self.assertNotIn(phrase, blob)
+
+    def test_complete_match_with_unknown_winner_not_labeled_unfinished(self):
+        rep = narrative.build(_base_match(status="complete", result=None, winning_team=None))
+        self.assertFalse(rep["headline"].startswith("Unfinished match"))
+        self.assertIn("winner was not recorded", _text(rep))
+
+    def test_stopped_match_skips_low_output_and_zero_assist_critiques(self):
+        m = _base_match(status="no_scoreboard", result=None, winning_team=None, duration_s=180.0)
+        m["players"][0].update(damage=50, assist=0, damage_taken=900)
+        bad_txt = " ".join(i["text"] for i in narrative.build(m)["sections"][3]["items"])
+        self.assertNotIn("0 spotting assist", bad_txt)
+        self.assertNotIn("Output lagged", bad_txt)
 
 
 if __name__ == "__main__":

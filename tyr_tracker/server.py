@@ -1,6 +1,7 @@
 """Local dashboard: a small read-only web server on this PC, plus its window."""
 import gzip
 import json
+import math
 import re
 import secrets
 import os
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, narrative, tanks, tips
+from . import __version__, abilities, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -52,14 +53,26 @@ MAX_BODY = 200_000
 WEB_PART = re.compile(r"/((?:[a-z0-9-]+/)?[a-z0-9-]+\.(js|css))")
 
 
+def _safe_int(value, fallback, low=None, high=None):
+    try:
+        num = int(value) if value not in (None, "") else int(fallback)
+    except (TypeError, ValueError):
+        return int(fallback)
+    if low is not None and num < low:
+        return int(fallback)
+    if high is not None and num > high:
+        return int(fallback)
+    return num
+
+
 def settings(store):
     found = {key: store.setting(key) for key in SETTINGS}
     return {"theme": found["theme"] if found["theme"] in THEMES else SETTINGS["theme"],
-            "min_games": int(found["min_games"] or SETTINGS["min_games"]),
+            "min_games": _safe_int(found["min_games"], SETTINGS["min_games"], 1, 1000),
             "pause_while_playing": found["pause_while_playing"] == "1",
-            "check_every": int(found["check_every"] or SETTINGS["check_every"]),
+            "check_every": _safe_int(found["check_every"], SETTINGS["check_every"], 1, 3600),
             "sound": found["sound"] if found["sound"] in SOUNDS else SETTINGS["sound"],
-            "volume": int(found["volume"] or SETTINGS["volume"]),
+            "volume": _safe_int(found["volume"], SETTINGS["volume"], 0, 100),
             "community": found["community"] != "0"}
 
 
@@ -94,15 +107,26 @@ def answer(store, path, query, saved=None):
         exact = coaching.thirds(found)
         if breakdown and exact:
             breakdown["thirds"] = exact  # the replay's running totals, not the per-hit guess
-        if found.get("review"):
-            found["review"]["thirds_scaled"] = bool(exact)
-            found["review"]["advice"] = coaching.advice(store.db, me, found, fit)
         tank_tips = tips.for_tank(codename)
         out = {**found, "fit": fit, "breakdown": breakdown,
                "tips": tank_tips, "tips_source": tips.SOURCE}
         try:
+            out["shot_analysis"] = shots.summarize_match(out)
+        except Exception as error:
+            print(f"shots({found['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            out["shot_analysis"] = None
+        try:
+            out["ability_impact"] = abilities.summarize_match(out)
+        except Exception as error:
+            print(f"abilities({found['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            out["ability_impact"] = None
+        if found.get("review"):
+            found["review"]["thirds_scaled"] = bool(exact)
+            found["review"]["advice"] = coaching.advice(store.db, me, out, fit)
+        try:
             out["narrative"] = narrative.build(out, tank_tips)
-        except Exception:  # the written summary is an extra; never let it break the match page
+        except Exception as error:  # the written summary is an extra; never let it break the match page
+            print(f"narrative({found['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             out["narrative"] = None
         return out
     if path == "/api/briefing":
@@ -159,6 +183,10 @@ def answer(store, path, query, saved=None):
         return analytics.replay_builds(store, me)
     if path == "/api/activations":
         return analytics.activations(store.db, me)
+    if path == "/api/shots-analytics":
+        return shots.cross_summary(store.db, me)
+    if path == "/api/ability-impact":
+        return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":
         return analytics.map_elevation(store.db, first("map"))
     if path == "/api/compositions":
@@ -174,6 +202,13 @@ def answer(store, path, query, saved=None):
         return {**settings(store), "me": me, "people": store.people(), "version": __version__,
                 "game_data": gamedata.catalog()["changelist"]}
     return None
+
+
+def _clean_ocr_lines(lines):
+    return [{"text": l["text"][:120], **{k: float(l[k]) for k in ("x", "y", "w", "h")}} for l in lines
+            if isinstance(l, dict) and isinstance(l.get("text"), str)
+            and all(isinstance(l.get(k), (int, float)) and not isinstance(l.get(k), bool) and math.isfinite(l.get(k))
+                    for k in ("x", "y", "w", "h"))]
 
 
 def act(store, path, body):
@@ -232,13 +267,13 @@ def act(store, path, body):
     if path == "/api/battles-ocr":
         # Text the desktop app read off Tyr's Battles page; see battles_ocr.py.
         lines, width = body.get("lines"), body.get("width")
-        if not isinstance(lines, list) or len(lines) > 500 or not isinstance(width, int) or not 200 <= width <= 10000:
+        if not isinstance(lines, list) or len(lines) > 500 or not isinstance(width, int) or isinstance(width, bool) or not 200 <= width <= 10000:
             raise ValueError("Bad OCR lines.")
-        clean = [{"text": l["text"][:120], **{k: float(l[k]) for k in ("x", "y", "w", "h")}} for l in lines
-                 if isinstance(l, dict) and isinstance(l.get("text"), str)
-                 and all(isinstance(l.get(k), (int, float)) for k in ("x", "y", "w", "h"))]
+        clean = _clean_ocr_lines(lines)
         at = body.get("at")
-        when = datetime.fromtimestamp(at / 1000) if isinstance(at, (int, float)) and at > 0 else None
+        when = (datetime.fromtimestamp(at / 1000)
+                if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and 0 < at < 4_102_444_800_000
+                else None)
         me = store.me()
         if not me:
             return {"rows": 0, "saved": 0}
@@ -250,9 +285,7 @@ def act(store, path, body):
         lines, match_id = body.get("lines"), body.get("match_id")
         if not isinstance(lines, list) or len(lines) > 500 or not isinstance(match_id, str):
             raise ValueError("Bad OCR lines.")
-        clean = [{"text": l["text"][:120], **{k: float(l[k]) for k in ("x", "y", "w", "h")}} for l in lines
-                 if isinstance(l, dict) and isinstance(l.get("text"), str)
-                 and all(isinstance(l.get(k), (int, float)) for k in ("x", "y", "w", "h"))]
+        clean = _clean_ocr_lines(lines)
         me = store.me()
         db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
         keep = Path(db_file).parent / "ocr" / "scoreboards" if db_file else None
@@ -289,11 +322,13 @@ def refresh_community(data_dir, now=None, start=None):
     def work():
         try:
             if community.refresh(data_dir, force=True).get("busy"):
-                _community_forced["at"] = 0.0  # the background loop was mid-fetch; don't use up the cooldown
+                with _community_lock:
+                    _community_forced["at"] = 0.0  # the background loop was mid-fetch; don't use up the cooldown
         except Exception as error:  # never let this stop the app
             print(f"community: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         finally:
-            _community_forced["running"] = False
+            with _community_lock:
+                _community_forced["running"] = False
     (start or (lambda job: threading.Thread(target=job, daemon=True).start()))(work)
     return True
 
@@ -342,7 +377,12 @@ def status(store, me, saved=None):
             # Settled files only (as the importer waits for), so one still being written isn't counted.
             # Tyr also writes a short stub when a match starts; the pill says "checking", not "adding".
             settled = time.time() - importer.SETTLE_SECONDS
-            found = sum(1 for f in demos.glob("*.replay") if since < f.stat().st_mtime <= settled)
+            for f in demos.glob("*.replay"):
+                try:
+                    if since < f.stat().st_mtime <= settled:
+                        found += 1
+                except OSError:
+                    continue
     except (OSError, ValueError, KeyError):
         found = 0
     every = store.setting("check_every")
@@ -369,14 +409,22 @@ def health(store, saved=None):
     and what failed. Error texts come from this app, never from Tyr's log."""
     saved = Path(saved) if saved else importer.saved_dir()
     demos = saved / "Demos"
-    archive_dir = Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent / "replays"
-    copies = {p.stem for p in archive_dir.glob("*.replay")} if archive_dir.exists() else set()
+    db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+    archive_dir = Path(db_file).parent / "replays" if db_file else None
+    copies = {p.stem for p in archive_dir.glob("*.replay")} if archive_dir and archive_dir.exists() else set()
     rows = store.db.execute("SELECT sha256, match_id, error, imported_at FROM replays").fetchall()
     read = {r["sha256"] for r in rows}
-    in_game = sorted(demos.glob("*.replay"), key=lambda p: p.stat().st_mtime) if demos.exists() else []
+    in_game = []
+    if demos.exists():
+        for p in demos.glob("*.replay"):
+            try:
+                in_game.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        in_game.sort(key=lambda pair: pair[0])
     one = lambda sql: store.db.execute(sql).fetchone()[0]
     return {"tyr_folder": demos.exists(), "in_game_folder": len(in_game),
-            "newest_in_game": datetime.fromtimestamp(in_game[-1].stat().st_mtime, timezone.utc).isoformat() if in_game else None,
+            "newest_in_game": datetime.fromtimestamp(in_game[-1][0], timezone.utc).isoformat() if in_game else None,
             "copied": len(copies), "waiting": len(copies - read),
             "read": sum(1 for r in rows if r["match_id"]), "no_match": sum(1 for r in rows if not r["match_id"] and not r["error"]),
             "failed": [{"sha": r["sha256"][:12], "error": r["error"], "at": r["imported_at"].replace(" ", "T") + "Z"} for r in rows if r["error"]][:10],
@@ -396,7 +444,7 @@ def health(store, saved=None):
                                           " WHERE EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)")),
             "replay_count": importer.replay_count_setting(saved),
             "last_check": store.setting("last_check"),
-            "backups": backup.summary(store.db.execute("PRAGMA database_list").fetchone()["file"]) if store.db.execute("PRAGMA database_list").fetchone()["file"] else None}
+            "backups": backup.summary(db_file) if db_file else None}
 
 
 def make_server(db_path, port=PORT, saved=None, token=None):
@@ -480,7 +528,7 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 data, status = {"error": "Something went wrong reading your data."}, 500
             finally:
                 store.close()
-            self.reply(status, json.dumps(data, separators=(",", ":")).encode(), "application/json")
+            self.reply(status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode(), "application/json")
 
         def reply(self, status, body, kind, cache="no-store"):
             compressed = False

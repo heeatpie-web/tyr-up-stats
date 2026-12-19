@@ -455,10 +455,10 @@ class AbilitiesAndShots(unittest.TestCase):
                    {"name": "Charlie", "tank": "Sentinel", "track": [(27.0, 20000, 60000), (28.0, 20000, 60000)]}]
         tel = detail.collect_telemetry(FakeMovement, state, {"deaths": [], "duration_s": 200.0, "players": players}, TABLE)
         self.assertEqual(tel["abilities"], [
-            {"kind": "smoke", "t": 27.5, "end": 52.5, "x": 12988, "y": 69915, "player": "Charlie", "likely": True},
-            {"kind": "bubble", "t": 83.5, "end": 98.5, "x": 34969, "y": 30487, "player": "Alpha", "likely": False},
-            {"kind": "bush", "t": 126.5, "end": None, "x": -6580, "y": 32032, "player": "Bravo", "likely": False},
-            {"kind": "bush", "t": 126.5, "end": None, "x": -6430, "y": 32602, "player": "Bravo", "likely": False}])
+            {"kind": "smoke", "t": 27.5, "end": 52.5, "x": 12988, "y": 69915, "player": "Charlie", "likely": True, "z": 0},
+            {"kind": "bubble", "t": 83.5, "end": 98.5, "x": 34969, "y": 30487, "player": "Alpha", "likely": False, "z": 0},
+            {"kind": "bush", "t": 126.5, "end": None, "x": -6580, "y": 32032, "player": "Bravo", "likely": False, "z": 0},
+            {"kind": "bush", "t": 126.5, "end": None, "x": -6430, "y": 32602, "player": "Bravo", "likely": False, "z": 0}])
         self.assertEqual(tel["deployables"], {"Charlie": {"smoke": 1}, "Alpha": {"bubble": 1}, "Bravo": {"bush": 1}})
 
     def test_smoke_with_two_tricera_far_away_stays_unknown(self):
@@ -478,8 +478,9 @@ class AbilitiesAndShots(unittest.TestCase):
                    {"name": "Bravo", "track": [(40.0, 2000, 9000), (41.0, 2000, 9000)]},  # far off it
                    {"name": "Charlie", "track": [(40.0, 30000, 0), (41.0, 30000, 0)]}]    # ahead of it
         shots = detail.collect_shots(FakeMovement, state, {}, {}, players)
-        self.assertEqual(shots, [{"t": 40.3, "end": 40.4, "x0": 11000, "y0": 0, "x1": 18000, "y1": 0,
-                                  "ammo": "Standard", "by": "Alpha", "exact": False}])
+        self.assertEqual(shots, [{"t": 40.31, "end": 40.4, "x0": 11000, "y0": 0, "x1": 18000, "y1": 0,
+                                  "ammo": "Standard", "by": "Alpha", "exact": False,
+                                  "z0": 0, "z1": 0, "z_max": 0, "z_mid": 0, "arc_m": 0.0, "dist_m": 70.0}])
         players[1]["track"] = [(40.0, 3000, -200), (41.0, 3000, -200)]  # two tanks on the line: nobody
         self.assertIsNone(detail.collect_shots(FakeMovement, state, {}, {}, players)[0]["by"])
 

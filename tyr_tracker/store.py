@@ -194,17 +194,17 @@ class Store:
         known = [dict(r) for r in self.db.execute(
             "SELECT * FROM log_matches WHERE steam_id=? AND duration_s IS NOT NULL", (steam_id,))]
         saved, lost = 0, []
-        for row in rows:
-            ended = datetime.fromisoformat(row["ended_at"])
-            fits = [m for m in known if m["map"] == row["map"] and m["tank"] in (None, row["tank"]) and abs(
-                (datetime.fromisoformat(m["started_at"]) + timedelta(seconds=m["duration_s"]) - ended).total_seconds()) <= BATTLE_WINDOW]
-            if len(fits) != 1:
-                lost.append(row)
-                continue
-            with self.db:
+        with self.db:
+            for row in rows:
+                ended = datetime.fromisoformat(row["ended_at"])
+                fits = [m for m in known if m["map"] == row["map"] and m["tank"] in (None, row["tank"]) and abs(
+                    (datetime.fromisoformat(m["started_at"]) + timedelta(seconds=m["duration_s"]) - ended).total_seconds()) <= BATTLE_WINDOW]
+                if len(fits) != 1:
+                    lost.append(row)
+                    continue
                 self.db.execute("INSERT OR REPLACE INTO battles VALUES (:match_id,:steam_id,:result,:damage,:assist,:blocked,:kills,:xp)",
                                 {**row, "match_id": fits[0]["match_id"], "steam_id": steam_id})
-            saved += 1
+                saved += 1
         return saved, lost
 
     def _save_detail(self, match):
@@ -220,12 +220,13 @@ class Store:
                                     ("shell", p.get("shells", ())))
                 for part in parts])
         if any(match.get(k) for k in EXTRA):
-            self.db.execute("INSERT INTO match_extra VALUES (?,?)", (key, json.dumps({k: match.get(k) for k in EXTRA})))
+            self.db.execute("INSERT INTO match_extra VALUES (?,?)",
+                            (key, json.dumps({k: match.get(k) for k in EXTRA}, separators=(",", ":"))))
         self.db.executemany("INSERT INTO deaths VALUES (?,?,?,?,?,?)", [
             (key, d["victim"], d["killer"], d["t"], d["x"], d["y"]) for d in match.get("deaths", ())])
         self.db.executemany("INSERT INTO timelines VALUES (?,?,?,?)", [
-            (key, p["name"], json.dumps(p["health"]), json.dumps(p["track"])) for p in match["players"]
-            if p.get("health") or p.get("track")])
+            (key, p["name"], json.dumps(p["health"], separators=(",", ":")), json.dumps(p["track"], separators=(",", ":")))
+            for p in match["players"] if p.get("health") or p.get("track")])
         for name, rows in (match.get("samples") or {}).items():
             sample_key = self.db.execute("INSERT INTO sample_keys (match_id, name) VALUES (?,?)", (key, name)).lastrowid
             self.db.executemany("INSERT INTO match_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -252,11 +253,11 @@ class Store:
             "VALUES (?,?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET archive_path=excluded.archive_path, "
             "match_id=COALESCE(excluded.match_id, match_id), "
             "extractor_version=excluded.extractor_version, error=excluded.error",
-            (sha, str(archive_path), match_id, version, error))
+            (sha, Path(archive_path).name, match_id, version, error))
 
     def outdated(self, version, everything=False):
         return self.db.execute(
-            "SELECT * FROM replays WHERE ? OR error IS NOT NULL OR extractor_version < ?",
+            "SELECT * FROM replays WHERE ? OR error IS NOT NULL OR extractor_version IS NULL OR extractor_version < ?",
             (everything, version)).fetchall()
 
     def setting(self, key):

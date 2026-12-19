@@ -438,21 +438,48 @@ def collect_ping_wheel(decoder, state, table, name_of):
 NON_PAWN_SCALE = 100
 
 
-def _scaled_xy(decoder, payload, bits):
+def _scaled_move(decoder, payload, bits):
     moved = decoder.try_decode_rep_movement(payload, bits)
     if not moved:
         return None
-    x, y = moved[0]["loc"][:2]
-    if not (math.isfinite(x) and math.isfinite(y)):
+    m = moved[0]
+    loc = m.get("loc") or ()
+    if len(loc) < 2 or not all(math.isfinite(v) for v in loc[:2]):
         return None
-    return round(x * NON_PAWN_SCALE), round(y * NON_PAWN_SCALE)
+    x, y = round(loc[0] * NON_PAWN_SCALE), round(loc[1] * NON_PAWN_SCALE)
+    z = round(loc[2] * NON_PAWN_SCALE) if len(loc) >= 3 and math.isfinite(loc[2]) else None
+    vel = m.get("vel")
+    if vel and len(vel) >= 3 and all(math.isfinite(v) for v in vel[:3]):
+        vel = (float(vel[0]), float(vel[1]), float(vel[2]))
+    else:
+        vel = None
+    rot = m.get("rot")
+    if rot and len(rot) >= 2 and all(math.isfinite(v) for v in rot[:2]):
+        # Normalize UE 0..360 pitch to -180..180 for intuitive uphill/downhill angles.
+        pitch = ((float(rot[0]) + 180.0) % 360.0) - 180.0
+        yaw = float(rot[1]) % 360.0
+        rot = (pitch, yaw)
+    else:
+        rot = None
+    return (x, y, z, vel, rot)
 
 
-def _open_xy(opened):
+def _scaled_xy(decoder, payload, bits):
+    moved = _scaled_move(decoder, payload, bits)
+    return (moved[0], moved[1]) if moved else None
+
+
+def _open_xyz(opened):
     loc = opened.get("location")
     if not loc or not all(math.isfinite(v) for v in loc[:2]):
         return None
-    return round(loc[0]), round(loc[1])
+    z = round(loc[2]) if len(loc) >= 3 and math.isfinite(loc[2]) else None
+    return (round(loc[0]), round(loc[1]), z)
+
+
+def _open_xy(opened):
+    xyz = _open_xyz(opened)
+    return (xyz[0], xyz[1]) if xyz else None
 
 
 def collect_zone_sites(decoder, state):
@@ -852,18 +879,21 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
             continue
         instigators, owners, durations, moves = by_cls[cls]
         actor, t0 = opened.get("actorGuid"), opened["time"]
-        xy = _open_xy(opened)
-        if not xy:
-            xy = next((m for r in moves.get(actor, ()) if r[0] >= t0 - 0.1
-                       for m in [_scaled_xy(decoder, r[4], r[3])] if m), None)
-        if not xy:
+        xyz = _open_xyz(opened)
+        if not xyz:
+            mv = next((m for r in moves.get(actor, ()) if r[0] >= t0 - 0.1
+                       for m in [_scaled_move(decoder, r[4], r[3])] if m), None)
+            xyz = (mv[0], mv[1], mv[2]) if mv else None
+        if not xyz:
             continue
+        xy = (xyz[0], xyz[1])
         closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
         end = closed["time"] if closed and closed.get("reason") in ("Destroyed", "TearOff") else None
         if kind == "bubble":
             length = next((v for r in durations.get(actor, ()) if abs(r[0] - t0) < 1
                            for v in [_double(r[4], r[3])] if v and 0 < v < 120), None)
-            end = t0 + length if length else None
+            if length:
+                end = t0 + length
         player = (_who(decoder, instigators.get(actor, ()), t0, t0 + 1, pawn_of, name_of)
                   or _who(decoder, owners.get(actor, ()), t0, t0 + 1, pawn_of, name_of))
         likely = False
@@ -874,8 +904,11 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
                 player, likely = alive[0], True
             elif near and near[0][0] <= SMOKE_REACH and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
                 player, likely = near[0][1], True
-        out.append({"kind": kind, "t": round(t0, 1), "end": round(end, 1) if end else None,
-                    "x": xy[0], "y": xy[1], "player": player, "likely": likely})
+        entry = {"kind": kind, "t": round(t0, 1), "end": round(end, 1) if end else None,
+                 "x": xy[0], "y": xy[1], "player": player, "likely": likely}
+        if xyz[2] is not None:
+            entry["z"] = xyz[2]
+        out.append(entry)
     return sorted(out, key=lambda a: (a["t"], a["kind"], a["x"], a["y"]))
 
 
@@ -927,14 +960,32 @@ def _shooter(players, t, start, stop, died):
     return None
 
 
+def _is_zero_vel(vel):
+    return vel is not None and abs(vel[0]) < 1.0 and abs(vel[1]) < 1.0 and abs(vel[2]) < 1.0
+
+
+def _team_int(rows, t0, t1):
+    for t, _, _, bits, payload in rows:
+        if t0 - 0.05 <= t <= t1 + 0.05 and bits >= 8 and payload:
+            val = struct.unpack("<i", payload)[0] if bits == 32 and len(payload) == 4 else payload[0]
+            if val in (0, 1):
+                return val
+    return None
+
+
 def collect_shots(decoder, state, name_of, pawn_of, players=(), deaths=()):
-    """[{t, end, x0, y0, x1, y1, ammo, by, exact}] for every shell in flight the replay shows.
-    Shells are pooled actors, so each channel open is one flight, followed until its
-    movement stops. Only shells the server sent to the recording player are there. by is
-    the Instigator when sent (exact) or the only tank on the path traced back (not exact), else None."""
+    """[{t, end, x0, y0, z0?, x1, y1, z1?, z_max?, arc_m?, dist_m?, speed0?, vz0?, vz1?,
+    pitch0?, pitch1?, vel_stop?, blocked?, ammo, by, exact}] for every shell in flight.
+    Prefers ReplicatedMovement over open_loc when both share the start timestamp (open_loc
+    often sits 50-100 m downrange). Marks blocked=True when BroadcastBlockedMessage fired
+    on that exact shell's actorGuid."""
     closes, died = _closes_by_actor(state), {}
     for d in deaths:
         died.setdefault(d["victim"], d["t"])
+    blocked_by_actor = {}
+    for t, _, actor, _, _, _ in (getattr(state, "event_rpcs", None) or {}).get("BroadcastBlockedMessage") or ():
+        if actor is not None:
+            blocked_by_actor.setdefault(actor, []).append(t)
     cache, out = {}, []
     for cls, opened in _opens(state, AMMO_ACTOR):
         if cls not in cache:
@@ -943,29 +994,182 @@ def collect_shots(decoder, state, name_of, pawn_of, players=(), deaths=()):
         actor, t0 = opened.get("actorGuid"), opened["time"]
         closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
         t1 = closed["time"] if closed else t0 + 5
-        path = [(t0, *_open_xy(opened))] if _open_xy(opened) else []
+        path = []  # (t, x, y, z, vel, rot)
         for t, _, _, bits, payload in moves.get(actor, ()):
             if t0 - 0.05 <= t <= t1:
-                xy = _scaled_xy(decoder, payload, bits)
-                if xy:
-                    path.append((t, *xy))
+                mv = _scaled_move(decoder, payload, bits)
+                if mv:
+                    path.append((t, *mv))
+        path.sort(key=lambda p: p[0])
+        open_xyz = _open_xyz(opened)
+        # Only prepend open_loc when there is no movement sample at or right after t0;
+        # otherwise the first movement sample is closer to the muzzle (open_loc lags downrange).
+        if open_xyz and (not path or t0 < path[0][0] - 0.05):
+            path.insert(0, (t0, open_xyz[0], open_xyz[1], open_xyz[2], None, None))
         if len(path) < 2:
             continue
-        # The shell stops moving when it lands; later samples repeat the spot.
-        last = len(path) - 1
-        while last > 0 and math.hypot(path[last][1] - path[last - 1][1], path[last][2] - path[last - 1][2]) < 50:
-            last -= 1
+        # Stop at the first zero-velocity sample (exact impact point), else trim repeated spots.
+        zero_idx = next((i for i in range(1, len(path)) if _is_zero_vel(path[i][4])), None)
+        vel_stop = zero_idx is not None
+        if vel_stop:
+            last = zero_idx
+        else:
+            last = len(path) - 1
+            while last > 0 and math.hypot(
+                path[last][1] - path[last - 1][1],
+                path[last][2] - path[last - 1][2],
+                (path[last][3] or 0) - (path[last - 1][3] or 0),
+            ) < 50:
+                last -= 1
         start, stop = path[0], path[last]
-        if math.hypot(stop[1] - start[1], stop[2] - start[2]) < SHOT_MIN_MOVE:
+        dx, dy = stop[1] - start[1], stop[2] - start[2]
+        dz = (stop[3] - start[3]) if (start[3] is not None and stop[3] is not None) else 0
+        dist_cm = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist_cm < SHOT_MIN_MOVE:
             continue
         by = _who(decoder, instigators.get(actor, ()), t0, t1, pawn_of, name_of)
         exact = by is not None
         if not by:
-            by = _shooter(players, start[0], start[1:], stop[1:], died)
-        out.append({"t": round(start[0], 2), "end": round(stop[0], 2), "x0": start[1], "y0": start[2],
-                    "x1": stop[1], "y1": stop[2], "ammo": cls[len(AMMO_ACTOR):].removesuffix("_C"),
-                    "by": by, "exact": exact})
+            by = _shooter(players, start[0], start[1:3], stop[1:3], died)
+        shot = {"t": round(start[0], 2), "end": round(stop[0], 2),
+                "x0": start[1], "y0": start[2], "x1": stop[1], "y1": stop[2],
+                "ammo": cls[len(AMMO_ACTOR):].removesuffix("_C"),
+                "by": by, "exact": exact}
+        if start[3] is not None and stop[3] is not None:
+            zs = [p[3] for p in path[:last + 1] if p[3] is not None]
+            z_max = max(zs)
+            shot["z0"] = start[3]
+            shot["z1"] = stop[3]
+            shot["z_max"] = z_max
+            t_mid = (start[0] + stop[0]) / 2.0
+            mid_pt = min(path[:last + 1], key=lambda p: abs(p[0] - t_mid))
+            if mid_pt[3] is not None:
+                shot["z_mid"] = mid_pt[3]
+            shot["arc_m"] = round(max(0, z_max - max(start[3], stop[3])) / 100.0, 1)
+            shot["dist_m"] = round(dist_cm / 100.0, 1)
+        first_vel = next((p[4] for p in path[:last + 1] if p[4] is not None and not _is_zero_vel(p[4])), None)
+        last_vel = next((p[4] for p in reversed(path[:last + 1]) if p[4] is not None and not _is_zero_vel(p[4])), None)
+        if first_vel is not None:
+            shot["speed0"] = round(math.sqrt(first_vel[0] ** 2 + first_vel[1] ** 2 + first_vel[2] ** 2) / 100.0, 1)
+            shot["vz0"] = round(first_vel[2] / 100.0, 1)
+        if last_vel is not None:
+            shot["vz1"] = round(last_vel[2] / 100.0, 1)
+        first_rot = next((p[5] for p in path[:last + 1] if p[5] is not None), None)
+        last_rot = next((p[5] for p in reversed(path[:last + 1]) if p[5] is not None), None)
+        if first_rot is not None:
+            shot["pitch0"] = round(first_rot[0], 1)
+        if last_rot is not None:
+            shot["pitch1"] = round(last_rot[0], 1)
+        if vel_stop:
+            shot["vel_stop"] = True
+        b_times = blocked_by_actor.get(actor)
+        if b_times and any(t0 - 0.05 <= bt <= stop[0] + 0.25 for bt in b_times):
+            shot["blocked"] = True
+        out.append(shot)
     return sorted(out, key=lambda s: s["t"])
+
+
+def collect_mines(decoder, state, name_of, pawn_of):
+    """Sentinel mines deployed from BP_SentinelMine_C: [{t, end, x, y, z, owner, team}]."""
+    closes = _closes_by_actor(state)
+    moves = _rows_by_actor(state, "BP_SentinelMine_C", "ReplicatedMovement")
+    owners = _rows_by_actor(state, "BP_SentinelMine_C", "Owner")
+    teams = _rows_by_actor(state, "BP_SentinelMine_C", "TeamId")
+    out = []
+    for _, opened in _opens(state, "BP_SentinelMine_C"):
+        actor, t0 = opened.get("actorGuid"), opened["time"]
+        closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
+        t1 = closed["time"] if closed else None
+        pts = [(t, mv) for t, _, _, bits, payload in moves.get(actor, ())
+               if t0 - 0.1 <= t <= (t1 + 0.1 if t1 else t0 + 180)
+               for mv in [_scaled_move(decoder, payload, bits)] if mv]
+        pts.sort(key=lambda r: r[0])
+        if pts:
+            _, (x, y, z, _, _) = pts[-1]
+        else:
+            xyz = _open_xyz(opened)
+            if not xyz:
+                continue
+            x, y, z = xyz
+        owner = _who(decoder, owners.get(actor, ()), t0, t1 or t0 + 2, pawn_of, name_of)
+        team = _team_int(teams.get(actor, ()), t0, t1 or t0 + 2)
+        entry = {"t": round(t0, 1), "end": round(t1, 1) if t1 else None, "x": x, "y": y, "owner": owner, "team": team}
+        if z is not None:
+            entry["z"] = z
+        out.append(entry)
+    return sorted(out, key=lambda m: m["t"])[:120]
+
+
+def collect_missiles(decoder, state, name_of, pawn_of):
+    """Attached/homing missiles from BP_AttachMissile_C."""
+    closes = _closes_by_actor(state)
+    moves = _rows_by_actor(state, "BP_AttachMissile_C", "ReplicatedMovement")
+    instigators = _rows_by_actor(state, "BP_AttachMissile_C", "Instigator")
+    owners = _rows_by_actor(state, "BP_AttachMissile_C", "Owner")
+    teams = _rows_by_actor(state, "BP_AttachMissile_C", "TeamId")
+    ks27 = _rows_by_actor(state, "BP_AttachMissile_C", "bHasKeystone27")
+    out = []
+    for _, opened in _opens(state, "BP_AttachMissile_C"):
+        actor, t0 = opened.get("actorGuid"), opened["time"]
+        closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
+        t1 = closed["time"] if closed else t0 + 15
+        pts = [(t, mv) for t, _, _, bits, payload in moves.get(actor, ())
+               if t0 - 0.1 <= t <= t1 + 0.1
+               for mv in [_scaled_move(decoder, payload, bits)] if mv]
+        pts.sort(key=lambda r: r[0])
+        if not pts:
+            continue
+        p0, p1 = pts[0][1], pts[-1][1]
+        owner = (_who(decoder, instigators.get(actor, ()), t0, t1, pawn_of, name_of)
+                 or _who(decoder, owners.get(actor, ()), t0, t1, pawn_of, name_of))
+        team = _team_int(teams.get(actor, ()), t0, t1)
+        has_ks = any(bool(r[4][0] & 1) for r in ks27.get(actor, ()) if t0 - 0.1 <= r[0] <= t1 and r[4])
+        entry = {"t": round(t0, 1), "end": round(pts[-1][0], 1),
+                 "x0": p0[0], "y0": p0[1], "x1": p1[0], "y1": p1[1],
+                 "owner": owner, "team": team}
+        if p0[2] is not None and p1[2] is not None:
+            entry["z0"], entry["z1"] = p0[2], p1[2]
+        if has_ks:
+            entry["ks27"] = True
+        out.append(entry)
+    return sorted(out, key=lambda m: m["t"])[:120]
+
+
+def collect_clip_stats(state):
+    """Recorder's clip capacity and reload habits from TyrAmmunitionComponent."""
+    def _f32_rows(prop):
+        out = []
+        for t, _, actor, bits, payload in state.raw_prop_samples.get(("TyrAmmunitionComponent", prop), ()):
+            if bits == 32 and len(payload) == 4:
+                val = struct.unpack("<f", payload)[0]
+                if math.isfinite(val) and 0 <= val <= 32:
+                    out.append((t, actor, round(val)))
+        return sorted(out)
+
+    caps = _f32_rows("AuthoritativeClipSize")
+    rems = _f32_rows("RemainingClipCapacity")
+    cap_by_actor = {}
+    for _, actor, v in caps:
+        if v > 0:
+            cap_by_actor[actor] = v
+    if not cap_by_actor and not rems:
+        return {}
+    empty_reloads = early_reloads = 0
+    last_rem = {}
+    for _, actor, v in rems:
+        prev = last_rem.get(actor)
+        cap = cap_by_actor.get(actor)
+        if prev is not None and cap and v > prev and v == cap:
+            if prev == 0:
+                empty_reloads += 1
+            elif cap > 1:
+                early_reloads += 1
+        last_rem[actor] = v
+    clip_vals = list(cap_by_actor.values())
+    clip_size = max(set(clip_vals), key=clip_vals.count) if clip_vals else None
+    if clip_size is None and not (empty_reloads or early_reloads):
+        return {}
+    return {"clip_size": clip_size, "empty_reloads": empty_reloads, "early_reloads": early_reloads}
 
 
 def collect_turret_states(decoder, state, table):
@@ -1004,7 +1208,7 @@ def collect_game_constants(state):
     out = {}
     for prop, key in (("MaxSpottingTime", "max_spot_s"), ("GunFireCamoAddition", "fire_camo_add"),
                       ("GunFireCamoScalar", "fire_camo_scale"), ("MaxCamoValue", "max_camo")):
-        rows = state.raw_prop_samples.get(("BP_TyrGameState_C", prop), ())
+        rows = sorted(state.raw_prop_samples.get(("BP_TyrGameState_C", prop), ()), key=lambda r: r[0])
         if rows and rows[0][3] == 32 and len(rows[0][4]) == 4:
             val = struct.unpack("<f", rows[0][4])[0]
             if math.isfinite(val):
@@ -1058,7 +1262,7 @@ def collect_orientations(decoder, state, pawn_of, step=0.5):
     for (_, prop), rows in state.raw_prop_samples.items():
         if prop != "ReplicatedMovement":
             continue
-        for t, _, actor, bits, payload in rows:
+        for t, _, actor, bits, payload in sorted(rows, key=lambda r: r[0]):
             name = pawn_of.get(actor)
             if not name:
                 continue
@@ -1139,6 +1343,9 @@ def collect_telemetry(decoder, state, match, table):
         "abilities": abilities,
         "deployables": collect_deployables(abilities),
         "shots": collect_shots(decoder, state, name_of, pawn_of, players, deaths),
+        "mines": collect_mines(decoder, state, name_of, pawn_of),
+        "missiles": collect_missiles(decoder, state, name_of, pawn_of),
+        "clip_stats": collect_clip_stats(state),
         "orientations": collect_orientations(decoder, state, pawn_of),
         "elevation": collect_elevation(decoder, state, pawn_of),
         "turret_states": collect_turret_states(decoder, state, table),

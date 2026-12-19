@@ -59,6 +59,38 @@ class BackupTests(unittest.TestCase):
         self.assertLessEqual(len(kept), backup.MAX_BACKUPS)
         self.assertGreaterEqual(len(kept), 8)
 
+    def test_failed_integrity_check_raises_and_removes_partial(self):
+        import sqlite3
+        from unittest import mock
+
+        class FakeSrc:
+            def backup(self, dst):
+                pass
+
+            def close(self):
+                pass
+
+        class FakeDst:
+            def execute(self, sql):
+                return self
+
+            def fetchone(self):
+                return ("corrupt page 1",)
+
+            def close(self):
+                pass
+
+        def fake_connect(path, *args, **kwargs):
+            if str(path).endswith(".partial"):
+                Path(path).write_bytes(b"bad")
+                return FakeDst()
+            return FakeSrc()
+
+        with mock.patch("tyr_tracker.backup.sqlite3.connect", side_effect=fake_connect):
+            with self.assertRaises(sqlite3.DatabaseError):
+                backup.create_backup(self.db_path)
+        self.assertEqual(list((self.root / "backups").glob("*.partial")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

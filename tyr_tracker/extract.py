@@ -3,13 +3,14 @@ import functools
 import importlib
 import re
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from . import decoder_fixes, detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 12
+EXTRACTOR_VERSION = 13
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -40,23 +41,34 @@ class _FirstSeen(dict):
         super().__setitem__(guid, path)
 
 
+_DECODE_LOCK = threading.Lock()
+
+
 @contextmanager
-def _fast(decoder):
+def _fast(decoder, capture=False):
     """During decode() only: skip the decoder's own movement reading (detail reads
     movement itself, and the decoder's copy is only used by its own report), note when
     objects first appear, and keep the extra RPCs. Everything is put back afterwards."""
-    movement, init = decoder.try_decode_rep_movement, decoder.State.__init__
+    with _DECODE_LOCK:
+        movement, init = decoder.try_decode_rep_movement, decoder.State.__init__
+        cap_all = getattr(decoder, "CAPTURE_ALL_PROPS", False)
+        cap_per = getattr(decoder, "CAPTURE_PER_KEY", None)
 
-    def state_init(state):
-        init(state)
-        state.guid_paths = _FirstSeen(state)
-    decoder.try_decode_rep_movement = lambda payload, nbits: None
-    decoder.State.__init__ = state_init
-    try:
-        with decoder_fixes.patched(decoder):
-            yield
-    finally:
-        decoder.try_decode_rep_movement, decoder.State.__init__ = movement, init
+        def state_init(state):
+            init(state)
+            state.guid_paths = _FirstSeen(state)
+        decoder.try_decode_rep_movement = lambda payload, nbits: None
+        decoder.State.__init__ = state_init
+        if capture:
+            detail.capture_everything(decoder)
+        try:
+            with decoder_fixes.patched(decoder):
+                yield
+        finally:
+            decoder.try_decode_rep_movement, decoder.State.__init__ = movement, init
+            decoder.CAPTURE_ALL_PROPS = cap_all
+            if cap_per is not None:
+                decoder.CAPTURE_PER_KEY = cap_per
 
 
 def map_name(level):
@@ -69,8 +81,7 @@ def map_name(level):
 
 def extract(path):
     decoder = _decoder()
-    detail.capture_everything(decoder)
-    with _fast(decoder):
+    with _fast(decoder, capture=True):
         res, state, _ = decoder.decode(str(path))
     detail.repair_links(decoder, state)
     winner, _ = decoder.derive_match_result(state)

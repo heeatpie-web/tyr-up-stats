@@ -32,7 +32,7 @@ const tickText = (x, y, text, anchor = 'end') => svg('text', { x, y, 'text-ancho
 export const legend = items => el('div', { class: 'legend' }, items.map(([cls, text, shape = 'dot']) => el('span', {}, el('i', { class: `${shape} f-${cls}` }), text)));
 
 // A "Show as a table" fold, so every chart can be read without colour.
-export const tableView = (columns, rows, label = 'Show as a table') => rows.length ? el('details', { class: 'table-view' }, el('summary', {}, label), table(columns, rows, { dense: true })) : null;
+export const tableView = (columns, rows, label = 'Show as a table', { open = false } = {}) => rows.length ? el('details', { class: 'table-view', open: open || null }, el('summary', {}, label), table(columns, rows, { dense: true })) : null;
 
 // Ticks for an index axis: one per new day, thinned to about `most` labels.
 export function dateTicks(rows, at, most = 6) {
@@ -85,8 +85,11 @@ export function lineChart({ rows, x = (r, i) => i, xDomain, xTicks = [], series 
         d += !started ? `M${px},${py}` : s.step ? `H${px}V${py}` : `L${px},${py}`; started = true; prev = px;
       });
       if (s.step && s.end != null && prev) d += `H${sx(s.end).toFixed(1)}`;
-      if (s.area) g.append(svg('path', { d: d + `V${sy(lo)}H${sx(xs.find((_, i) => s.get(rows[i]) != null))}Z`, class: `f-${s.cls} wash` }));
-      if (s.cls !== 'none') g.append(svg('path', { d, class: `s-${s.cls} line${s.thin ? ' thin' : ''}` }));
+      if (s.area && d) {
+        const firstIdx = rows.findIndex(r => s.get(r) != null);
+        if (firstIdx >= 0) g.append(svg('path', { d: d + `V${sy(lo)}H${sx(xs[firstIdx])}Z`, class: `f-${s.cls} wash` }));
+      }
+      if (s.cls !== 'none' && d) g.append(svg('path', { d, class: `s-${s.cls} line${s.thin ? ' thin' : ''}` }));
     }
     const dotLayer = svg('g', {});
     if (dotClass) rows.forEach((r, i) => { const s = series.find(s => s.dots); const v = s?.get(r); if (v != null) dotLayer.append(svg('circle', { cx: sx(xs[i]), cy: sy(v), r: 3.5, class: `f-${dotClass(r)} ring` })); });
@@ -117,13 +120,14 @@ export function streakChart(rows, { height = 120, open } = {}) {
   if (!rows.length) return el('div', {});
   return mount(w => {
     const runs = rows.map(r => r.run), top = Math.max(1, ...runs), bottom = Math.min(-1, ...runs), L = 34, R = 10, T = 8, B = 8;
-    const slot = (w - L - R) / rows.length, sy = v => T + (top - v) / (top - bottom) * (height - T - B), zero = sy(0);
+    const spanW = Math.max(0, w - L - R);
+    const slot = spanW / rows.length, sy = v => T + (top - v) / (top - bottom) * (height - T - B), zero = sy(0);
     const g = svg('svg', { width: w, height, class: 'chart-svg' });
     for (const t of [top, 0, bottom]) g.append(svg('line', { x1: L, x2: w - R, y1: sy(t), y2: sy(t), class: t ? 'gl' : 'ax' }), tickText(L - 8, sy(t) + 4, t > 0 ? `+${t}` : String(t)));
     const path = keep => 'M' + L + ',' + zero + rows.map((r, i) => { const v = keep(r.run) ? r.run : 0; return `V${sy(v).toFixed(1)}H${(L + (i + 1) * slot).toFixed(1)}`; }).join('') + `V${zero}Z`;
     g.append(svg('path', { d: path(v => v > 0), class: 'f-win step' }), svg('path', { d: path(v => v < 0), class: 'f-loss step' }));
     const hair = svg('rect', { y: T, height: height - T - B, width: Math.max(slot, 1), class: 'hair-band', visibility: 'hidden' });
-    const hit = svg('rect', { x: L, y: 0, width: w - L - R, height, fill: 'transparent', class: open ? 'clickable' : null });
+    const hit = svg('rect', { x: L, y: 0, width: spanW, height, fill: 'transparent', class: open ? 'clickable' : null });
     const at = e => Math.max(0, Math.min(rows.length - 1, Math.floor((e.clientX - g.getBoundingClientRect().left - L) / slot)));
     hit.addEventListener('mousemove', e => {
       const i = at(e), r = rows[i]; hair.setAttribute('x', L + i * slot); hair.setAttribute('visibility', 'visible');
@@ -143,7 +147,8 @@ export function columns({ rows, stack, label, tip, open, height = 180, every }) 
   return mount(w => {
     const totals = rows.map(r => stack.reduce((s, k) => s + (k.get(r) || 0), 0)), ticks = niceTicks(0, Math.max(1, ...totals), 3).filter(Number.isInteger);
     const top = Math.max(...ticks, 1), L = 10 + String(top).length * 7, R = 6, T = 10, B = 24;
-    const slot = (w - L - R) / Math.max(rows.length, 6), wide = Math.min(24, slot * 0.72), sy = v => T + (1 - v / top) * (height - T - B);
+    const spanW = Math.max(0, w - L - R);
+    const slot = spanW / Math.max(rows.length, 6), wide = Math.min(24, slot * 0.72), sy = v => T + (1 - v / top) * (height - T - B);
     const g = svg('svg', { width: w, height, class: 'chart-svg' });
     for (const t of ticks) g.append(svg('line', { x1: L, x2: w - R, y1: sy(t), y2: sy(t), class: t ? 'gl' : 'ax' }), tickText(L - 6, sy(t) + 4, t));
     const step = every ?? Math.max(1, Math.ceil(rows.length / Math.max(1, Math.floor((w - L) / 56))));
@@ -159,7 +164,7 @@ export function columns({ rows, stack, label, tip, open, height = 180, every }) 
         const rr = Math.min(4, h, wide / 2);
         return svg('path', { d: `M${x},${yTop + h}V${yTop + rr}Q${x},${yTop} ${x + rr},${yTop}H${x + wide - rr}Q${x + wide},${yTop} ${x + wide},${yTop + rr}V${yTop + h}Z`, class: `f-${k.cls}` });
       });
-      g.append(svg('g', { class: 'col' + (open ? ' clickable' : ''), ...tipOn(() => tip(r), open && (() => open(r))) },
+      g.append(svg('g', { class: 'col' + (open ? ' clickable' : ''), ...(open ? { tabindex: 0, role: 'button', 'aria-label': `${text}: ${totals[i]}` } : {}), ...tipOn(() => tip(r), open && (() => open(r))) },
         svg('rect', { x: left, y: 0, width: slot, height: height - B, fill: 'transparent' }), marks,
         put ? tickText(x + wide / 2, height - 7, text, 'middle') : null));
     });
@@ -175,7 +180,8 @@ export function scatter({ points: pts, x = {}, y = {}, height = 240, label }) {
     const xt = niceTicks(Math.min(0, ...pts.map(p => p.x)), Math.max(...pts.map(p => p.x), ...(x.refs ?? []).map(r => r[0])), 4);
     const yt = niceTicks(Math.min(0, ...pts.map(p => p.y)), Math.max(...pts.map(p => p.y)), 4);
     const fx = x.format ?? String, fy = y.format ?? (v => v.toLocaleString()), L = 12 + Math.max(...yt.map(t => fy(t).length)) * 6.5, R = 14, T = 12, B = 40;
-    const sx = v => L + (v - xt[0]) / (xt.at(-1) - xt[0] || 1) * (w - L - R), sy = v => T + (1 - (v - yt[0]) / (yt.at(-1) - yt[0] || 1)) * (height - T - B);
+    const spanW = Math.max(0, w - L - R);
+    const sx = v => L + (v - xt[0]) / (xt.at(-1) - xt[0] || 1) * spanW, sy = v => T + (1 - (v - yt[0]) / (yt.at(-1) - yt[0] || 1)) * (height - T - B);
     const g = svg('svg', { width: w, height, class: 'chart-svg' });
     for (const t of yt) g.append(svg('line', { x1: L, x2: w - R, y1: sy(t), y2: sy(t), class: 'gl' }), tickText(L - 8, sy(t) + 4, fy(t)));
     for (const t of xt) g.append(tickText(sx(t), height - 22, fx(t), 'middle'));
@@ -228,7 +234,7 @@ export function centerBars(rows, { empty: none = 'Nothing yet.', span } = {}) {
     el('div', { class: 'cb-axis', 'aria-hidden': 'true' }, el('span', {}), el('span', { class: 'cb-ticks' },
       el('small', { style: 'left:0' }, `${Math.round((.5 - reach) * 100)}%`), el('small', { style: 'left:50%' }, '50%'), el('small', { style: 'left:100%' }, `${Math.round((.5 + reach) * 100)}%`)), el('span', {})),
     rows.map(r => {
-      const x = at(r.value), up = r.value >= .5;
+      const val = r.value ?? .5, x = at(val), up = val >= .5;
       return el('div', { class: 'cbar' + (r.few ? ' is-few' : '') + (r.open ? ' clickable' : ''), ...(r.open ? { tabindex: 0, role: 'button' } : {}), ...tipOn(r.tip ?? [r.label, r.text], r.open) },
         el('span', { class: 'hb-label' }, r.label),
         el('span', { class: 'cb-track' }, el('i', { class: 'cb-mid' }),
@@ -264,7 +270,7 @@ export function heatGrid({ rows, cols, cell, corner = '', rowHead, colHead, labe
       const v = cell(r, c);
       if (!v || !v.n) { grid.append(el('span', { class: 'hc none', role: 'cell', 'aria-label': `${r.label}, ${c.label}: no games` })); continue; }
       const bg = heatColor(v.mid);
-      grid.append(el('span', { class: 'hc' + (few(v.n) ? ' is-few' : '') + (v.open ? ' clickable' : ''), role: 'cell', style: bg ? `background:${bg}` : null,
+      grid.append(el('span', { class: 'hc' + (few(v.n) ? ' is-few' : '') + (v.open ? ' clickable' : ''), role: v.open ? 'button' : 'cell', style: bg ? `background:${bg}` : null,
         ...(v.open ? { tabindex: 0 } : {}), ...tipOn(v.tip, v.open) }, el('b', {}, v.text ?? ''), el('small', {}, v.n)));
     }
   }

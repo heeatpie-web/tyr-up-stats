@@ -69,7 +69,8 @@ def hits(players, deaths, tracks):
                         "from": [round(there_at[0]), round(there_at[1])] if there_at else None})
     # A kill names its killer exactly; give the killing blow to them.
     for d in deaths:
-        near = [h for h in out if h["victim"] == d["victim"] and abs(h["t"] - d["t"]) <= 1.5]
+        near = sorted((h for h in out if h["victim"] == d["victim"] and abs(h["t"] - d["t"]) <= 1.5),
+                      key=lambda h: h["t"])
         for h in near[-1:]:  # only the last hit before the death is the killing blow
             if d["killer"] in team:
                 h["source"], h["source_tank"], h["exact"] = d["killer"], tank.get(d["killer"]), True
@@ -108,26 +109,35 @@ def fights(touches, hit_list, deaths, team_of, my_team):
         near["centre"] = ((near["centre"][0] * (n - 1) + c[1]) / n, (near["centre"][1] * (n - 1) + c[2]) / n)
     done += open_
     out = []
+    windows = []
     for g in sorted(done, key=lambda g: g["points"][0][0]):
         pts = g["points"]
         start, end = pts[0][0], pts[-1][0] + STEP
         if end - start < 4:
             continue
         cx, cy = g["centre"]
+        windows.append((pts, start, end, cx, cy, {0: 0, 1: 0}, {0: 0, 1: 0}))
 
-        def inside(t, x, y):
-            return start - 2 <= t <= end + 2 and (x is None or distance((x, y), (cx, cy)) <= AREA)
-        lost = {0: 0, 1: 0}
-        for d in deaths:
-            if inside(d["t"], d.get("x"), d.get("y")) and team_of.get(d["victim"]) in lost:
-                lost[team_of[d["victim"]]] += 1
-        taken = {0: 0, 1: 0}
-        for h in hit_list:
-            if inside(h["t"], h["x"], h["y"]) and h["team"] in taken:
-                taken[h["team"]] += h["amount"]
-        g = pts
-        mine, theirs = (my_team, 1 - my_team) if my_team in (0, 1) else (0, 1)
-        out.append({"start": start, "end": end, "x": sum(c[1] for c in g) / len(g), "y": sum(c[2] for c in g) / len(g),
+    def assign(t, x, y):
+        if x is None:
+            # Positionless event: assign only when a single fight window covers it, never double-count.
+            hits_w = [i for i, (_, s, e, _, _, _, _) in enumerate(windows) if s - 2 <= t <= e + 2]
+            return hits_w if len(hits_w) == 1 else []
+        return [i for i, (_, s, e, cx, cy, _, _) in enumerate(windows)
+                if s - 2 <= t <= e + 2 and distance((x, y), (cx, cy)) <= AREA]
+
+    for d in deaths:
+        if team_of.get(d["victim"]) in (0, 1):
+            for i in assign(d["t"], d.get("x"), d.get("y")):
+                windows[i][5][team_of[d["victim"]]] += 1
+    for h in hit_list:
+        if h["team"] in (0, 1):
+            for i in assign(h["t"], h["x"], h["y"]):
+                windows[i][6][h["team"]] += h["amount"]
+
+    mine, theirs = (my_team, 1 - my_team) if my_team in (0, 1) else (0, 1)
+    for pts, start, end, _, _, lost, taken in windows:
+        out.append({"start": start, "end": end, "x": sum(c[1] for c in pts) / len(pts), "y": sum(c[2] for c in pts) / len(pts),
                     "lost": lost[mine], "killed": lost[theirs], "taken": taken[mine], "dealt": taken[theirs]})
     return out
 

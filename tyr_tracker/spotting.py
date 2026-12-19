@@ -129,10 +129,18 @@ def collect(stats, match):
     # amount, and the spotters whose assist rose by (a share of) that amount.
     victims = {}
     hits = {}
+    used_taken = set()
     for t, who, amount in damage:
-        pool = [(abs(t2 - t), v) for t2, v, a2 in taken
-                if abs(a2 - amount) <= 1 and abs(t2 - t) <= HIT_LAG and team.get(v) != team.get(who)]
-        victims[(t, who, amount)] = min(pool)[1] if pool else None
+        my_t = team.get(who)
+        pool = [(abs(t2 - t), idx, v) for idx, (t2, v, a2) in enumerate(taken)
+                if idx not in used_taken and abs(a2 - amount) <= 1 and abs(t2 - t) <= HIT_LAG
+                and my_t is not None and team.get(v) is not None and team.get(v) != my_t]
+        if pool:
+            _, idx, v = min(pool)
+            used_taken.add(idx)
+            victims[(t, who, amount)] = v
+        else:
+            victims.setdefault((t, who, amount), None)
     def _match_damage(t, name, amount):
         best = None
         for k in (1, 2, 3):

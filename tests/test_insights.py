@@ -24,6 +24,25 @@ class Insights(unittest.TestCase):
         rows = games([True, False]) + games([True], start=datetime(2026, 12, 2, 18))
         self.assertEqual([s["played"] for s in insights.sessions(rows)], [1, 2])
 
+    def test_unknown_results_yield_honest_ranges_not_known_only_rates(self):
+        s = insights.sessions(games([True, None, False, None]))[0]
+        self.assertIsNone(s["rate"])
+        self.assertEqual((s["games"], s["wins"], s["losses"], s["unknown"]), (4, 1, 1, 2))
+        self.assertAlmostEqual(s["low"], 0.25)
+        self.assertAlmostEqual(s["high"], 0.75)
+
+        t = insights.tilt(games([True, None, True, False, None, True]))
+        self.assertEqual(t["after_win"]["unknown"], 1)
+        self.assertIsNone(t["after_win"]["rate"])
+
+        # Findings must skip comparisons when either side contains unknown results.
+        o = {"tilt": {"after_win": insights._rate(games([True] * 5 + [None])),
+                      "after_loss": insights._rate(games([False] * 5)),
+                      "first_three": insights._rate([]), "later": insights._rate([])},
+             "squad": {"squad": insights._rate([]), "solo": insights._rate([])},
+             "habits": None, "killers": {"killed_by_player": []}, "keystones": []}
+        self.assertEqual(insights.findings(o), [])
+
 
 if __name__ == "__main__":
     unittest.main()

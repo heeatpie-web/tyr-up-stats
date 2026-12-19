@@ -104,6 +104,41 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(caught.exception.code, status)
             caught.exception.close()
 
+    def test_result_returns_none_when_team_is_unknown(self):
+        self.save(game(1, 0, [player("Me", "1", None)]))
+        self.assertIsNone(analytics.result(self.store.db, "1", "m1"))
+
+    def test_outdated_includes_null_extractor_version(self):
+        with self.store.db:
+            self.store.db.execute("INSERT INTO replays (sha256, archive_path, extractor_version) VALUES ('snull', 'snull.replay', NULL)")
+        shas = [r["sha256"] for r in self.store.outdated(12)]
+        self.assertIn("snull", shas)
+
+    def test_reviews_cache_invalidates_on_extractor_version_change(self):
+        self.save(game(1, 1, [player("Me", "1", 1)]))
+        first = analytics.match(self.store.db, "1", "m1")
+        with self.store.db:
+            sha = self.store.db.execute("SELECT replay_sha256 FROM matches WHERE match_id = 'm1'").fetchone()[0]
+            self.store.db.execute("UPDATE replays SET extractor_version = 99 WHERE sha256 = ?", (sha,))
+            self.store.db.execute("UPDATE match_players SET damage = 4321 WHERE match_id = 'm1'")
+        second = analytics.match(self.store.db, "1", "m1")
+        self.assertNotEqual(first["players"][0]["damage"], second["players"][0]["damage"])
+        self.assertEqual(second["players"][0]["damage"], 4321)
+
+    def test_ocr_endpoint_rejects_bad_floats_and_bools(self):
+        from tyr_tracker.server import _clean_ocr_lines
+        good = {"text": "Win", "x": 10, "y": 20.5, "w": 30, "h": 15}
+        bad_nan = {"text": "Bad", "x": float("nan"), "y": 0, "w": 1, "h": 1}
+        bad_inf = {"text": "Bad", "x": float("inf"), "y": 0, "w": 1, "h": 1}
+        bad_bool = {"text": "Bad", "x": True, "y": 0, "w": 1, "h": 1}
+        self.assertEqual(_clean_ocr_lines([good, bad_nan, bad_inf, bad_bool]),
+                         [{"text": "Win", "x": 10.0, "y": 20.5, "w": 30.0, "h": 15.0}])
+
+    def test_save_replay_stores_only_basename_not_absolute_path(self):
+        self.store.save_skipped("abc123", Path("C:/secret/data/replays/abc123.replay"), 12, None)
+        row = self.store.db.execute("SELECT archive_path FROM replays WHERE sha256 = 'abc123'").fetchone()
+        self.assertEqual(row["archive_path"], "abc123.replay")
+
 
 if __name__ == "__main__":
     unittest.main()

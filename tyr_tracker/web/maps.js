@@ -43,7 +43,11 @@ export function drawHeat(p, points, size) {
   }
   const top = sum.reduce((a, b) => Math.max(a, b), 0); if (!top) return;
   const layer = el('canvas', { width: w, height: h }), g = layer.getContext('2d'), picture = g.createImageData(w, h);
-  sum.forEach((value, i) => { const f = Math.sqrt(value / top); picture.data.set([255, 60 + 180 * f, 20 + 130 * f * f, f < .12 ? 0 : 60 + 170 * f], i * 4); });
+  const data = picture.data;
+  for (let i = 0; i < sum.length; i++) {
+    const f = Math.sqrt(sum[i] / top), p = i * 4;
+    data[p] = 255; data[p + 1] = 60 + 180 * f; data[p + 2] = 20 + 130 * f * f; data[p + 3] = f < .12 ? 0 : 60 + 170 * f;
+  }
   g.putImageData(picture, 0, 0); p.g.drawImage(layer, 0, 0, w * step, h * step);
 }
 
@@ -87,18 +91,23 @@ export const hitAt = (canvas, spots, e, radius = 14) => {
 // A small animated-GIF writer: a fixed 6x7x6 colour cube, no dithering, LZW per frame.
 // Enough for short map clips; WebM (MediaRecorder) looks better and is smaller.
 export function gifWriter(w, h, delayMs) {
-  const out = [], byte = b => out.push(b & 255), word = v => { byte(v); byte(v >> 8); }, text = s => [...s].forEach(c => byte(c.charCodeAt(0)));
+  const chunks = [], byte = b => chunks.push(new Uint8Array([b & 255])), word = v => chunks.push(new Uint8Array([v & 255, (v >> 8) & 255]));
+  const bytes = arr => chunks.push(arr instanceof Uint8Array ? arr : Uint8Array.from(arr));
+  const text = s => bytes(Uint8Array.from(s, c => c.charCodeAt(0)));
   text('GIF89a'); word(w); word(h); byte(0xF7); byte(0); byte(0);
-  for (let i = 0; i < 256; i++) { const r = Math.floor(i / 42), g = Math.floor(i / 6) % 7, b = i % 6; i < 252 ? (byte(r * 51), byte(Math.round(g * 42.5)), byte(b * 51)) : (byte(0), byte(0), byte(0)); }
+  const pal = new Uint8Array(256 * 3);
+  for (let i = 0; i < 252; i++) { const r = Math.floor(i / 42), g = Math.floor(i / 6) % 7, b = i % 6; pal[i * 3] = r * 51; pal[i * 3 + 1] = Math.round(g * 42.5); pal[i * 3 + 2] = b * 51; }
+  bytes(pal);
   byte(0x21); byte(0xFF); byte(11); text('NETSCAPE2.0'); byte(3); byte(1); word(0); byte(0);
   const delay = Math.max(2, Math.round(delayMs / 10)), pixels = new Uint8Array(w * h);
   return {
     add(rgba) {
       for (let i = 0, j = 0; i < pixels.length; i++, j += 4) pixels[i] = Math.round(rgba[j] / 51) * 42 + Math.round(rgba[j + 1] / 42.5) * 6 + Math.round(rgba[j + 2] / 51);
-      byte(0x21); byte(0xF9); byte(4); byte(0); word(delay); byte(0); byte(0);
-      byte(0x2C); word(0); word(0); word(w); word(h); byte(0); byte(8);
-      const blocks = []; let block = [], acc = 0, bits = 0, size = 9, next = 258, dict = new Map();
-      const emit = code => { acc |= code << bits; bits += size; while (bits >= 8) { block.push(acc & 255); acc >>>= 8; bits -= 8; if (block.length === 255) { blocks.push(block); block = []; } } };
+      bytes([0x21, 0xF9, 4, 0, delay & 255, (delay >> 8) & 255, 0, 0, 0x2C, 0, 0, 0, 0, w & 255, (w >> 8) & 255, h & 255, (h >> 8) & 255, 0, 8]);
+      const frame = [];
+      let block = new Uint8Array(256), blen = 0, acc = 0, bits = 0, size = 9, next = 258, dict = new Map();
+      const flush = () => { if (blen) { block[0] = blen; frame.push(block.slice(0, blen + 1)); blen = 0; } };
+      const emit = code => { acc |= code << bits; bits += size; while (bits >= 8) { block[++blen] = acc & 255; acc >>>= 8; bits -= 8; if (blen === 255) flush(); } };
       emit(256);
       let prefix = pixels[0];
       for (let i = 1; i < pixels.length; i++) {
@@ -110,11 +119,11 @@ export function gifWriter(w, h, delayMs) {
         prefix = k;
       }
       emit(prefix); emit(257);
-      if (bits > 0) block.push(acc & 255);
-      if (block.length) blocks.push(block);
-      for (const b of blocks) { byte(b.length); for (const v of b) byte(v); }
+      if (bits > 0) { block[++blen] = acc & 255; }
+      flush();
+      for (const b of frame) chunks.push(b);
       byte(0);
     },
-    done() { byte(0x3B); return new Blob([new Uint8Array(out)], { type: 'image/gif' }); },
+    done() { byte(0x3B); return new Blob(chunks, { type: 'image/gif' }); },
   };
 }

@@ -14,6 +14,7 @@ function scale(rows) {
   for (const r of rows) {
     if (r.unit === 'share') { out.share = [0, 1]; continue; }
     const v = [r.winners?.low, r.winners?.high, r.winners?.mid, r.losers?.mid, youOf(r).mid].filter(x => x != null);
+    if (!v.length) continue;
     const [lo, hi] = out[r.unit] ?? [Infinity, -Infinity];
     out[r.unit] = [Math.min(lo, ...v), Math.max(hi, ...v)];
   }
@@ -24,7 +25,7 @@ function scale(rows) {
 export function spreadRows(rows, { you = 'You' } = {}) {
   if (!rows.length) return null;
   const sc = scale(rows);
-  const at = (v, unit) => { const [lo, hi] = sc[unit]; return `${Math.max(0, Math.min(100, (v - lo) / (hi - lo || 1) * 100))}%`; };
+  const at = (v, unit) => { const range = sc[unit]; if (!range) return '50%'; const [lo, hi] = range; return `${Math.max(0, Math.min(100, (v - lo) / (hi - lo || 1) * 100))}%`; };
   return el('div', { class: 'spreads' }, rows.map(r => {
     const w = r.winners ?? {}, l = r.losers ?? {}, y = youOf(r), u = r.unit;
     const lines = [r.label, ...(r.scope ? [`Compared with: ${r.scope}`] : []),

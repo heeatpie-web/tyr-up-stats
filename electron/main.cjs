@@ -152,8 +152,8 @@ let updater;
 function prepareUpdater() {
   if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return;
   ({ autoUpdater: updater } = require('electron-updater'));
-  updater.autoDownload = true;
-  updater.autoInstallOnAppQuit = true;
+  updater.autoDownload = !!config.autoUpdate;
+  updater.autoInstallOnAppQuit = !!config.autoUpdate;
   updater.on('checking-for-update', () => setUpdate({ state: 'checking' }));
   updater.on('update-not-available', () => setUpdate({ state: 'current' }));
   updater.on('update-available', info => setUpdate({ state: 'loading', version: info.version }));
@@ -180,6 +180,7 @@ async function pickUpBuild() {
   lastCode = code;
   try {
     const answer = await api(`${address()}api/builds/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ text: code, source: 'Exported from Tyr' }) });
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
     const result = await answer.json(), text = result.added ? 'Saved the build you exported' : result.repeated ? 'You already have that build' : 'That build code couldn\'t be read';
     if (window) window.webContents.send('build', text);
     else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
@@ -196,7 +197,9 @@ const tyrRunning = () => new Promise(done => execFile(path.join(process.env.Syst
 async function iconsFor(width, height) {
   const sizes = hud.boxes(width, height), key = `${width}x${height}`;
   if (icons.has(key)) return icons.get(key);
-  const catalog = await (await api(`${address()}api/catalog`)).json(), made = { ammo: {}, components: {} };
+  const catRes = await api(`${address()}api/catalog`);
+  if (!catRes.ok) throw new Error(`catalog HTTP ${catRes.status}`);
+  const catalog = await catRes.json(), made = { ammo: {}, components: {} };
   for (const kind of Object.keys(made)) {
     const size = sizes.find(box => box.kind === kind).size;
     for (const [name, item] of Object.entries(catalog[kind])) {
@@ -213,7 +216,7 @@ async function iconsFor(width, height) {
 // The matching itself runs in its own process; one at a time, restarted if it dies.
 let matcher = null, asked = 0;
 const waiting = new Map();
-function match(bitmap, width, height, icons) {
+function match(crops, width, height, icons) {
   if (!matcher) {
     matcher = utilityProcess.fork(path.join(__dirname, 'hudworker.cjs'), [], { serviceName: 'Tyr Up Stats HUD reader' });
     matcher.once('spawn', () => { try { os.setPriority(matcher.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* keeps normal priority */ } });
@@ -224,7 +227,7 @@ function match(bitmap, width, height, icons) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { waiting.delete(id); reject(new Error('HUD reader took too long')); }, 20000);
     waiting.set(id, value => { clearTimeout(timer); Promise.resolve(value).then(resolve, reject); });
-    matcher.postMessage({ id, bitmap, width, height, icons });
+    matcher.postMessage({ id, crops, width, height, icons });
   });
 }
 
@@ -244,9 +247,11 @@ async function readHudOnce() {
   const shot = await captureTyr();
   if (typeof shot === 'string') return shot;
   const { width, height } = shot.getSize();
-  const slots = await match(shot.toBitmap(), width, height, await iconsFor(width, height));
+  const crops = hud.cropRegions(shot.toBitmap(), width, height);
+  const slots = await match(crops, width, height, await iconsFor(width, height));
   if (!slots) return 'No loadout HUD found on screen';
-  await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  const hudRes = await api(`${address()}api/hud`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify({ at: Date.now(), slots }) });
+  if (!hudRes.ok) return `Could not save HUD read (HTTP ${hudRes.status})`;
   return true;
 }
 // A picture of Tyr's drawing area, or why there isn't one.
@@ -255,8 +260,11 @@ async function captureTyr() {
   if (!rect) return 'Tyr has no window open';
   if (!rect.front) return 'Tyr was not the window in front';
   if (!hud.fits(rect.width, rect.height)) return `Tyr's window is ${rect.width}×${rect.height}, a shape the reader doesn't know`;
-  const display = screen.getAllDisplays().map(d => ({ d, x: Math.round(d.bounds.x * d.scaleFactor), y: Math.round(d.bounds.y * d.scaleFactor),
-    width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }))
+  const display = screen.getAllDisplays().map(d => {
+    const phys = typeof screen.dipToScreenRect === 'function' ? screen.dipToScreenRect(null, d.bounds)
+      : { x: Math.round(d.bounds.x * d.scaleFactor), y: Math.round(d.bounds.y * d.scaleFactor), width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) };
+    return { d, x: phys.x, y: phys.y, width: phys.width, height: phys.height };
+  })
     .find(s => rect.x >= s.x && rect.y >= s.y && rect.x + rect.width <= s.x + s.width + 2 && rect.y + rect.height <= s.y + s.height + 2);
   if (!display) return 'Tyr spans more than one screen';
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: display.width, height: display.height } });
@@ -291,7 +299,7 @@ function ocr(file) {
 async function readBattles() {
   const shot = await captureTyr();
   if (typeof shot === 'string') return shot;
-  const png = shot.toPNG(), sample = png.length;  // the page didn't move if the picture is the same size
+  const raw = shot.toBitmap(), sample = require('node:crypto').createHash('sha1').update(raw).digest('hex');
   if (battlesLast === sample) return 'unchanged';
   battlesLast = sample;
   let lines;
@@ -299,11 +307,13 @@ async function readBattles() {
   catch (error) {  // models missing or the runtime failed: fall back to Windows' own OCR
     log(`battles: PaddleOCR failed (${error.message}); using Windows OCR`);
     const file = path.join(os.tmpdir(), `tyr-up-stats-battles-${process.pid}.png`);
-    await fs.promises.writeFile(file, png);
+    await fs.promises.writeFile(file, shot.toPNG());
     try { lines = await ocr(file); } finally { fs.promises.rm(file, { force: true }).catch(() => {}); }
   }
-  const answer = await (await api(`${address()}api/battles-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
-    body: JSON.stringify({ lines: lines.slice(0, 500), width: shot.getSize().width, at: Date.now() }) })).json();
+  const res = await api(`${address()}api/battles-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
+    body: JSON.stringify({ lines: lines.slice(0, 500), width: shot.getSize().width, at: Date.now() }) });
+  if (!res.ok) throw new Error(`battles-ocr HTTP ${res.status}`);
+  const answer = await res.json();
   battlesStatus.reads++; battlesStatus.saved += answer.saved ?? 0; battlesStatus.last_at = Date.now();
   battlesStatus.last_result = `${answer.rows ?? 0} rows read, ${answer.saved ?? 0} matched`;
   log(`battles: ${battlesStatus.last_result}`);
@@ -315,22 +325,31 @@ const scoreboardTries = new Map();
 async function readScoreboard(matchId) {
   const shot = await captureTyr();
   if (typeof shot === 'string') return shot;
-  const lines = await paddle.read(shot);
-  const answer = await (await api(`${address()}api/scoreboard-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
-    body: JSON.stringify({ match_id: matchId, lines: lines.slice(0, 500) }) })).json();
+  let lines;
+  try { lines = await paddle.read(shot); }
+  catch (error) {
+    log(`scoreboard: PaddleOCR failed (${error.message}); using Windows OCR`);
+    const file = path.join(os.tmpdir(), `tyr-up-stats-scoreboard-${process.pid}.png`);
+    await fs.promises.writeFile(file, shot.toPNG());
+    try { lines = await ocr(file); } finally { fs.promises.rm(file, { force: true }).catch(() => {}); }
+  }
+  const res = await api(`${address()}api/scoreboard-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
+    body: JSON.stringify({ match_id: matchId, lines: lines.slice(0, 500) }) });
+  if (!res.ok) throw new Error(`scoreboard-ocr HTTP ${res.status}`);
+  const answer = await res.json();
   log(`scoreboard: ${matchId.slice(0, 8)} ${answer.result ?? 'no result read'}`);
   return answer.result ? true : 'no result read';
 }
 async function battlesLoop() {
-  const shown = tyrLog.scoreboardMatch;
-  if (shown && config.readHud && port && !battlesBusy && !reading && (scoreboardTries.get(shown) ?? 0) < 3) {
-    battlesBusy = true;
-    try { scoreboardTries.set(shown, (await readScoreboard(shown)) === true ? 99 : (scoreboardTries.get(shown) ?? 0) + 1); }
-    catch (error) { scoreboardTries.set(shown, 99); log(`scoreboard: ${error.message}`); }
-    finally { battlesBusy = false; }
-  }
   try {
     tyrLog.read();
+    const shown = tyrLog.scoreboardMatch;
+    if (shown && config.readHud && port && !battlesBusy && !reading && (scoreboardTries.get(shown) ?? 0) < 3) {
+      battlesBusy = true;
+      try { scoreboardTries.set(shown, (await readScoreboard(shown)) === true ? 99 : (scoreboardTries.get(shown) ?? 0) + 1); }
+      catch (error) { scoreboardTries.set(shown, (scoreboardTries.get(shown) ?? 0) + 1); log(`scoreboard: ${error.message}`); }
+      finally { battlesBusy = false; }
+    }
     const open = (tyrLog.screen != null && BATTLES_SCREEN.test(tyrLog.screen)) || (Date.now() < battlesUntil && !tyrLog.inMatch());
     if (!open) { battlesLooks = 0; battlesLast = null; }
     else if (config.readHud && port && !battlesBusy && !reading && battlesLooks < BATTLES_MOST) {
@@ -361,13 +380,18 @@ async function hudLoop() {
 }
 // Watches for new matches here rather than in the page, so the tune plays and the
 // result shows even while the window is closed or hidden behind a full-screen game.
-let knownMatches = null;
+let knownMatches = null, watchBusy = false;
 async function watchMatches() {
-  if (!port) return;
+  if (!port || watchBusy) return;
+  watchBusy = true;
   try {
-    const status = await (await api(`${address()}api/status`)).json();
+    const statusRes = await api(`${address()}api/status`);
+    if (!statusRes.ok) return;
+    const status = await statusRes.json();
     if (knownMatches !== null && status.matches > knownMatches) {
-      const l = status.latest, s = await (await api(`${address()}api/settings`)).json();
+      const sRes = await api(`${address()}api/settings`);
+      if (!sRes.ok) return;
+      const l = status.latest, s = await sRes.json();
       const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}${l.won == null ? ". Result unknown: click it on Tyr's Battles page and it is recorded" : ''}` : 'A new match was imported';
       chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).then(played => { if (!played && s.sound !== 'off') log('sound: Windows could not play the tune'); }).catch(() => {});
       if (window) window.webContents.send('match', text);
@@ -375,6 +399,7 @@ async function watchMatches() {
     }
     knownMatches = status.matches;
   } catch (error) { log(`match watch: ${error.message}`); }
+  finally { watchBusy = false; }
 }
 
 async function chooseData() {

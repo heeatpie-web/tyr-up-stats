@@ -121,8 +121,15 @@ def create_backup(db_path, now=None, prune_after=True):
     dst = sqlite3.connect(str(partial), timeout=10)
     try:
         src.backup(dst)
-        dst.execute("PRAGMA integrity_check(1)").fetchone()
-    finally:
+        check = dst.execute("PRAGMA integrity_check(1)").fetchone()
+        if not check or check[0] != "ok":
+            raise sqlite3.DatabaseError(f"Backup integrity check failed: {check[0] if check else 'empty'}")
+    except Exception:
+        dst.close()
+        src.close()
+        partial.unlink(missing_ok=True)
+        raise
+    else:
         dst.close()
         src.close()
     os.replace(partial, target)
@@ -131,12 +138,32 @@ def create_backup(db_path, now=None, prune_after=True):
             "bytes": target.stat().st_size, "pruned": removed}
 
 
+def _last_modified(db_path):
+    """Latest mtime across the SQLite file and its WAL file, or None if unavailable."""
+    times = []
+    for suffix in ("", "-wal"):
+        p = Path(f"{db_path}{suffix}")
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                times.append(p.stat().st_mtime)
+        except OSError:
+            continue
+    return max(times) if times else None
+
+
 def maybe_backup(db_path, min_interval_hours=DEFAULT_INTERVAL_HOURS, now=None):
-    """Create a backup only if none exists or the newest is older than `min_interval_hours`."""
+    """Create a backup only if none exists or the newest is older than `min_interval_hours`
+    (and, on the real clock, only when the database or WAL changed since the last backup)."""
+    real_clock = now is None
     now = now or datetime.now()
     existing = list_backups(db_path)
-    if existing and (now - existing[0]["at"]) < timedelta(hours=min_interval_hours):
-        return None
+    if existing:
+        if (now - existing[0]["at"]) < timedelta(hours=min_interval_hours):
+            return None
+        if real_clock:
+            mtime = _last_modified(db_path)
+            if mtime is not None and mtime <= existing[0]["at"].timestamp():
+                return None
     return create_backup(db_path, now=now)
 
 

@@ -8,18 +8,21 @@ const box = $('#drill'), body = $('#drill-body');
 box.addEventListener('click', e => { if (e.target === box) box.close(); });  // the backdrop
 box.addEventListener('close', () => { body.replaceChildren(); });
 const stack = [];
+let drillTurn = 0;
 
 // mode: 'push' opens on top of the current one, 'back' shows the one below.
 export async function openDrill(kind, key, mode) {
+  const mine = ++drillTurn;
   if (mode === 'push') stack.push([kind, key]); else if (mode !== 'back') stack.splice(0, stack.length, [kind, key]);
   body.replaceChildren(el('div', { class: 'drawer-loading' }, 'Loading…'));
   if (!box.open) box.showModal();
   let d;
-  try { d = await get('/api/drill', { kind, key }); } catch (error) { body.replaceChildren(header(KIND[kind], key, stack.length > 1), empty('That didn\'t load.', error.message)); return; }
+  try { d = await get('/api/drill', { kind, key }); } catch (error) { if (mine === drillTurn) body.replaceChildren(header(KIND[kind], key, stack.length > 1), empty('That didn\'t load.', error.message)); return; }
+  if (mine !== drillTurn) return;
   if (!d) { body.replaceChildren(header(KIND[kind], key), empty('Nothing recorded for this yet.')); return; }
   const base = honest(state.data?.total)?.mid, s = d.summary ?? {}, h = honest(s), p = d.impact == null ? null : Math.round(d.impact * 100);
   const nested = (k, rows) => rows.map(r => ({ label: r.name, r, sub: r.damage != null ? `${num(r.damage)} dmg` : null, open: () => openDrill(k, r.key, 'push') }));
-  const trend = d.trend ?? [], every = Math.max(1, Math.ceil(trend.length / 5));
+  const trend = d.trend ?? [];
   const detailed = new Set((d.matches ?? []).filter(m => m.detail).map(m => m.match_id));
   const go = m => { box.close(); show('match', m.match_id); };
   const top = Math.max(1, ...(d.matches ?? []).map(m => m.damage ?? 0));

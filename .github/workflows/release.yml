@@ -39,7 +39,10 @@ jobs:
           $missing = Get-ChildItem vendor/GameData/assets/images -Recurse -Filter *.png | Where-Object Length -lt 200
           if ($missing) { throw "$($missing.Count) pictures were not downloaded" }
       - name: Test
-        run: python -m unittest
+        run: |
+          python -m unittest
+          node tests/hudreader.test.cjs
+          node tests/viewmath.test.cjs
       - name: Build
         shell: pwsh
         run: |

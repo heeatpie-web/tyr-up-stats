@@ -94,4 +94,40 @@ function read(screen, width, height, icons) {
   return shown ? slots : null;
 }
 
-module.exports = { boxes, fits, grey, icon, likeness, read, BACK };
+/** Copy only the 5 small padded HUD boxes out of a full BGRA bitmap so IPC/greyscale
+ *  work touches ~50 KB instead of a full 1440p/4K frame. */
+function cropRegions(bitmap, width, height) {
+  return boxes(width, height).map(box => {
+    const span = box.size + 2 * box.slack;
+    const data = new Uint8Array(span * span * 4);
+    for (let y = 0; y < span; y++) {
+      const sy = box.top + y;
+      if (sy < 0 || sy >= height) continue;
+      for (let x = 0; x < span; x++) {
+        const sx = box.left + x;
+        if (sx < 0 || sx >= width) continue;
+        const src = (sy * width + sx) * 4, dst = (y * span + x) * 4;
+        data[dst] = bitmap[src];
+        data[dst + 1] = bitmap[src + 1];
+        data[dst + 2] = bitmap[src + 2];
+        data[dst + 3] = bitmap[src + 3];
+      }
+    }
+    return { box: { ...box, left: 0, top: 0 }, data, size: span };
+  });
+}
+
+/** Match pre-cropped HUD boxes produced by cropRegions(). */
+function readCrops(crops, width, height, icons) {
+  if (!fits(width, height)) return null;
+  const slots = crops.map(({ box, data, size }) => {
+    const patch = grey(new Uint8Array(data), size, size);
+    const scores = Object.entries(icons[box.kind] ?? {}).map(([key, template]) => [key, likeness(patch, size, box, template)]);
+    scores.sort((a, b) => b[1] - a[1]);
+    return { kind: box.kind, scores: scores.slice(0, KEEP).map(([key, score]) => [key, Math.round(score * 1000) / 1000]) };
+  });
+  const shown = slots.filter(slot => slot.kind === 'ammo').every(slot => (slot.scores[0]?.[1] ?? 0) >= SEEN);
+  return shown ? slots : null;
+}
+
+module.exports = { boxes, cropRegions, fits, grey, icon, likeness, read, readCrops, BACK };

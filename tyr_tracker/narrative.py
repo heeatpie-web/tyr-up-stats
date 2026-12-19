@@ -197,12 +197,14 @@ def build(match, tips_list=()):
     players = match.get("players") or []
     pmap = {p["name"]: p for p in players}
     me = next((p for p in players if p.get("me")), None)
-    me_name = me["name"] if me else None
-    my_team = me["team"] if me and me.get("team") is not None else 0
     if not me:
         return _neutral(match, players)
+    me_name = me["name"]
+    my_team = me.get("team")
+    if my_team not in (0, 1):
+        return _neutral(match, players)
     allies = [p for p in players if p.get("team") == my_team]
-    enemies = [p for p in players if p.get("team") != my_team]
+    enemies = [p for p in players if p.get("team") not in (None, my_team)]
     deaths = sorted(match.get("deaths") or (), key=lambda d: d.get("t") or 0)
     rev = match.get("review") or {}
     you = rev.get("me") or {}
@@ -230,7 +232,7 @@ def build(match, tips_list=()):
 
     # ---------- Headline ----------
     dmg_gap = a_dmg - e_dmg
-    res_word = "Victory" if outcome == "win" else "Defeat" if outcome == "loss" else "Unfinished match"
+    res_word = "Victory" if outcome == "win" else "Defeat" if outcome == "loss" else "Unfinished match" if stopped else "Match"
     have_dmg = any(p.get("damage") is not None for p in players)
     facts = []
     if have_dmg:
@@ -247,16 +249,15 @@ def build(match, tips_list=()):
         reason = f"you {'won' if outcome == 'win' else 'lost'}{fact_txt}"
     else:
         reason = f"the result is not recorded{fact_txt}"
-    if not me:
-        res_word = "Match"
-        reason = "no player in this replay is marked as you, so no win or loss is given" + fact_txt
     headline = f"{res_word} on {map_name} in {_clock(dur)} — {reason}."
 
     # ---------- Section 1: Why the match ended this way ----------
     why_paras = []
     p1 = (f"This match on {map_name} ran {_clock(dur)}"
           + (f" ({match['mode']})" if match.get("mode") else "")
-          + (f" and ended in a {outcome}." if outcome in ("win", "loss") else f" and stopped at {_clock(dur)} without a final replay scoreboard."))
+          + (f" and ended in a {outcome}." if outcome in ("win", "loss")
+             else f" and stopped at {_clock(dur)} without a final replay scoreboard." if stopped
+             else " and the winner was not recorded."))
     if a_dmg or e_dmg:
         p1 += (f" Across the scoreboard, your team dealt {_num(a_dmg)} damage, blocked {_num(a_blk)}, and earned {_num(a_ast)} assist points "
                f"with {e_deaths} {'enemy' if e_deaths == 1 else 'enemies'} destroyed. The enemy team answered with {_num(e_dmg)} damage, {_num(e_blk)} blocked, and {_num(e_ast)} assist points, "
@@ -392,6 +393,41 @@ def build(match, tips_list=()):
             if vert["air_on"]:
                 bits.append(f"{vert['air_on']} on a target in the air")
             yp2_bits.append(f"Hits from or into the air are counted apart from ground height: {' and '.join(bits)}.")
+        sa = match.get("shot_analysis") or {}
+        if sa.get("total"):
+            ov = sa.get("overall") or {}
+            b_kind = f"{sa['exact_blocked']} matched directly to the shell" if sa.get("exact_blocked") else "estimated"
+            yp2_bits.append(
+                f"Across {sa['total']} tracked shells ({sa.get('has_3d', 0)} with 3D trajectory): "
+                f"{ov.get('hits', 0)} connected, {ov.get('bounces', 0)} bounced/blocked ({b_kind}), and {ov.get('misses', 0)} missed."
+            )
+            if sa.get("over_miss_count"):
+                yp2_bits.append(f"{sa['over_miss_count']} misses flew 3 m+ over or under a nearby tank in 3D.")
+            if (sa.get("mines") or {}).get("count"):
+                yp2_bits.append(f"{sa['mines']['count']} Sentinel mines were tracked on the map.")
+            if (sa.get("missiles") or {}).get("count"):
+                yp2_bits.append(f"{sa['missiles']['count']} homing missiles were tracked.")
+        ab = match.get("ability_impact") or {}
+        if ab.get("siege"):
+            s_shots = sum(e.get("shots") or 0 for e in ab["siege"])
+            s_hits = sum(e.get("hits") or 0 for e in ab["siege"])
+            s_dmg = sum(e.get("total_damage") or 0 for e in ab["siege"])
+            if s_shots:
+                yp2_bits.append(f"Arbalest Siege shots went {s_hits}/{s_shots} for {_num(s_dmg)} total damage.")
+        if ab.get("mines"):
+            m_dep = sum(e.get("deployed") or 0 for e in ab["mines"])
+            m_hits = sum(e.get("est_hits") or 0 for e in ab["mines"])
+            m_dmg = sum(e.get("est_damage") or 0 for e in ab["mines"])
+            if m_dep:
+                yp2_bits.append(f"Fortis deployed {m_dep} mines (estimated {m_hits} hit{'s' if m_hits != 1 else ''}, {_num(m_dmg)} damage).")
+        if ab.get("terrapin"):
+            t_casts = sum(e.get("casts") or 0 for e in ab["terrapin"])
+            t_sec = round(sum(e.get("total_active_s") or 0 for e in ab["terrapin"]), 1)
+            t_early = sum(e.get("broken_early") or 0 for e in ab["terrapin"])
+            t_dmg = sum(e.get("damage_taken_active") or 0 for e in ab["terrapin"])
+            if t_casts:
+                early_txt = f", {t_early} broken early" if t_early else ""
+                yp2_bits.append(f"Terrapin Armored Shell ran {t_casts} time{'s' if t_casts != 1 else ''} for {t_sec} s total{early_txt} ({_num(t_dmg)} HP lost while active).")
         if yp2_bits:
             you_paras.append(" ".join(yp2_bits))
     else:
@@ -449,15 +485,15 @@ def build(match, tips_list=()):
                 bad.append({"who": "You", "text": f"Caught separated when you died ({round(death_gap)} m from your nearest teammate, vs. {round(you.get('ally_gap_m') or 0)} m match average), where allies are slow to help."})
             else:
                 bad.append({"who": "You", "text": f"Played isolated at times (averaging {round(you['ally_gap_m'])} m from your nearest teammate), which leaves allies slow to help."})
-        if me.get("damage") is not None and (me.get("damage") or 0) < avg_ally * 0.55 and avg_ally >= 600:
+        if not stopped and me.get("damage") is not None and (me.get("damage") or 0) < avg_ally * 0.55 and avg_ally >= 600:
             bad.append({"who": "You", "text": f"Output lagged behind your team's pace ({_num(me['damage'])} vs. {_num(avg_ally)} team average), so you contributed less than a typical teammate."})
         if you.get("died") and you.get("lasted_after_first_hit") is not None and you["lasted_after_first_hit"] < 8 and dur >= 90:
             bad.append({"who": "You", "text": f"Went down quickly: only {round(you['lasted_after_first_hit'], 1)} s between your first hit and being destroyed."})
-        if me.get("damage") is not None and (me.get("damage_taken") or 0) > max(600, me["damage"] * 2.1):
-            bad.append({"who": "You", "text": f"Took {_num(me['damage_taken'])} damage for only {_num(me['damage'])} dealt, so you lost more health than you dealt back."})
+        if not stopped and me.get("damage") is not None and (me.get("damage_taken") or 0) > max(600, me["damage"] * 2.1):
+            bad.append({"who": "You", "text": f"Took {_num(me['damage_taken'])} damage for only {_num(me['damage'])} dealt (over twice what you dealt back)."})
         if vert["n"] >= 4 and vert["low"] >= 2 and vert["low"] > vert["high"] * 1.4:
             bad.append({"who": "You", "text": f"Spent too many exchanges shooting uphill ({vert['low']} hits from low ground vs. {vert['high']} from above), exposing more armor to downward fire."})
-        if me.get("assist") == 0 and dur >= 120:
+        if not stopped and me.get("assist") == 0 and dur >= 120:
             bad.append({"who": "You", "text": "Finished with 0 spotting assist."})
 
     # Teammates who went down early with little damage (skip unrecorded damage; an enemy
@@ -521,6 +557,9 @@ def build(match, tips_list=()):
         txt = t["text"] if isinstance(t, dict) else str(t)
         if txt and txt not in advice:
             advice.append(txt)
+    for line in ((match.get("shot_analysis") or {}).get("insights") or [])[:2]:
+        if line not in advice:
+            advice.append(line)
     if not advice:
         advice.append("Review the zoomed replay with Aim lines and Depth map on to spot the earliest moment you took unreturned damage, and tighten that peek.")
 

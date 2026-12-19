@@ -37,8 +37,21 @@ function wav(won, style = 'chime', volume = 60) {
 function play(folder, won, style, volume) {
   if (style === 'off' || process.platform !== 'win32') return Promise.resolve(false);
   const file = path.join(folder, 'chime.wav');
-  fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(file, wav(won, style, volume));
+  const tmp = path.join(folder, `chime-${process.pid}-${Date.now()}.tmp`);
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(tmp, wav(won, style, volume));
+    try { fs.renameSync(tmp, file); } catch {
+      // Another sound may still be playing chime.wav; play the temp copy and remove it afterwards.
+      const script = '(New-Object System.Media.SoundPlayer $env:TYR_CHIME).PlaySync()';
+      return new Promise(done => execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script],
+        { windowsHide: true, timeout: 10_000, env: { ...process.env, TYR_CHIME: tmp } },
+        error => { fs.rm(tmp, { force: true }, () => {}); done(!error); }));
+    }
+  } catch {
+    fs.rm(tmp, { force: true }, () => {});
+    return Promise.resolve(false);
+  }
   // The path goes in through the environment, never pasted into the command text.
   const script = '(New-Object System.Media.SoundPlayer $env:TYR_CHIME).PlaySync()';
   return new Promise(done => execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script],

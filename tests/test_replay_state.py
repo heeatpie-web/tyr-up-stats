@@ -247,6 +247,12 @@ class Clock(unittest.TestCase):
         self.assertEqual(out["timers"], [{"kind": "heal", "t": 10.0, "end": 13.0, "low": 0.0}, {"kind": "heal", "t": 30.0, "end": 30.5, "low": 8.8}])
         self.assertEqual(out["capture"], [{"team": 1, "points": [[5.0, 1], [6.0, 2]]}])
 
+    def test_capture_zone_negative_team_id_is_signed(self):
+        rows = {("BP_CaptureZone_C", "CapturePoints"): [(5.0, 1, 8, 32, struct.pack("<i", 1))],
+                ("BP_CaptureZone_C", "PubTeamID"): [(1.0, 1, 8, 32, struct.pack("<i", -1))]}
+        out = rs.collect_objectives(DECODER, SimpleNamespace(raw_prop_samples=rows))
+        self.assertEqual(out["capture"], [{"team": -1, "points": [[5.0, 1]]}])
+
 
 class Samples(unittest.TestCase):
     def test_energy_and_state_columns(self):

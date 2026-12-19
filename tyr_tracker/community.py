@@ -19,6 +19,7 @@ background thread.
 """
 import html
 import json
+import math
 import os
 import re
 import threading
@@ -159,7 +160,7 @@ def objects_at(text, marker, skip=0):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _count(value):
@@ -224,16 +225,18 @@ def parse_builds(page):
 def parse_sides(page):
     """Per map side results from the /maps page. That part of the page is sometimes
     left out when TyrStats is slow; then this raises BadData."""
+    saw_timeout = False
     for found in objects_at(flight(page), '{"state":'):
         if not isinstance(found, dict):
             continue
         if found.get("state") != "ok":
-            raise BadData("TyrStats map data timed out.")
+            saw_timeout = True
+            continue
         maps = (found.get("result") or {}).get("maps")
         if isinstance(maps, list) and all(isinstance(m, dict) and isinstance(m.get("mapId"), int)
                                           and isinstance(m.get("rows"), list) for m in maps):
             return maps
-    raise BadData("TyrStats maps page had no side results.")
+    raise BadData("TyrStats map data timed out." if saw_timeout else "TyrStats maps page had no side results.")
 
 
 # ---------------------------------------------------------------- our names
@@ -556,7 +559,8 @@ def _refresh_tyrstats(old, now, fetch, pause, plan="core"):
             fetched[f"map {map_id}"] = now
         except Exception as error:
             errors.append(f"Win rates on {names.get(map_id) or map_id}: {_error_text(error)}")
-    new.update(by_map=by_map, map_tried=tried, fetched=fetched, fetched_at=now)
+    any_ok = any(v == now for v in fetched.values())
+    new.update(by_map=by_map, map_tried=tried, fetched=fetched, fetched_at=now if any_ok else old.get("fetched_at"))
     new["warnings"] = list(dict.fromkeys(warnings))
     return new, "partial" if errors else "fetched"
 

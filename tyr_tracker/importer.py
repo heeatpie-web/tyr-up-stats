@@ -108,7 +108,13 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
     dict on every call to skip files that haven't changed."""
     seen = {} if seen is None else seen
     waiting = []
-    for source in sorted(demos.glob("*.replay"), key=lambda p: p.stat().st_mtime):
+    sources = []
+    for source in demos.glob("*.replay"):
+        try:
+            sources.append((source.stat().st_mtime, source))
+        except OSError:
+            continue
+    for _, source in sorted(sources, key=lambda pair: pair[0]):
         try:
             stamp = _stamp(source)
             if seen.get(source.name) == stamp:
@@ -126,7 +132,13 @@ def import_folder(store, demos, archive_dir, settle=SETTLE_SECONDS, read=extract
     # archive, not the game's folder, is what decides what still needs reading.
     named = {sha for _, sha, _ in waiting}
     if archive_dir.exists():
-        for path in sorted(archive_dir.glob("*.replay"), key=lambda p: p.stat().st_mtime):
+        archived = []
+        for path in archive_dir.glob("*.replay"):
+            try:
+                archived.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        for _, path in sorted(archived, key=lambda pair: pair[0]):
             if path.stem not in named and not store.has_replay(path.stem):
                 waiting.append((path.stem[:12], path.stem, path))
                 named.add(path.stem)

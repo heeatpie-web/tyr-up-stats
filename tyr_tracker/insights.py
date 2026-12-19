@@ -2,6 +2,8 @@
 and habits from each match's review. Every figure carries its sample size, and
 nothing is called a pattern below MIN games."""
 import json
+import statistics
+import threading
 from datetime import datetime, timedelta
 
 from . import analytics, review, tanks
@@ -16,9 +18,7 @@ def _when(g):
 
 
 def _rate(rows):
-    known = [r for r in rows if r["won"] is not None]
-    wins = sum(r["won"] for r in known)
-    return {**analytics.rate(wins, len(known)), "played": len(rows),
+    return {**analytics.ranged([r["won"] for r in rows]), "played": len(rows),
             "damage": analytics._mean(r.get("damage") for r in rows), "kills": analytics._mean(r.get("kills") for r in rows)}
 
 
@@ -276,6 +276,7 @@ NEAR_M, CLOSE_M = 120, 60   # metres to the nearest teammate: within reach, clos
 PHASES = (("early", "Opening 1:30", 0, 90), ("mid", "1:30 to 3:00", 90, 180), ("late", "After 3:00", 180, None))
 REACT_S = 6         # an ability used this soon after taking damage counts as a reaction
 _cross_cache = {}
+_cross_lock = threading.Lock()
 
 METRICS = {  # key: (label, unit, which way winners lean is "better" for advice, scope)
     "near_share": ("Time within 120 m of a teammate", "share", "higher", "team"),
@@ -366,7 +367,8 @@ def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
     seen_to = rel(rows[-1][0])
     out["died_early"] = (True if died_at is not None and rel(died_at) < 90 else False if seen_to >= 90 or died_at is not None else None)
     # Exposure: seconds isolated / close / between, and the state the tank died in.
-    step = max(1, rows[1][0] - rows[0][0]) if len(rows) > 1 else 2
+    steps = [b[0] - a[0] for a, b in zip(rows, rows[1:]) if b[0] > a[0]]
+    step = max(1.0, statistics.median(steps)) if steps else 2.0
     out["exposure"] = {"isolated": 0, "close": 0, "between": 0}
     for a in allies:
         out["exposure"]["isolated" if a > NEAR_M else "close" if a <= CLOSE_M else "between"] += step
@@ -380,7 +382,8 @@ def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
     charge = [r[10] for r in rows if len(r) > 10 and r[10] is not None] if full_side else []
     out["energy_mid"] = _spread(charge)["mid"] if len(charge) >= 15 else None
     uses = [i for i, r in enumerate(rows) if r[8]] if full_side else []
-    reacted = [any((rows[j][5] or 0) > (rows[j - 1][5] or 0) for j in range(max(1, i - REACT_S // step), i + 1)) for i in uses]
+    lookback = int(REACT_S // step)
+    reacted = [any((rows[j][5] or 0) > (rows[j - 1][5] or 0) for j in range(max(1, i - lookback), i + 1)) for i in uses]
     out["react_share"] = (sum(reacted), len(reacted)) if reacted else None  # pooled across games
     return out
 
@@ -412,9 +415,10 @@ def crit_metrics(crits, name, seconds):
 
 def _version(db):
     db_file = db.execute("PRAGMA database_list").fetchone()["file"]
+    winners = tuple((r[0], r[1]) for r in db.execute("SELECT match_id, winner FROM match_winner ORDER BY match_id"))
+    extra = tuple(db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM match_extra").fetchone())
     return (db_file or id(db),) + tuple(
-        db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM sample_keys").fetchone()) + tuple(
-        db.execute("SELECT COUNT(*), COALESCE(SUM(winner), -1) FROM match_winner").fetchone())
+        db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM sample_keys").fetchone()) + extra + (winners,)
 
 
 def cross_rows(db):
@@ -422,8 +426,9 @@ def cross_rows(db):
     full_side, full_length, metrics}]. won is None when the match winner isn't known.
     Cached until the samples or results change."""
     version = _version(db)
-    if _cross_cache.get("version") == version:
-        return _cross_cache["rows"]
+    with _cross_lock:
+        if _cross_cache.get("version") == version:
+            return _cross_cache["rows"]
     died = {(r["match_id"], r["victim"]): r["t"] for r in db.execute(
         "SELECT match_id, victim, MIN(t) AS t FROM deaths GROUP BY match_id, victim")}
     samples = {}
@@ -454,7 +459,8 @@ def cross_rows(db):
         out.append({"match_id": r["match_id"], "name": r["name"], "team": r["team"], "tank": r["tank"], "steam_id": r["steam_id"],
                     "map": r["map"], "won": won, "full_side": full_side, "full_length": r["status"] == "complete",
                     "recorder": r["name"] == r["recorder"], "metrics": metrics})
-    _cross_cache.update(version=version, rows=out)
+    with _cross_lock:
+        _cross_cache.update(version=version, rows=out)
     return out
 
 

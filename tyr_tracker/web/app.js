@@ -30,7 +30,8 @@ async function show(name, arg) {
   disposeCharts();  // the old page's charts; the new page's are made below
   try {
     if (name !== 'match' && name !== 'edit') await load(name === 'record');  // new matches may have been imported
-    const parts = await views[name](arg); if (mine !== turn) return;
+    if (mine !== turn) return;
+    const parts = await views[name](arg, { isStale: () => mine !== turn }); if (mine !== turn) return;
     redraw = parts.find(p => typeof p === 'function') ?? null;
     view.dataset.view = name;
     view.replaceChildren(...parts.filter(p => p instanceof Node)); redraw?.();
@@ -170,6 +171,10 @@ if (desktop?.feedbackPicture) {
   }));
 }
 
-{ const s = await get('/api/settings'); setTheme(s.theme); state.sound = { sound: s.sound, volume: s.volume }; }
+try {
+  const s = await get('/api/settings');
+  setTheme(s.theme);
+  state.sound = { sound: s.sound, volume: s.volume };
+} catch { /* fall back to default theme/sound until the backend answers */ }
 await show('record');
 watchStatus();

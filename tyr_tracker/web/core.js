@@ -131,7 +131,7 @@ export function table(columns, rows, options = {}) {
       const group = options.before?.(r, i);
       const open = options.open && (options.can?.(r) ?? true) && (() => options.open(r));
       const row = el('tr', { class: [options.mark?.(r) && 'me', open && 'link', options.rowClass?.(r)].filter(Boolean).join(' ') || null, tabindex: open && 0,
-        ...(open && { onclick: open, onkeydown: e => { if (e.key === 'Enter') open(); } }) },
+        ...(open && { role: 'button', onclick: open, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } }) },
         columns.map(c => el('td', { class: c.num ? 'num' : c.cls }, c.cell(r))));
       return group ? [el('tr', { class: 'group-row' }, el('td', { colspan: columns.length }, group)), row] : row;
     }))));
