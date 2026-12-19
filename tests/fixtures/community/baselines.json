@@ -1,0 +1,18 @@
+{
+  "_note": "Made-up TyrStats-shaped totals for tests: per tank only, no players.",
+  "versionOptions": ["++Tyr+release-CL-41548", "++Tyr+release-CL-43444", "++Tyr+release-CL-40016", "not a version"],
+  "overall": [
+    {"vehicleId": 2, "vehicleName": "Helio", "vehicleImageUrl": "/imgs/vehicles/slow.png", "mapId": null, "gameVersion": null, "gameMode": null,
+     "games": 3000, "winrate": 0.5, "avgDamage": 1400, "medianDamage": 1300, "avgBlocked": 500, "medianBlocked": 450,
+     "avgSpottingAssist": 600, "medianSpottingAssist": 500, "avgDestroyed": 1.0},
+    {"vehicleId": 3, "vehicleName": "Maul", "vehicleImageUrl": "/imgs/vehicles/ram.png", "mapId": null, "gameVersion": null, "gameMode": null,
+     "games": 1000, "winrate": 0.55, "avgDamage": 1200, "medianDamage": 1100, "avgBlocked": 800, "medianBlocked": 700,
+     "avgSpottingAssist": 300, "medianSpottingAssist": 250, "avgDestroyed": 1.5}
+  ],
+  "newest": [
+    {"vehicleId": 2, "vehicleName": "Helio", "vehicleImageUrl": "/imgs/vehicles/slow.png", "mapId": null, "gameVersion": null, "gameMode": null,
+     "games": 40, "winrate": 0.45, "avgDamage": 1600, "medianDamage": 1500, "avgBlocked": 400, "medianBlocked": 380,
+     "avgSpottingAssist": 650, "medianSpottingAssist": 600, "avgDestroyed": 1.2}
+  ],
+  "calibrations": [{"mapId": 1, "name": "Fields", "calibration": {"centerX": 0, "centerY": 0, "worldSize": 70000}}]
+}

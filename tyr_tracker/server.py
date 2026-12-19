@@ -125,6 +125,13 @@ def answer(store, path, query, saved=None):
     if path == "/api/community":
         found = community.load(Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent)
         return {**found, "on": settings(store)["community"]}
+    if path == "/api/community-baselines":
+        # Your per-tank averages next to TyrStats' totals for the same tank (no other players' data).
+        found = community.load(Path(store.db.execute("PRAGMA database_list").fetchone()["file"]).parent)
+        partial = {r[0] for r in store.db.execute("SELECT m.match_id FROM matches m LEFT JOIN battles b USING (match_id)"
+                                                  " WHERE m.status = 'no_scoreboard' AND b.damage IS NULL")}
+        mine = [{**g, "partial": g["match_id"] in partial} for g in analytics.my_games(store.db, me)] if me else []
+        return {**community.baselines(found, mine), "on": settings(store)["community"]}
     if path == "/api/health":
         return health(store, saved)
     if path == "/api/insights":

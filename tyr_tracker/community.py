@@ -9,8 +9,13 @@ TyrStats pages are Next.js pages. Their data sits in `self.__next_f.push([1,"...
 script chunks; joined together they form the "flight" text, and the parts we need
 are JSON objects inside it. They are read with json, never evaluated.
 
-A full TyrStats refresh makes 13 requests with a 2 second pause between them, so it
-takes about half a minute. Call `refresh` from a background thread.
+A TyrStats refresh makes at most 6 requests, 2 seconds apart: the four main pages
+(tank win rates on all updates and on TyrStats' newest update, builds, map sides) once
+a day, and the per-map win rate pages two at a time, stalest first, each once a day.
+Even a forced refresh never asks a source again within 5 minutes. TyrStats'
+robots.txt (checked 2026-12-18) allows every page used here; ROBOTS_DISALLOW lists what
+it disallows, and no URL here starts with one of those. Call `refresh` from a
+background thread.
 """
 import html
 import json
@@ -20,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,7 +49,20 @@ PLAYERS = f"https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlaye
 # The only addresses this module will ever request.
 URLS = frozenset([VEHICLES, *VEHICLES_ON.values(), BUILDS, MAPS, NEWS, PLAYERS])
 
+# The /vehicles page filtered to one game update. TyrStats lists its updates as tags like
+# "++Tyr+release-CL-43444"; the number is the same game version our replays record.
+VERSION_TAG = re.compile(r"\+\+Tyr\+release-CL-(\d{4,7})")
+VERSION_URL = re.compile(r"https://tyrstats\.com/vehicles\?versions=%2B%2BTyr%2Brelease-CL-\d{4,7}")
+# What TyrStats' robots.txt disallows (checked 2026-12-18). Never request these.
+ROBOTS_DISALLOW = ("/auth", "/upload", "/admin", "/profile", "/api/steam", "/timeline", "/3d/analysis",
+                   "/match-performances?")
+# TyrStats' default filter, which every page here uses: these modes, every map.
+MODES = "Ranked Solo, Ranked Team and Standard matches"
+
 HOUR = 3600
+MIN_GAP = 5 * 60     # a forced refresh never asks a source again sooner than this
+MAP_PAGES = 2        # per-map win rate pages per refresh, stalest first
+MAP_GAP = 2 * HOUR   # between refreshes that only fetch per-map pages
 INTERVALS = {"tyrstats": 24 * HOUR, "news": 6 * HOUR, "players": 20 * 60}
 FILES = {"tyrstats": "tyrstats.json", "news": "news.json", "players": "players.json"}
 TIMEOUT = 15
@@ -52,6 +71,7 @@ PAUSE = 2.0          # seconds between TyrStats requests
 TOP_BUILDS = 3       # most popular builds kept per tank
 NEWS_TEXT = 20000    # characters of plain text kept per news item
 USER_AGENT = f"TyrUpStats/{__version__} (personal stats app)"
+OFFLINE = "TYR_UP_STATS_OFFLINE"  # set to 1 (as the end-to-end test does) and nothing is fetched
 _BUSY = threading.Lock()  # one refresh at a time, so two callers never both fetch
 
 
@@ -71,11 +91,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+def version_url(tag):
+    """The /vehicles address for one TyrStats update tag. Raises BadData for anything
+    that isn't exactly such a tag."""
+    if not isinstance(tag, str) or not VERSION_TAG.fullmatch(tag):
+        raise BadData("TyrStats listed a game update in an unexpected form.")
+    return f"{VEHICLES}?versions={quote(tag, safe='')}"
+
+
+def allowed(url):
+    """Whether this module may request `url`: one of URLS, or a single-update tank page."""
+    return isinstance(url, str) and (url in URLS or bool(VERSION_URL.fullmatch(url)))
+
+
 def get(url, open_url=None):
     """The body of one allowed HTTPS URL, as bytes. Raises BadData if the URL isn't
     on the list or the reply is larger than MAX_BYTES."""
-    if url not in URLS or not url.startswith("https://"):
+    if not allowed(url) or not url.startswith("https://"):
         raise BadData("That address isn't on the community data list.")
+    if os.environ.get(OFFLINE) == "1":
+        raise BadData("Community fetching is switched off for this run.")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
     with (open_url or _OPENER.open)(request, timeout=TIMEOUT) as reply:
         return capped(reply.read(MAX_BYTES + 1))
@@ -144,6 +179,20 @@ def parse_vehicles(page):
         if isinstance(rows, list) and rows and all(_valid_vehicle_row(r) for r in rows):
             return rows
     raise BadData("TyrStats tank page had no win rates.")
+
+
+def parse_versions(page):
+    """The game update tags TyrStats offers as a filter on its /vehicles page."""
+    for found in objects_at(flight(page), '"versionOptions":', skip=len('"versionOptions":')):
+        if isinstance(found, list):
+            return [v for v in found if isinstance(v, str) and VERSION_TAG.fullmatch(v)]
+    return []
+
+
+def newest_version(tags):
+    """(tag, version number) of the newest update in `tags`, by number; None when empty."""
+    numbered = [(int(VERSION_TAG.fullmatch(t).group(1)), t) for t in tags]
+    return (max(numbered)[1], max(numbered)[0]) if numbered else None
 
 
 def _valid_calibration(item):
@@ -228,8 +277,9 @@ def map_names(calibrations):
 
 
 def tidy_rates(rows, lookup, map_name, warnings):
-    """TyrStats rows in our names. Tanks that don't map are skipped with a warning."""
-    out = []
+    """TyrStats rows in our names. Tanks that don't map are skipped with a warning.
+    `pick_share` is the tank's share of all tank-games in `rows` (16 per match)."""
+    out, total = [], sum(row["games"] for row in rows)
     for row in rows:
         code = tank_codename(row, lookup)
         if not code:
@@ -240,7 +290,7 @@ def tidy_rates(rows, lookup, map_name, warnings):
                     "win_rate": row["winrate"], "avg_damage": pick("avgDamage"), "median_damage": pick("medianDamage"),
                     "avg_blocked": pick("avgBlocked"), "median_blocked": pick("medianBlocked"),
                     "avg_assist": pick("avgSpottingAssist"), "median_assist": pick("medianSpottingAssist"),
-                    "avg_kills": pick("avgDestroyed")})
+                    "avg_kills": pick("avgDestroyed"), "pick_share": row["games"] / total if total else None})
     return sorted(out, key=lambda r: -r["win_rate"])
 
 
@@ -420,40 +470,93 @@ def due(cache, kind, now):
     return not _number(tried) or now - tried >= INTERVALS[kind] or now < tried
 
 
-def _refresh_tyrstats(old, now, fetch, pause):
-    """Fetch every TyrStats page. Each part falls back to its cached copy on error."""
+def _map_tried(old, map_id, now):
+    tried = (old.get("map_tried") or {}).get(str(map_id))
+    return tried if _number(tried) and tried <= now else None
+
+
+def stale_maps(old, now, limit=MAP_PAGES):
+    """TyrStats map ids whose win rate page is due (never tried, or tried a day ago or
+    more), stalest first, at most `limit`."""
+    def when(map_id):
+        return _map_tried(old, map_id, now)
+    due_ = [m for m in MAP_IDS if when(m) is None or now - when(m) >= INTERVALS["tyrstats"]]
+    due_.sort(key=lambda m: (when(m) is not None, when(m) or 0, m))
+    return due_[:limit]
+
+
+def _recent(cache, now):
+    """Seconds until a forced refresh may ask this source again; 0 when it may now."""
+    tried = cache.get("attempted_at")
+    return MIN_GAP - (now - tried) if _number(tried) and 0 <= now - tried < MIN_GAP else 0
+
+
+def tyrstats_plan(old, now, force):
+    """What a TyrStats refresh fetches: "core" (the main pages, then stale map pages),
+    "maps" (only stale map pages) or None. `force` here is already limited by MIN_GAP."""
+    last = old.get("attempted_at")
+    core_last = old.get("core_attempted_at", last)
+    if force or not _number(core_last) or now - core_last >= INTERVALS["tyrstats"] or now < core_last:
+        return "core"
+    if stale_maps(old, now) and (not _number(last) or now - last >= MAP_GAP or now < last):
+        return "maps"
+    return None
+
+
+def _refresh_tyrstats(old, now, fetch, pause, plan="core"):
+    """Fetch the planned TyrStats pages. Each part falls back to its cached copy on error."""
     new = {**old, "attempted_at": now, "errors": [], "warnings": []}
     errors, warnings, lookup = new["errors"], new["warnings"], tank_lookup()
+    asked = []
 
-    def page(url, first=False):
-        if not first:
+    def page(url):
+        if asked:
             pause(PAUSE)
+        asked.append(url)
         return capped(fetch(url)).decode("utf-8", "replace")
 
-    try:
-        overall = page(VEHICLES, first=True)
-        rows, calibrations = parse_vehicles(overall), parse_calibrations(overall)
-    except Exception as error:  # any failure: keep the old cache, don't try the other pages
-        errors.append(f"Tank win rates: {_error_text(error)}")
-        return new, "failed"
-    names = map_names(calibrations)
-    new.update(overall=tidy_rates(rows, lookup, None, warnings), maps=tidy_calibrations(calibrations, names))
-    by_map, fetched = dict(old.get("by_map") or {}), {**(old.get("fetched") or {}), "overall": now}
-    for map_id, url in VEHICLES_ON.items():
+    fetched = {**(old.get("fetched") or {})}
+    names = {map_id: our_map(name) for map_id, name in MAP_IDS.items()}
+    names.update({m["tyrstats_id"]: m["map"] for m in old.get("maps") or []
+                  if isinstance(m, dict) and m.get("tyrstats_id") in MAP_IDS and isinstance(m.get("map"), str)})
+    if plan == "core":
+        new["core_attempted_at"] = now
+        try:
+            overall = page(VEHICLES)
+            rows, calibrations = parse_vehicles(overall), parse_calibrations(overall)
+        except Exception as error:  # any failure: keep the old cache, don't try the other pages
+            errors.append(f"Tank win rates: {_error_text(error)}")
+            return new, "failed"
+        names = map_names(calibrations)
+        new.update(overall=tidy_rates(rows, lookup, None, warnings), maps=tidy_calibrations(calibrations, names))
+        fetched["overall"] = now
+        try:
+            newest = newest_version(parse_versions(overall))
+            if not newest:
+                raise BadData("TyrStats tank page listed no game updates.")
+            tag, number = newest
+            new["current_update"] = {"version": number, "tag": tag,
+                                     "rows": tidy_rates(parse_vehicles(page(version_url(tag))), lookup, None, warnings)}
+            fetched["current_update"] = now
+        except Exception as error:
+            errors.append(f"Newest update win rates: {_error_text(error)}")
+        for key, url, parse in (("builds", BUILDS, lambda p: tidy_builds(parse_builds(p), warnings)),
+                                ("sides", MAPS, lambda p: tidy_sides(parse_sides(p), names))):
+            try:
+                new[key] = parse(page(url))
+                fetched[key] = now
+            except Exception as error:
+                errors.append(f"{key.title()}: {_error_text(error)}")
+    by_map, tried = dict(old.get("by_map") or {}), dict(old.get("map_tried") or {})
+    for map_id in stale_maps(old, now):
+        tried[str(map_id)] = now
         try:
             on_map = names[map_id]
-            by_map[on_map] = tidy_rates(parse_vehicles(page(url)), lookup, on_map, warnings)
+            by_map[on_map] = tidy_rates(parse_vehicles(page(VEHICLES_ON[map_id])), lookup, on_map, warnings)
             fetched[f"map {map_id}"] = now
         except Exception as error:
             errors.append(f"Win rates on {names.get(map_id) or map_id}: {_error_text(error)}")
-    for key, url, parse in (("builds", BUILDS, lambda p: tidy_builds(parse_builds(p), warnings)),
-                            ("sides", MAPS, lambda p: tidy_sides(parse_sides(p), names))):
-        try:
-            new[key] = parse(page(url))
-            fetched[key] = now
-        except Exception as error:
-            errors.append(f"{key.title()}: {_error_text(error)}")
-    new.update(by_map=by_map, fetched=fetched, fetched_at=now)
+    new.update(by_map=by_map, map_tried=tried, fetched=fetched, fetched_at=now)
     new["warnings"] = list(dict.fromkeys(warnings))
     return new, "partial" if errors else "fetched"
 
@@ -470,8 +573,12 @@ def _refresh_simple(kind, old, now, fetch):
 def refresh(data_dir, now=None, fetch=None, force=False, pause=None):
     """Fetch whatever is due and save it. `now` is in epoch seconds. `fetch(url) -> bytes`
     can be swapped out for tests; with the real one, TyrStats requests are spaced 2 s
-    apart. Returns, per source, "fetched", "partial", "failed" or "skipped", plus errors,
-    or {"busy": True} when another refresh is already running."""
+    apart. `force` fetches every source again, except one asked less than MIN_GAP
+    (5 minutes) ago: that is skipped and the summary has "limited": True and
+    "retry_in" seconds. Returns, per source, "fetched", "partial", "failed" or
+    "skipped", plus errors, or {"busy": True} when another refresh is already running."""
+    if os.environ.get(OFFLINE) == "1":
+        return {"offline": True, "errors": []}
     if not _BUSY.acquire(blocking=False):
         return {"busy": True, "errors": []}
     try:
@@ -488,11 +595,16 @@ def _refresh(data_dir, now, fetch, force, pause):
     summary = {"errors": []}
     for kind in ("players", "news", "tyrstats"):
         old = read(data_dir, kind)
-        if not force and not due(old, kind, now):
+        wait = _recent(old, now) if force else 0
+        if wait:
+            summary.update(limited=True, retry_in=max(summary.get("retry_in", 0), round(wait)))
+        forced = force and not wait
+        plan = tyrstats_plan(old, now, forced) if kind == "tyrstats" else None
+        if (kind == "tyrstats" and not plan) or (kind != "tyrstats" and not forced and not due(old, kind, now)):
             summary[kind] = "skipped"
             continue
         if kind == "tyrstats":
-            new, summary[kind] = _refresh_tyrstats(old, now, fetch, pause)
+            new, summary[kind] = _refresh_tyrstats(old, now, fetch, pause, plan)
             summary["errors"] += new["errors"]
         else:
             new, summary[kind] = _refresh_simple(kind, old, now, fetch)
@@ -510,8 +622,15 @@ def load(data_dir):
     stats, news, players = read(data_dir, "tyrstats"), read(data_dir, "news"), read(data_dir, "players")
     when = lambda cache: _iso(cache["fetched_at"]) if _number(cache.get("fetched_at")) else None
     builds_ = stats.get("builds") or {}
+    update = stats.get("current_update") if isinstance(stats.get("current_update"), dict) else None
+    fetched = stats.get("fetched") or {}
     return {
         "source": SOURCE,
+        "modes": MODES,
+        "current_update": {"version": update.get("version"), "tag": update.get("tag"), "label": f"CL-{update.get('version')}",
+                           "tanks": update.get("rows") or [],
+                           "fetched_at": _iso(fetched["current_update"]) if _number(fetched.get("current_update")) else None}
+        if update and isinstance(update.get("version"), int) else None,
         "tanks": {"overall": stats.get("overall") or [], "by_map": stats.get("by_map") or {}},
         "builds": builds_.get("tanks") or [],
         "builds_checked_at": builds_.get("checked_at"),
@@ -531,3 +650,79 @@ def tank_rates(cache, map_name=None):
     (our map name, e.g. 'Wind Valley'). An empty list when nothing is known."""
     rates = cache.get("tanks") or {}
     return list(rates.get("overall") or []) if map_name is None else list((rates.get("by_map") or {}).get(map_name) or [])
+
+
+# ---------------------------------------------------------------- you vs the community
+
+# (our key, TyrStats average key, TyrStats median key). Per match: TyrStats rows have no
+# match length, so there is no honest community damage per minute.
+STATS = (("damage", "avg_damage", "median_damage"), ("blocked", "avg_blocked", "median_blocked"),
+         ("assist", "avg_assist", "median_assist"), ("kills", "avg_kills", None))
+COMMUNITY_KEYS = ("games", "win_rate", "pick_share", "avg_damage", "median_damage", "avg_blocked", "median_blocked",
+                  "avg_assist", "median_assist", "avg_kills")
+
+
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def _yours(games_):
+    """Averages over your games with final numbers: a game you left, or one marked
+    `partial` (its replay stopped early and the Battles page wasn't read), has totals
+    that stop early, so it counts for games and the win range but not the averages."""
+    from .analytics import ranged  # here, so the community module loads without the analytics one
+    full = [g for g in games_ if _number(g.get("damage")) and not g.get("left") and not g.get("partial")]
+    out = {"games": len(games_), "n": len(full), **ranged([g.get("won") for g in games_])}
+    for key, _, _ in STATS:
+        values = [g[key] for g in full if _number(g.get(key))]
+        out[key] = round(sum(values) / len(values), 1) if values else None
+    out["median_damage"] = _median(g["damage"] for g in full)
+    return out
+
+
+def _theirs(row):
+    return {key: row.get(key) for key in COMMUNITY_KEYS} if row else None
+
+
+def _deltas(mine, theirs):
+    """Your average minus the community's, and as a share of the community's."""
+    if not mine or not theirs:
+        return {}
+    out = {}
+    for key, average, _ in STATS:
+        yours, base = mine.get(key), theirs.get(average)
+        if _number(yours) and _number(base):
+            out[key] = {"diff": round(yours - base, 1), "share": (yours - base) / base if base else None}
+    return out
+
+
+def baselines(cache, my_games):
+    """Your per-tank averages (from `analytics.my_games`) next to TyrStats' community
+    averages for the same tank: on every update (TyrStats doesn't say which), and on
+    TyrStats' newest update compared with only your games on that update. Only totals
+    are used on both sides; nothing about other players."""
+    overall = {r["tank"]: r for r in tank_rates(cache)}
+    update = cache.get("current_update") or {}
+    on_update = {r["tank"]: r for r in update.get("tanks") or []}
+    version = update.get("version")
+    mine = {}
+    for game in my_games or []:
+        if game.get("tank"):
+            mine.setdefault(game["tank"], []).append(game)
+    rows = []
+    for tank, played in mine.items():
+        you, theirs = _yours(played), _theirs(overall.get(tank))
+        recent = [g for g in played if version is not None and g.get("game_version") == version]
+        you_update = _yours(recent) if recent else None
+        theirs_update = _theirs(on_update.get(tank))
+        rows.append({"tank": tank, "name": tanks.display_name(tank) or tank, "you": you, "community": theirs,
+                     "delta": _deltas(you, theirs), "you_update": you_update, "community_update": theirs_update,
+                     "delta_update": _deltas(you_update, theirs_update)})
+    rows.sort(key=lambda r: (-r["you"]["games"], r["name"]))
+    return {"tanks": rows, "source": SOURCE, "modes": MODES,
+            "update": {k: update.get(k) for k in ("version", "tag", "label", "fetched_at")} if version is not None else None,
+            "fetched_at": (cache.get("fetched_at") or {}).get("tyrstats")}

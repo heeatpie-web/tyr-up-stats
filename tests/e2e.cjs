@@ -17,7 +17,7 @@ async function main() {
   fs.writeFileSync(path.join(home, 'desktop.json'), JSON.stringify({ dataDir: data, autoUpdate: false, trayNoticeShown: true }));
   const codes = python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','E2E build',['VulnBreaker','CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))");
 
-  const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT });
+  const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT, env: { ...process.env, TYR_UP_STATS_OFFLINE: '1' } });
   let app = await launch(), page = await app.firstWindow();
   const problems = [], step = text => console.log('ok', text);
   const watch = () => { page.on('pageerror', e => problems.push(e.message)); page.on('console', m => m.type() === 'error' && problems.push(m.text())); page.on('dialog', d => d.accept()); };

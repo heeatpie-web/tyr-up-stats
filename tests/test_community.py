@@ -159,7 +159,8 @@ class Refresh(unittest.TestCase):
         fetch = Fetcher()
         summary = community.refresh(self.dir, now=1000, fetch=fetch)
         self.assertEqual((summary["players"], summary["news"], summary["tyrstats"]), ("fetched", "fetched", "partial"))
-        self.assertTrue(set(fetch.asked) <= community.URLS)
+        self.assertTrue(all(community.allowed(u) for u in fetch.asked))
+        self.assertLessEqual(len([u for u in fetch.asked if "tyrstats.com" in u]), 6)
         self.assertTrue(all(u.startswith("https://") for u in fetch.asked))
         self.assertFalse(any(part in u for u in fetch.asked for part in ("/player", "/matches", "/ranked")))
         cache = community.load(self.dir)
@@ -183,10 +184,19 @@ class Refresh(unittest.TestCase):
         self.assertEqual(fetch.asked, [])
         summary = community.refresh(self.dir, now=1000 + 21 * 60, fetch=fetch)
         self.assertEqual((summary["players"], summary["news"], summary["tyrstats"]), ("fetched", "skipped", "skipped"))
+        # Six hours on, only the next two per-map pages are due.
+        fetch.asked.clear()
         summary = community.refresh(self.dir, now=1000 + 6 * 3600, fetch=fetch)
-        self.assertEqual((summary["news"], summary["tyrstats"]), ("fetched", "skipped"))
+        self.assertEqual((summary["news"], summary["tyrstats"]), ("fetched", "partial"))
+        self.assertEqual([u for u in fetch.asked if "tyrstats" in u], [community.VEHICLES_ON[3], community.VEHICLES_ON[4]])
         self.assertEqual(community.refresh(self.dir, now=1000 + 24 * 3600, fetch=fetch)["tyrstats"], "partial")
-        self.assertEqual(community.refresh(self.dir, now=1001 + 24 * 3600, fetch=fetch, force=True)["tyrstats"], "partial")
+        # A forced refresh a second later asks nothing again: the 5 minute floor.
+        fetch.asked.clear()
+        summary = community.refresh(self.dir, now=1001 + 24 * 3600, fetch=fetch, force=True)
+        self.assertEqual((summary["tyrstats"], summary["news"], summary["players"]), ("skipped",) * 3)
+        self.assertEqual(fetch.asked, [])
+        self.assertTrue(summary["limited"])
+        self.assertEqual(community.refresh(self.dir, now=1000 + 24 * 3600 + community.MIN_GAP, fetch=fetch, force=True)["tyrstats"], "partial")
 
     def test_failure_keeps_old_cache_and_waits(self):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
@@ -208,7 +218,7 @@ class Refresh(unittest.TestCase):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
         sides = community.load(self.dir)["sides"]
         timeout = Fetcher({community.MAPS: fixture("maps_timeout.html")})
-        self.assertEqual(community.refresh(self.dir, now=1000, fetch=timeout, force=True)["tyrstats"], "partial")
+        self.assertEqual(community.refresh(self.dir, now=1000 + community.MIN_GAP, fetch=timeout, force=True)["tyrstats"], "partial")
         cache = community.load(self.dir)
         self.assertEqual(cache["sides"], sides)
         self.assertTrue(any("timed out" in e for e in cache["errors"]))
@@ -217,7 +227,7 @@ class Refresh(unittest.TestCase):
     def test_bad_shape_is_not_cached(self):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
         odd = Fetcher({community.NEWS: b'{"appnews":{"newsitems":"nope"}}', community.PLAYERS: b"<html>"})
-        summary = community.refresh(self.dir, now=1000, fetch=odd, force=True)
+        summary = community.refresh(self.dir, now=1000 + community.MIN_GAP, fetch=odd, force=True)
         self.assertEqual((summary["news"], summary["players"]), ("failed", "failed"))
         cache = community.load(self.dir)
         self.assertEqual((len(cache["news"]), cache["players"]), (2, 853))
@@ -277,7 +287,7 @@ class Refresh(unittest.TestCase):
 
         community.refresh(self.dir, now=1000, fetch=fetch)
         self.assertEqual(inner, [{"busy": True, "errors": []}])
-        self.assertEqual(community.refresh(self.dir, now=1000, fetch=Fetcher(), force=True)["players"], "fetched")
+        self.assertEqual(community.refresh(self.dir, now=1000 + community.MIN_GAP, fetch=Fetcher(), force=True)["players"], "fetched")
 
     def test_damaged_cache_file_reads_as_empty(self):
         (self.dir / "community").mkdir()
