@@ -1080,7 +1080,7 @@ def collect_orientations(decoder, state, pawn_of, step=0.5):
     return out
 
 
-def collect_elevation(decoder, state, pawn_of, cell_cm=3000):
+def collect_elevation(decoder, state, pawn_of, cell_cm=500):
     """Sparse 3D terrain elevation grid measured directly from tank positions (x, y, z).
     Returns {z_min, z_max, cell_cm, points: [[cx, cy, z_m], ...]} or {} when no Z data."""
     buckets = {}
@@ -1105,7 +1105,8 @@ def collect_elevation(decoder, state, pawn_of, cell_cm=3000):
     points = [[int(gx * cell_cm), int(gy * cell_cm), round(s / n, 1)]
               for (gx, gy), (s, n) in sorted(buckets.items())]
     zs = [p[2] for p in points]
-    return {"z_min": min(zs), "z_max": max(zs), "cell_cm": cell_cm, "points": points[:800]}
+    return {"z_min": min(zs), "z_max": max(zs), "cell_cm": cell_cm,
+            "points": points if len(points) <= 10000 else points[::-(-len(points) // 10000)]}
 
 
 def collect_telemetry(decoder, state, match, table):

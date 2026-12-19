@@ -1,5 +1,5 @@
 // Patterns across matches: when you play best, how sessions and losses change you, how you fight.
-import { el, get, state, getCommunity, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
+import { el, get, state, getCommunity, table, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
 import { spreadRows, spreadKey, tipList } from '../spread.js';
@@ -10,9 +10,10 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default async function insights() {
-  const [o, c, community, cross, acts] = await Promise.all([
+  const [o, c, community, cross, acts, comps] = await Promise.all([
     get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
     get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
+    get('/api/compositions').catch(() => null),
   ]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
@@ -87,7 +88,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, crossCard(cross), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function whenSummary(grid, base) {
@@ -228,4 +229,76 @@ function activationsCard(a) {
     ], a.abilities, 'Every ability as a table'),
   ] : null,
   note(`${a.passive_distinct ? `${a.passive_distinct} other equipped components (${num(a.passive_equipped)} loadouts) do not emit activation cues in replays — they apply passive stat changes and aren't shown as zero. ` : ''}Counts cover both teams directly from the replay's gameplay cues.`));
+}
+
+// Team composition: how Light, Medium and Heavy tank counts affect the result.
+const CLASS_LIST = ['Light', 'Medium', 'Heavy'];
+
+function compositionsCard(c) {
+  if (!c || !c.matches) return null;
+  const edge = (c.by_class_edge ?? []).filter(x => x.games);
+  // One plain sentence for the strongest signal, hedged when few matches back it.
+  const lead = edge.filter(x => x.games >= 12 && x.rate != null).sort((a, b) => Math.abs(b.rate - 0.5) - Math.abs(a.rate - 0.5))[0];
+  const verdict = lead
+    ? `Teams with more ${lead.class} tanks than the other side won ${pct(lead.rate)} of those ${lead.games} matches${lead.games < 30 ? ' (a small sample)' : ''}.`
+    : 'Not enough matches yet to say whether any class makes a difference.';
+  const edgeBars = edge.map(x => ({
+    label: `More ${x.class}`, value: x.rate ?? 0, text: `${pct(x.rate)} · ${x.wins} of ${x.games}`,
+    cls: (x.rate ?? 0.5) >= 0.5 ? 'ally' : 'enemy',
+    tip: [`One team had more ${x.class} tanks`, `That team won ${x.wins} of ${x.games} matches (${pct(x.rate)})`, `Winners averaged ${x.avg_win} ${x.class}, losers ${x.avg_loss}`],
+  }));
+  const lineups = (c.lineups ?? []).slice(0, 6);
+  const edgeBlock = el('div', {}, el('h3', {}, 'When one team had more of a class'), hbars(edgeBars, { empty: 'No match had a different mix on each side yet.' }));
+  const lineupBlock = lineups.length ? el('div', {}, el('h3', {}, 'Most common lineups'),
+    table([
+      { head: 'Light-Medium-Heavy', cell: x => x.label },
+      { head: 'Won', num: true, cell: x => pct(x.rate) },
+      { head: 'Record', num: true, cell: x => `${x.wins}–${x.games - x.wins}` },
+    ], lineups, { dense: true })) : null;
+
+  // Win rate by how many tanks of a class a team fielded: one compact grid instead of three charts.
+  const counts = ['0', '1', '2', '3', '4+'];
+  const countRows = CLASS_LIST.map(cls => ({ cls, by: new Map((c.by_count?.[cls] ?? []).map(r => [r.count, r])) })).filter(r => r.by.size);
+  const countBlock = countRows.length ? el('div', {}, el('h3', {}, 'Win rate by number of tanks of a class'),
+    table([{ head: 'Class', cell: r => r.cls },
+      ...counts.map(k => ({ head: k, num: true, cell: r => { const x = r.by.get(k); return x ? `${pct(x.rate)} (${x.games})` : '–'; } }))], countRows, { dense: true })) : null;
+
+  // Your lobbies next to everyone on TyrStats, one row per class.
+  const mine = new Map((c.by_class_stats ?? []).map(x => [x.class, x]));
+  const theirs = new Map((c.community?.classes ?? []).map(x => [x.class, x]));
+  const outRows = CLASS_LIST.filter(k => mine.has(k) || theirs.has(k)).map(k => ({ cls: k, a: mine.get(k), b: theirs.get(k) }));
+  const both = (x, k) => `${x.a?.[k] != null ? num(x.a[k]) : '–'}${theirs.size ? ` / ${x.b?.[k] != null ? num(x.b[k]) : '–'}` : ''}`;
+  const outBlock = outRows.length ? el('div', {},
+    el('h3', {}, theirs.size ? 'Output per class: your lobbies / all TyrStats players' : 'Output per class in your lobbies'),
+    table([
+      { head: 'Class', cell: x => x.cls },
+      { head: 'Damage', num: true, cell: x => both(x, 'avg_damage') },
+      { head: 'Blocked', num: true, cell: x => both(x, 'avg_blocked') },
+      { head: 'Assist', num: true, cell: x => both(x, 'avg_assist') },
+      ...(theirs.size ? [{ head: 'TyrStats win rate', num: true, cell: x => pct(x.b?.win_rate) }, { head: 'Picked', num: true, cell: x => pct(x.b?.pick_share) }] : []),
+    ], outRows, { dense: true })) : null;
+
+  const maps = c.community?.by_map ?? [];
+  const mapBlock = maps.length ? el('div', {}, el('h3', {}, 'Heavy against Light, by map (TyrStats)'),
+    table([
+      { head: 'Map', cell: x => x.map },
+      { head: 'Heavy', num: true, cell: x => pct(x.heavy) },
+      { head: 'Medium', num: true, cell: x => pct(x.medium) },
+      { head: 'Light', num: true, cell: x => pct(x.light) },
+      { head: 'Heavy minus Light', num: true, cell: x => `${x.heavy_vs_light >= 0 ? '+' : ''}${(x.heavy_vs_light * 100).toFixed(1)} pts` },
+    ], maps, { dense: true })) : null;
+
+  const myRows = CLASS_LIST.slice().reverse().flatMap(cls => {
+    const row = c.yours?.[cls]; if (!row) return [];
+    return [['more', `More ${cls}`], ['even', `Equal ${cls}`], ['fewer', `Fewer ${cls}`]]
+      .filter(([k]) => row[k]?.games)
+      .map(([k, label]) => ({ label, r: row[k], sub: sampleText(honest(row[k]).n) }));
+  });
+  const grid = (...blocks) => { const b = blocks.filter(Boolean); return b.length ? el('div', { class: b.length > 1 ? 'two' : '', style: 'margin-top:14px' }, b) : null; };
+  return card({ eyebrow: 'Team makeup', title: 'Does the Light, Medium, Heavy mix decide matches?', cls: 'span-2',
+    summary: `${verdict} Based on ${plural(c.matches, 'finished match', 'finished matches')} where every tank is known${c.skipped ? ` (${c.skipped} left out for an unknown tank)` : ''}; both teams count, so the baseline is exactly 50%.` },
+  grid(edgeBlock, lineupBlock),
+  grid(countBlock, outBlock),
+  grid(mapBlock, myRows.length ? el('div', {}, el('h3', {}, 'Your own record by class balance'), rangeRows(myRows)) : null),
+  note('A pattern in the numbers is not proof of cause: stronger players may simply pick certain tanks. Your own record shows a range whenever a result is unknown.'));
 }

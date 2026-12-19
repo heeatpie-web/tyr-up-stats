@@ -712,35 +712,329 @@ def activations(db, me=None):
     }
 
 
+_ELEV_CACHE = {}
+
+
+def _interp_track(trk, idx, t):
+    """Linearly interpolate (x, y) at time `t` from sorted [[t, x, y], ...] track samples."""
+    n = len(trk)
+    while idx + 1 < n and trk[idx + 1][0] <= t:
+        idx += 1
+    p0 = trk[idx]
+    if idx + 1 < n:
+        p1 = trk[idx + 1]
+        dt = p1[0] - p0[0]
+        if 0 < dt <= 3.0 and p0[0] <= t <= p1[0]:
+            f = (t - p0[0]) / dt
+            return idx, p0[1] + (p1[1] - p0[1]) * f, p0[2] + (p1[2] - p0[2]) * f
+    if abs(p0[0] - t) <= 1.25:
+        return idx, p0[1], p0[2]
+    return idx, None, None
+
+
 def map_elevation(db, map_name):
-    """Aggregate terrain elevation across every saved replay on `map_name`.
-    Uses median height per 30 m cell and clips z_min/z_max to the 2nd-98th percentile so
-    flying VTOL (Ikarus) or falling outliers never flatten the real ground contours."""
+    """High-resolution terrain elevation aggregated across every saved replay on `map_name`.
+    Buckets grounded (non-Ikarus) orientation Z samples joined to linearly interpolated track
+    (x, y) into 5 m cells, strips airborne jumps (> p25 + 4 m per cell, cells with 3+ samples),
+    drops lone 1-2 sample cells that disagree with their neighbours by more than 4 m, and
+    clips z_min/z_max to p3-p97 so steep valleys and plateaus keep crisp relief. Falls back to
+    the per-match elevation grid when a match has no orientation/track pairs."""
     if not map_name:
         return {}
     import statistics
-    cells, cell_cm, matches = {}, 3000, 0
-    for (raw,) in db.execute(
-        "SELECT json_extract(e.data, '$.telemetry.elevation') FROM matches m JOIN match_extra e USING (match_id)"
+    cell_cm = 500
+    # A reprocessed match is deleted and re-inserted, so the count and newest match id stay the
+    # same (and SQLite may hand the same rowid back). The size of the stored telemetry, the
+    # extractor version and the replay file change with it, so they go into the signature.
+    sig = tuple(db.execute(
+        "SELECT COUNT(*), MAX(m.match_id), SUM(e.rowid), SUM(length(e.data)), SUM(r.extractor_version),"
+        " MIN(m.replay_sha256), MAX(m.replay_sha256)"
+        " FROM matches m JOIN match_extra e USING (match_id) LEFT JOIN replays r ON r.sha256 = m.replay_sha256"
         " WHERE m.map = ? AND m.status != 'sandbox'", (map_name,)
-    ):
-        if not raw:
-            continue
-        d = json.loads(raw)
-        pts = d.get("points") or ()
-        if not pts:
-            continue
-        matches += 1
-        cell_cm = d.get("cell_cm") or cell_cm
-        for x, y, z in pts:
-            cells.setdefault((x, y), []).append(z)
+    ).fetchone())
+    db_file = db.execute("PRAGMA database_list").fetchone()["file"]
+    ckey = (db_file, map_name, sig)
+    if ckey in _ELEV_CACHE:
+        return _ELEV_CACHE[ckey]
+
+    rows = db.execute(
+        "SELECT m.match_id, json_extract(e.data, '$.telemetry.orientations'), json_extract(e.data, '$.telemetry.elevation')"
+        " FROM matches m JOIN match_extra e USING (match_id)"
+        " WHERE m.map = ? AND m.status != 'sandbox'", (map_name,)
+    ).fetchall()
+    cells, matches = {}, 0
+    for mid, ori_raw, elev_raw in rows:
+        used = False
+        if ori_raw:
+            oris = json.loads(ori_raw)
+            if oris:
+                tanks_by_name = {r[0]: r[1] for r in db.execute("SELECT name, tank FROM match_players WHERE match_id = ?", (mid,))}
+                tracks_by_name = {r[0]: json.loads(r[1]) for r in db.execute(
+                    "SELECT name, track FROM timelines WHERE match_id = ? AND track IS NOT NULL", (mid,)
+                )}
+                for pname, arr in oris.items():
+                    if tanks_by_name.get(pname) == "Vtol":  # skip flying Ikarus jets
+                        continue
+                    trk = tracks_by_name.get(pname)
+                    if not trk:
+                        continue
+                    ti = 0
+                    for sample in arr:
+                        if len(sample) < 4 or sample[3] is None:
+                            continue
+                        ti, x, y = _interp_track(trk, ti, sample[0])
+                        if x is None:
+                            continue
+                        gx, gy = round(x / cell_cm) * cell_cm, round(y / cell_cm) * cell_cm
+                        cells.setdefault((gx, gy), []).append(sample[3])
+                        used = True
+        if not used and elev_raw:
+            d = json.loads(elev_raw)
+            pts = d.get("points") or ()
+            if pts:
+                used = True
+                for x, y, z in pts:
+                    gx, gy = round(x / cell_cm) * cell_cm, round(y / cell_cm) * cell_cm
+                    cells.setdefault((gx, gy), []).append(z)
+        if used:
+            matches += 1
     if not cells:
         return {}
-    points = [[int(x), int(y), round(statistics.median(zs), 1)] for (x, y), zs in sorted(cells.items())]
+    points = []
+    for (x, y), zs in sorted(cells.items()):
+        if len(zs) >= 3:
+            s = sorted(zs)
+            floor = s[len(s) // 4]
+            grounded = [v for v in s if v <= floor + 4.0]
+            z = statistics.median(grounded) if grounded else floor
+        else:
+            z = statistics.median(zs)
+            near = [statistics.median(cells[k]) for k in (
+                (x + dx * cell_cm, y + dy * cell_cm) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
+                if k in cells and len(cells[k]) >= 3]
+            if len(near) >= 3 and abs(z - statistics.median(near)) > 4.0:
+                continue  # a lone sample off the ground (a jump or a drop off a ledge): real movement, not terrain
+        points.append([int(x), int(y), round(z, 1)])
+    if not points:
+        return {}
     vals = sorted(p[2] for p in points)
     n = len(vals)
-    z_min = vals[int(n * 0.02)]
-    z_max = vals[min(n - 1, int(n * 0.98))]
+    z_min = vals[int(n * 0.03)]
+    z_max = vals[min(n - 1, int(n * 0.97))]
     if z_max <= z_min:
         z_min, z_max = vals[0], vals[-1]
-    return {"map": map_name, "matches": matches, "cell_cm": cell_cm, "z_min": z_min, "z_max": z_max, "points": points}
+    res = {"map": map_name, "matches": matches, "cell_cm": cell_cm, "z_min": z_min, "z_max": z_max, "points": points}
+    if db_file:
+        if len(_ELEV_CACHE) > 64:
+            _ELEV_CACHE.clear()
+        _ELEV_CACHE[ckey] = res
+    return res
+
+
+CLASSES = ("Light", "Medium", "Heavy")
+
+
+def _community_class_meta(db, cat):
+    """Aggregate TyrStats' cached overall + per-map tank stats by Light/Medium/Heavy class."""
+    from pathlib import Path
+    db_file = db.execute("PRAGMA database_list").fetchone()["file"]
+    if not db_file:
+        return None
+    path = Path(db_file).parent / "community" / "tyrstats.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return _community_class_meta_from(data, cat)
+    except Exception:  # missing, corrupt or old-schema cache: the card just leaves it out
+        return None
+
+
+def _community_class_meta_from(data, cat):
+    if not isinstance(data, dict):
+        return None
+    rows = data.get("overall")
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    def _num(v, lo=0.0, hi=None):
+        """A finite number in range, else 0, so one bad field never poisons an average."""
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < lo or (hi is not None and v > hi):
+            return 0.0
+        return float(v)
+
+    def _agg(list_rows):
+        acc = {c: {"games": 0, "wins": 0.0, "dmg": 0.0, "blk": 0.0, "ast": 0.0, "kills": 0.0} for c in CLASSES}
+        for r in list_rows if isinstance(list_rows, list) else ():
+            if not isinstance(r, dict):
+                continue
+            info = cat.get(r.get("tank"))
+            cls = info.get("class") if info else None
+            g = _num(r.get("games"))
+            if cls not in acc or g <= 0 or r.get("win_rate") is None:
+                continue  # no win rate means an old or partial cache: leave the row out
+            acc[cls]["games"] += g
+            acc[cls]["wins"] += g * _num(r.get("win_rate"), hi=1.0)
+            acc[cls]["dmg"] += g * _num(r.get("avg_damage"))
+            acc[cls]["blk"] += g * _num(r.get("avg_blocked"))
+            acc[cls]["ast"] += g * _num(r.get("avg_assist"))
+            acc[cls]["kills"] += g * _num(r.get("avg_kills"))
+        tot = sum(v["games"] for v in acc.values())
+        if not tot:
+            return None, 0
+        out = []
+        for c in CLASSES:
+            v = acc[c]
+            g = v["games"]
+            out.append({
+                "class": c, "games": g, "pick_share": round(g / tot, 3),
+                "avg_per_team": round(g / tot * 8, 2),
+                "win_rate": round(v["wins"] / g, 4) if g else None,
+                "avg_damage": round(v["dmg"] / g) if g else None,
+                "avg_blocked": round(v["blk"] / g) if g else None,
+                "avg_assist": round(v["ast"] / g) if g else None,
+                "avg_kills": round(v["kills"] / g, 2) if g else None,
+            })
+        return out, tot
+    classes, total_games = _agg(rows)
+    if not classes:
+        return None
+    by_map_out = []
+    by_map = data.get("by_map")
+    for mname, md in sorted(by_map.items()) if isinstance(by_map, dict) else ():
+        mrows = md if isinstance(md, list) else (md.get("rows") if isinstance(md, dict) else None)
+        mc, mtot = _agg(mrows)
+        if not mc or mtot < 5000:  # a few hundred tank-games swing a class rate by several points
+            continue
+        rates = {x["class"]: x["win_rate"] for x in mc}
+        if None in (rates.get("Heavy"), rates.get("Medium"), rates.get("Light")):
+            continue
+        by_map_out.append({
+            "map": mname, "tank_games": mtot,
+            "light": rates["Light"], "medium": rates["Medium"], "heavy": rates["Heavy"],
+            "heavy_vs_light": round(rates["Heavy"] - rates["Light"], 4),
+        })
+    by_map_out.sort(key=lambda x: -x["heavy_vs_light"])
+    return {"tank_games": total_games, "classes": classes, "by_map": by_map_out}
+
+
+def compositions(db, me=None, community=True):
+    """How team class mix (Light, Medium, Heavy) affects match outcome.
+    Lobby-wide figures use decided matches where every tank's class is known, counting both
+    the winning and losing team (exact 50% baseline, no missing-loss bias). Your own
+    record keeps unknowns as a range via ranged(). Also enriches with per-class stat averages
+    from the same replays and cached TyrStats community class benchmarks when present."""
+    cat = gamedata.catalog().get("tanks") or {}
+    cls_of = {code: info.get("class") for code, info in cat.items() if info.get("class") in CLASSES}
+    rows = db.execute(
+        f"SELECT m.match_id, m.status, w.winner, p.team, p.tank, p.steam_id, p.damage, p.blocked, p.assist, p.kills"
+        f" FROM matches m JOIN match_winner w USING (match_id)"
+        f" JOIN match_players p USING (match_id) WHERE {REAL_MATCH}"
+    ).fetchall()
+    by_match = {}
+    cls_stats = {c: {"n": 0, "dmg": 0.0, "blk": 0.0, "ast": 0.0, "kills": 0.0} for c in CLASSES}
+    for r in rows:
+        cls = cls_of.get(r["tank"])
+        info = by_match.setdefault(r["match_id"], {"winner": r["winner"], "teams": {0: [], 1: []}, "me_team": None})
+        if r["team"] in (0, 1):
+            info["teams"][r["team"]].append(cls)
+        if me and r["steam_id"] == me and r["team"] in (0, 1):
+            info["me_team"] = r["team"]
+        # A replay that stopped early holds running totals, not the scoreboard: left out.
+        if cls in cls_stats and r["damage"] is not None and r["status"] == "complete":
+            st = cls_stats[cls]
+            st["n"] += 1
+            st["dmg"] += r["damage"] or 0
+            st["blk"] += r["blocked"] or 0
+            st["ast"] += r["assist"] or 0
+            st["kills"] += r["kills"] or 0
+
+    matches = skipped = 0
+    edge = {c: {"wins": 0, "games": 0, "sum_w": 0, "sum_l": 0} for c in CLASSES}
+    by_count = {c: {} for c in CLASSES}  # count (0..4+) -> [wins, games]
+    lineups = {}  # (l, m, h) -> [wins, games]
+    my_edge = {c: {"more": [], "even": [], "fewer": []} for c in CLASSES}
+
+    for info in by_match.values():
+        t0, t1 = info["teams"][0], info["teams"][1]
+        complete = bool(t0 and t1 and None not in t0 and None not in t1)
+        w = info["winner"]
+        c0 = {c: t0.count(c) for c in CLASSES}
+        c1 = {c: t1.count(c) for c in CLASSES}
+
+        if complete and info["me_team"] in (0, 1):
+            mt = info["me_team"]
+            mc, ec = (c0, c1) if mt == 0 else (c1, c0)
+            res = None if w not in (0, 1) else (w == mt)
+            for c in CLASSES:
+                bucket = "more" if mc[c] > ec[c] else "fewer" if mc[c] < ec[c] else "even"
+                my_edge[c][bucket].append(res)
+
+        if w not in (0, 1):
+            continue
+        if not complete:
+            skipped += 1
+            continue
+        matches += 1
+        cw, cl = (c0, c1) if w == 0 else (c1, c0)
+        for c in CLASSES:
+            edge[c]["sum_w"] += cw[c]
+            edge[c]["sum_l"] += cl[c]
+            if cw[c] > cl[c]:
+                edge[c]["wins"] += 1
+                edge[c]["games"] += 1
+            elif cw[c] < cl[c]:
+                edge[c]["games"] += 1
+            bw = min(4, cw[c])
+            bl = min(4, cl[c])
+            by_count[c].setdefault(bw, [0, 0])
+            by_count[c][bw][0] += 1
+            by_count[c][bw][1] += 1
+            by_count[c].setdefault(bl, [0, 0])
+            by_count[c][bl][1] += 1
+        kw = (cw["Light"], cw["Medium"], cw["Heavy"])
+        kl = (cl["Light"], cl["Medium"], cl["Heavy"])
+        lineups.setdefault(kw, [0, 0])
+        lineups[kw][0] += 1
+        lineups[kw][1] += 1
+        lineups.setdefault(kl, [0, 0])
+        lineups[kl][1] += 1
+
+    edge_out = [{
+        "class": c, "wins": edge[c]["wins"], "games": edge[c]["games"],
+        "rate": round(edge[c]["wins"] / edge[c]["games"], 3) if edge[c]["games"] else None,
+        "avg_win": round(edge[c]["sum_w"] / matches, 2) if matches else None,
+        "avg_loss": round(edge[c]["sum_l"] / matches, 2) if matches else None,
+    } for c in CLASSES]
+
+    count_out = {
+        c: [{"count": f"{k}+" if k == 4 else str(k), "wins": w, "games": g,
+             "rate": round(w / g, 3) if g else None}
+            for k, (w, g) in sorted(by_count[c].items())]
+        for c in CLASSES
+    }
+
+    lineup_out = [{
+        "label": f"{l}L-{m}M-{h}H", "light": l, "medium": m, "heavy": h,
+        "wins": w, "games": g, "rate": round(w / g, 3) if g else None,
+    } for (l, m, h), (w, g) in lineups.items() if g >= 3]
+    lineup_out.sort(key=lambda x: (-x["games"], -(x["rate"] or 0), x["label"]))
+
+    yours_out = {
+        c: {k: ranged(v) for k, v in my_edge[c].items()}
+        for c in CLASSES
+    } if me else {}
+
+    by_class_stats = [{
+        "class": c, "tank_games": cls_stats[c]["n"],
+        "avg_damage": round(cls_stats[c]["dmg"] / cls_stats[c]["n"]) if cls_stats[c]["n"] else None,
+        "avg_blocked": round(cls_stats[c]["blk"] / cls_stats[c]["n"]) if cls_stats[c]["n"] else None,
+        "avg_assist": round(cls_stats[c]["ast"] / cls_stats[c]["n"]) if cls_stats[c]["n"] else None,
+        "avg_kills": round(cls_stats[c]["kills"] / cls_stats[c]["n"], 2) if cls_stats[c]["n"] else None,
+    } for c in CLASSES if cls_stats[c]["n"]]
+
+    return {
+        "matches": matches, "team_games": matches * 2, "skipped": skipped,
+        "by_class_edge": edge_out, "by_count": count_out,
+        "by_class_stats": by_class_stats,
+        "community": _community_class_meta(db, cat) if community else None,
+        "lineups": lineup_out[:12], "yours": yours_out,
+    }

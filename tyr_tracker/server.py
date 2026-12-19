@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, tanks, tips
+from . import __version__, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, narrative, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -97,8 +97,14 @@ def answer(store, path, query, saved=None):
         if found.get("review"):
             found["review"]["thirds_scaled"] = bool(exact)
             found["review"]["advice"] = coaching.advice(store.db, me, found, fit)
-        return {**found, "fit": fit, "breakdown": breakdown,
-                "tips": tips.for_tank(codename), "tips_source": tips.SOURCE}
+        tank_tips = tips.for_tank(codename)
+        out = {**found, "fit": fit, "breakdown": breakdown,
+               "tips": tank_tips, "tips_source": tips.SOURCE}
+        try:
+            out["narrative"] = narrative.build(out, tank_tips)
+        except Exception:  # the written summary is an extra; never let it break the match page
+            out["narrative"] = None
+        return out
     if path == "/api/briefing":
         found = briefing.map_briefing(store.db, me, first("map"), MAP_FIT.get(first("map")), first("tank") or None)
         found["build"] = briefing.build_pick(store, me, first("map"), found["tank"]) if found["tank"] else None
@@ -155,6 +161,8 @@ def answer(store, path, query, saved=None):
         return analytics.activations(store.db, me)
     if path == "/api/map-elevation":
         return analytics.map_elevation(store.db, first("map"))
+    if path == "/api/compositions":
+        return analytics.compositions(store.db, me, community=settings(store)["community"])
     if path == "/api/build-bests":
         days = first("days")
         return analytics.build_bests(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None)

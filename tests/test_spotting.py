@@ -273,6 +273,33 @@ class ExtendedTelemetry(unittest.TestCase):
         # Multi-phase Stealth.End must not be double-counted alongside Stealth.Cast.
         self.assertEqual([(a["key"], a["total"]) for a in got["abilities"]], [("ForcePush.Spawn", 1), ("Stealth.Cast", 1)])
 
+    def test_compositions_class_edge_and_lineups(self):
+        from tyr_tracker import analytics, store
+        s = store.Store(":memory:")
+        self.addCleanup(s.db.close)
+        for sha, mid, win in (("s1", "m1", 0), ("s2", "m2", 1), ("s3", "m3", None)):
+            s.db.execute("INSERT INTO replays (sha256, archive_path, imported_at) VALUES (?, ?, '2026-12-18T12:00:00')", (sha, f"{sha}.replay"))
+            s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, winning_team, warnings) VALUES (?, ?, '2026-12-18T12:00:00', 180, 'Scorch', 'complete', ?, '[]')", (mid, sha, win))
+        # m1: Team 0 (2 Heavy: Slow+Sentinel) beats Team 1 (2 Light: Blink+Stealth)
+        s.db.executemany("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)", [
+            ("m1", "me1", "Ann", 0, "Slow"), ("m1", "a2", "Bo", 0, "Sentinel"),
+            ("m1", "e1", "Cy", 1, "Blink"), ("m1", "e2", "Di", 1, "Stealth"),
+            # m2: Team 1 (1 Heavy + 1 Med) beats Team 0 (2 Light)
+            ("m2", "me1", "Ann", 0, "Blink"), ("m2", "a2", "Bo", 0, "Stealth"),
+            ("m2", "e1", "Cy", 1, "Slow"), ("m2", "e2", "Di", 1, "Ranger"),
+            # m3: unknown winner, still counted in personal ranged() record
+            ("m3", "me1", "Ann", 0, "Slow"), ("m3", "e1", "Cy", 1, "Blink"),
+        ])
+        got = analytics.compositions(s.db, "me1")
+        self.assertEqual((got["matches"], got["team_games"], got["skipped"]), (2, 4, 0))
+        heavy = next(x for x in got["by_class_edge"] if x["class"] == "Heavy")
+        light = next(x for x in got["by_class_edge"] if x["class"] == "Light")
+        self.assertEqual((heavy["wins"], heavy["games"], heavy["rate"]), (2, 2, 1.0))
+        self.assertEqual((light["wins"], light["games"], light["rate"]), (0, 2, 0.0))
+        # Personal record with More Heavy: 1 win + 1 unknown -> ranged games=2, wins=1, unknown=1
+        my_heavy = got["yours"]["Heavy"]["more"]
+        self.assertEqual((my_heavy["games"], my_heavy["wins"], my_heavy["unknown"]), (2, 1, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
