@@ -898,3 +898,81 @@ def collect_telemetry(decoder, state, match, table):
         "dispersion": collect_dispersion(state),
         "game_constants": collect_game_constants(state),
     }
+
+
+# --- Samples: every tank's state every few seconds, for questions across matches ---
+
+SAMPLE_STEP = 2  # seconds between samples
+SAMPLE_COLUMNS = ("t", "x", "y", "hp", "dealt", "taken", "spotted", "fired", "ability", "ally")
+DEATH_SETTLE = 1.5  # seconds after a death that its damage still arrives
+
+
+def _at(points, t, default=None):
+    """The value of the last [(t, value)] change point at or before t."""
+    value = default
+    for point in points:
+        if point[0] > t:
+            break
+        value = point[1]
+    return value
+
+
+def _count_in(times, a, b):
+    return sum(1 for x in times if a < x <= b)
+
+
+def samples(match, stats, step=SAMPLE_STEP):
+    """Player name -> [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally)], one row
+    every `step` seconds of replay time from when the match proper began (or the tank's
+    first sign of life) until the tank died or the replay stopped. Whole numbers only:
+    t in seconds, x and y in decimetres, hp in health points, dealt and taken as running
+    totals, ally in metres to the nearest living teammate whose position is known.
+    x, y and ally are None where the replay has no position (enemies are only sent while
+    the recorder's team can see them, so their routes have gaps); spotted, fired and
+    ability are None for a player the game sends no tags for (the recorder)."""
+    end = match.get("duration_s") or 0
+    if not end:
+        return {}
+    lines = (match.get("telemetry") or {}).get("timelines") or {}
+    died = {}
+    for d in match.get("deaths") or ():
+        died.setdefault(d["victim"], d["t"])
+    begin = match.get("phase_start")
+    rows, where = {}, {}
+    for p in match.get("players") or ():
+        name, track, health = p["name"], p.get("track") or [], p.get("health") or []
+        series = [(t, totals) for t, totals in stats.get(name) or ()]
+        signs = [s[0] for s in (track[:1], health[:1], series[:1]) if s]
+        if not signs:
+            continue
+        first = begin if begin is not None else min(signs)
+        stop = min(died.get(name, end), end)
+        t = math.ceil(first / step) * step
+        line = lines.get(name)
+        out = []
+        while t <= stop:
+            at = _position(track, t)
+            # The last row before a death carries the killing hit, which the totals and
+            # health report a moment after the death itself.
+            read = stop + DEATH_SETTLE if name in died and t + step > stop else t
+            totals = _at(series, read, {} if series else None)
+            spotted = None if line is None else int(any(a <= t < b for a, b in line.get("spotted", ())))
+            out.append([int(t), None if at is None else round(at[0] / 10), None if at is None else round(at[1] / 10),
+                        _at(health, read), None if totals is None else totals.get("damage", 0),
+                        None if totals is None else totals.get("damage_taken", 0), spotted,
+                        None if line is None else _count_in(line.get("reloads", ()), t - step, t),
+                        None if line is None else _count_in(line.get("abilities", ()), t - step, t), None])
+            if at is not None:
+                where.setdefault(int(t), []).append((p.get("team"), name, at))
+            t += step
+        if out:
+            rows[name] = out
+    for name, out in rows.items():
+        for row in out:
+            here = [w for w in where.get(row[0], ()) if w[1] == name]
+            if not here:
+                continue
+            team, _, (x, y) = here[0]
+            gaps = [math.hypot(x - ox, y - oy) for tm, other, (ox, oy) in where[row[0]] if other != name and tm == team and team is not None]
+            row[9] = round(min(gaps) / 100) if gaps else None
+    return {name: [tuple(r) for r in out] for name, out in rows.items()}

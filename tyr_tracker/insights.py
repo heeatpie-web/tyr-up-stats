@@ -260,3 +260,234 @@ def everything(db, me):
          "keystones": keystones(db, me, games), "habits": habits(db, me, games)}
     o["findings"] = findings(o)
     return o
+
+
+# --- Across matches: every tank in your replays, from store.match_samples ---------------
+# Each of your replays records all 16 players, so the other 15 show how winners and losers
+# of each tank play. Only matches with a known winner (match_winner) split them; a match
+# always has as many winners as losers, so the comparison is balanced even though your own
+# results are not all known. Routes and tags are complete only for the recorder's team
+# (enemies are sent while seen), so position, spotting and ability figures use that side.
+# Running damage totals and deaths are sent for everyone.
+
+CROSS_MIN = 6       # player-games on each side before a comparison shows at all
+CROSS_SOLID = 15    # below this on either side the page marks it as thin
+NEAR_M, CLOSE_M = 120, 60   # metres to the nearest teammate: within reach, close
+PHASES = (("early", "Opening 1:30", 0, 90), ("mid", "1:30 to 3:00", 90, 180), ("late", "After 3:00", 180, None))
+REACT_S = 6         # an ability used this soon after taking damage counts as a reaction
+_cross_cache = {}
+
+METRICS = {  # key: (label, unit, which way winners lean is "better" for advice, scope)
+    "near_share": ("Time within 120 m of a teammate", "share", "higher", "team"),
+    "ally_m": ("Middle distance to the nearest teammate", "m", "lower", "team"),
+    "spotted_share": ("Time spotted by the enemy", "share", "lower", "team"),
+    "first_damage_s": ("First damage dealt", "clock", None, "all"),
+    "dpm_early": ("Damage a minute, opening 1:30", "num", "higher", "all"),
+    "dpm_mid": ("Damage a minute, 1:30 to 3:00", "num", "higher", "all"),
+    "dpm_late": ("Damage a minute, after 3:00", "num", "higher", "all"),
+    "taken_pm": ("Damage taken a minute", "num", "lower", "all"),
+    "died_early": ("Destroyed in the opening 1:30", "share", "lower", "all"),
+    "react_share": ("Abilities used within 6 s of taking damage", "share", None, "team"),
+}
+
+
+def _spread(values):
+    """Median and middle half (25th to 75th percentile) of a list, with n."""
+    v = sorted(x for x in values if x is not None)
+    if not v:
+        return {"n": 0, "mid": None, "low": None, "high": None}
+    at = lambda q: v[min(len(v) - 1, int(q * (len(v) - 1) + 0.5))]
+    return {"n": len(v), "mid": at(0.5), "low": at(0.25), "high": at(0.75)}
+
+
+def _share(flags):
+    flags = [f for f in flags if f is not None]
+    return {"n": len(flags), "mid": sum(flags) / len(flags) if flags else None, "low": None, "high": None}
+
+
+def _pooled(pairs):
+    """(hits, tries) per game -> the share over every try; n counts games."""
+    pairs = [p for p in pairs if p]
+    tries = sum(t for _, t in pairs)
+    return {"n": len(pairs), "mid": sum(h for h, _ in pairs) / tries if tries else None, "low": None, "high": None, "tries": tries}
+
+
+def _window(rows, a, b):
+    """Change in a running total per minute between a and b seconds into the match, and
+    the seconds that rests on. rows: [(rel t, value)], value None when unknown."""
+    inside = [r for r in rows if r[0] >= a and (b is None or r[0] < b) and r[1] is not None]
+    if len(inside) < 2:
+        return None, 0
+    before = [r for r in rows if r[0] < a and r[1] is not None]
+    start = before[-1] if before else inside[0]
+    span = inside[-1][0] - start[0]
+    return (60 * (inside[-1][1] - start[1]) / span if span > 0 else None), span
+
+
+def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
+    """One player's figures for one match from their samples:
+    rows [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally)] in time order.
+    Position, spotting and ability figures only when full_side (the recorder's team)."""
+    if not rows:
+        return None
+    ps = phase_start or 0
+    rel = lambda t: t - ps
+    out = {"seconds": rows[-1][0] - rows[0][0]}
+    allies = [r[9] for r in rows if r[9] is not None] if full_side else []
+    out["near_share"] = sum(a <= NEAR_M for a in allies) / len(allies) if len(allies) >= 15 else None
+    out["ally_m"] = _spread(allies)["mid"] if len(allies) >= 15 else None
+    spots = [r[6] for r in rows if r[6] is not None] if full_side else []
+    out["spotted_share"] = sum(spots) / len(spots) if len(spots) >= 15 else None
+    hit = next((r for r in rows if r[4]), None)
+    out["first_damage_s"] = round(rel(hit[0])) if hit else None
+    dealt = [(rel(r[0]), r[4]) for r in rows]
+    for key, _, a, b in PHASES:
+        value, span = _window(dealt, a, b)
+        out[f"dpm_{key}"] = round(value) if value is not None and span >= 30 else None
+    taken, span = _window([(rel(r[0]), r[5]) for r in rows], 0, None)
+    out["taken_pm"] = round(taken) if taken is not None and span >= 30 else None
+    seen_to = rel(rows[-1][0])
+    out["died_early"] = (True if died_at is not None and rel(died_at) < 90 else False if seen_to >= 90 or died_at is not None else None)
+    # Exposure: seconds isolated / close / between, and the state the tank died in.
+    step = max(1, rows[1][0] - rows[0][0]) if len(rows) > 1 else 2
+    out["exposure"] = {"isolated": 0, "close": 0, "between": 0}
+    for a in allies:
+        out["exposure"]["isolated" if a > NEAR_M else "close" if a <= CLOSE_M else "between"] += step
+    last = next((r for r in reversed(rows) if r[9] is not None), None) if full_side else None
+    out["died_state"] = (None if died_at is None or last is None or died_at - last[0] > 2 * step
+                         else "isolated" if last[9] > NEAR_M else "close" if last[9] <= CLOSE_M else "between")
+    uses = [i for i, r in enumerate(rows) if r[8]] if full_side else []
+    reacted = [any((rows[j][5] or 0) > (rows[j - 1][5] or 0) for j in range(max(1, i - REACT_S // step), i + 1)) for i in uses]
+    out["react_share"] = (sum(reacted), len(reacted)) if reacted else None  # pooled across games
+    return out
+
+
+def _version(db):
+    db_file = db.execute("PRAGMA database_list").fetchone()["file"]
+    return (db_file or id(db),) + tuple(
+        db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM sample_keys").fetchone()) + tuple(
+        db.execute("SELECT COUNT(*), COALESCE(SUM(winner), -1) FROM match_winner").fetchone())
+
+
+def cross_rows(db):
+    """Every player-game with samples: [{match_id, name, team, tank, steam_id, map, won,
+    full_side, full_length, metrics}]. won is None when the match winner isn't known.
+    Cached until the samples or results change."""
+    version = _version(db)
+    if _cross_cache.get("version") == version:
+        return _cross_cache["rows"]
+    died = {(r["match_id"], r["victim"]): r["t"] for r in db.execute(
+        "SELECT match_id, victim, MIN(t) AS t FROM deaths GROUP BY match_id, victim")}
+    samples = {}
+    for r in db.execute("SELECT key, t, x, y, hp, dealt, taken, spotted, fired, ability, ally FROM match_samples ORDER BY key, t"):
+        samples.setdefault(r[0], []).append(tuple(r)[1:])
+    out = []
+    for r in db.execute(
+            "SELECT k.id, k.match_id, k.name, p.team, p.tank, p.steam_id, m.map, m.status, w.winner,"
+            " json_extract(e.data, '$.phase_start') AS ps, json_extract(e.data, '$.recorder') AS recorder,"
+            " (SELECT q.team FROM match_players q WHERE q.match_id = k.match_id AND q.name = json_extract(e.data, '$.recorder')) AS rec_team"
+            " FROM sample_keys k JOIN matches m USING (match_id) JOIN match_players p ON p.match_id = k.match_id AND p.name = k.name"
+            " LEFT JOIN match_winner w ON w.match_id = k.match_id LEFT JOIN match_extra e ON e.match_id = k.match_id"
+            f" WHERE {analytics.REAL_MATCH}"):
+        full_side = r["rec_team"] is not None and r["team"] == r["rec_team"]
+        metrics = player_metrics(samples.get(r["id"], []), r["ps"], died.get((r["match_id"], r["name"])), full_side)
+        if not metrics:
+            continue
+        won = None if r["winner"] is None or r["team"] is None else r["winner"] == r["team"]
+        out.append({"match_id": r["match_id"], "name": r["name"], "team": r["team"], "tank": r["tank"], "steam_id": r["steam_id"],
+                    "map": r["map"], "won": won, "full_side": full_side, "full_length": r["status"] == "complete",
+                    "recorder": r["name"] == r["recorder"], "metrics": metrics})
+    _cross_cache.update(version=version, rows=out)
+    return out
+
+
+def _compare(rows, key, mine=()):
+    kind = METRICS[key][1]
+    pick = _share if key == "died_early" else _pooled if key == "react_share" else _spread
+    winners = pick([r["metrics"].get(key) for r in rows if r["won"] is True])
+    losers = pick([r["metrics"].get(key) for r in rows if r["won"] is False])
+    you = pick([r["metrics"].get(key) for r in mine])
+    label, unit, better, scope = METRICS[key]
+    shown = winners["n"] >= CROSS_MIN and losers["n"] >= CROSS_MIN
+    return {"key": key, "label": label, "unit": unit if kind != "share" else "share", "better": better, "players": scope,
+            "winners": winners, "losers": losers, "you": you, "shown": shown,
+            "thin": shown and min(winners["n"], losers["n"]) < CROSS_SOLID}
+
+
+def _others(rows, me):
+    return [r for r in rows if not (me and r["steam_id"] == me)]
+
+
+def isolation(rows):
+    """How often tanks were destroyed per minute spent isolated, between, or close to a
+    teammate (recorder's team only, where every position is known)."""
+    out = {}
+    for state in ("close", "between", "isolated"):
+        seconds = sum(r["metrics"]["exposure"][state] for r in rows if r["full_side"])
+        deaths = sum(r["metrics"]["died_state"] == state for r in rows if r["full_side"])
+        out[state] = {"minutes": round(seconds / 60, 1), "deaths": deaths,
+                      "per_10_min": round(10 * deaths * 60 / seconds, 2) if seconds else None}
+    return out
+
+
+def cross_match(db, me):
+    """Winners against losers of the same tank across your replays, and you against the
+    winners of your tanks. Every figure carries n; comparisons under CROSS_MIN per side
+    are marked not shown."""
+    rows = cross_rows(db)
+    others, mine = _others(rows, me), [r for r in rows if me and r["steam_id"] == me]
+    decided = [r for r in others if r["won"] is not None]
+    overall = [_compare(decided if METRICS[k][3] == "all" else [r for r in decided if r["full_side"]], k,
+                        mine if METRICS[k][3] == "all" else [r for r in mine if r["full_side"]]) for k in METRICS]
+    tanks_played = {}
+    for r in mine:
+        tanks_played.setdefault(r["tank"], []).append(r)
+    by_tank = [{"tank": tank, "tank_name": tanks.display_name(tank), "games": len(own),
+                "reference": sum(r["tank"] == tank for r in decided), "metrics": tank_compare(db, me, tank)}
+               for tank, own in sorted(tanks_played.items(), key=lambda kv: -len(kv[1])) if tank]
+    return {"player_games": len(others), "decided": len(decided), "matches": len({r["match_id"] for r in rows}),
+            "decided_matches": len({r["match_id"] for r in decided}), "your_games": len(mine),
+            "min": CROSS_MIN, "solid": CROSS_SOLID, "overall": overall, "by_tank": by_tank,
+            "isolation": isolation(others), "your_isolation": isolation(mine), "early_leaves": early_leaves(db, me)}
+
+
+def _tank_class(tank):
+    from .gamedata import catalog
+    return (catalog()["tanks"].get(tank) or {}).get("class")
+
+
+def tank_compare(db, me, tank, map_name=None):
+    """Each figure for one tank, compared within the narrowest group that has CROSS_MIN
+    player-games on each side: this tank on map_name, this tank on every map, then every
+    tank of its class. Your own figures are always from this tank (on that map for the
+    first group). Only shown comparisons, each with its scope."""
+    rows = cross_rows(db)
+    decided = [r for r in _others(rows, me) if r["won"] is not None]
+    mine = [r for r in rows if me and r["steam_id"] == me and r["tank"] == tank]
+    kind, name = _tank_class(tank), tanks.display_name(tank) or tank
+    scopes = ([(f"{name} on {map_name}", lambda r: r["tank"] == tank and r["map"] == map_name, True)] if map_name else []) + [
+        (name, lambda r: r["tank"] == tank, False)] + ([(f"{kind.lower()} tanks", lambda r: _tank_class(r["tank"]) == kind, False)] if kind else [])
+    out = []
+    for key in METRICS:
+        team = METRICS[key][3] == "team"
+        for scope, fits, on_map in scopes:
+            pool = [r for r in decided if fits(r) and (r["full_side"] or not team)]
+            own = [r for r in mine if (not on_map or r["map"] == map_name) and (r["full_side"] or not team)]
+            found = _compare(pool, key, own)
+            if found["shown"]:
+                out.append({**found, "scope": scope, "map": map_name if on_map else None})
+                break
+    return out
+
+
+def early_leaves(db, me):
+    """Your replays that stopped before the scoreboard, and how many of those have no
+    result at all (no winner in the replay, the Battles page or the log)."""
+    if not me:
+        return {"replays": 0, "stopped": 0, "no_result": 0}
+    row = db.execute(
+        "SELECT COUNT(*) AS replays, SUM(m.status = 'no_scoreboard') AS stopped,"
+        " SUM(m.status = 'no_scoreboard' AND w.winner IS NULL) AS no_result"
+        " FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
+        f" LEFT JOIN match_winner w ON w.match_id = m.match_id WHERE {analytics.REAL_MATCH}", (me,)).fetchone()
+    return {"replays": row["replays"] or 0, "stopped": row["stopped"] or 0, "no_result": row["no_result"] or 0}

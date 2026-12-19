@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS hud_reads (at TEXT PRIMARY KEY, slots TEXT NOT NULL);
 -- team had left, and when the match proper began (see extract.py).
 CREATE TABLE IF NOT EXISTS match_extra (
   match_id TEXT PRIMARY KEY REFERENCES matches(match_id) ON DELETE CASCADE, data TEXT NOT NULL);
+-- Every tank every few seconds from the replay (detail.samples), so questions across
+-- matches need no replay decoding. One sample_keys row per player in a match keeps the
+-- long match id out of each sample. Whole numbers: t seconds into the replay, x and y in
+-- decimetres, hp, running damage dealt and taken, spotted 0/1, shells fired and abilities
+-- used since the last sample, ally metres to the nearest teammate. NULL = not in the replay.
+CREATE TABLE IF NOT EXISTS sample_keys (
+  id INTEGER PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+  name TEXT NOT NULL, UNIQUE (match_id, name));
+CREATE TABLE IF NOT EXISTS match_samples (
+  key INTEGER NOT NULL REFERENCES sample_keys(id) ON DELETE CASCADE, t INTEGER NOT NULL,
+  x INTEGER, y INTEGER, hp INTEGER, dealt INTEGER, taken INTEGER, spotted INTEGER,
+  fired INTEGER, ability INTEGER, ally INTEGER, PRIMARY KEY (key, t)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 CREATE INDEX IF NOT EXISTS players_by_tank ON match_players(tank);
@@ -69,7 +81,7 @@ CREATE INDEX IF NOT EXISTS log_matches_by_steam ON log_matches(steam_id, started
 MATCH = ("started_at", "duration_s", "game_version", "map", "mode", "winning_team", "status")
 PLAYER = ("name", "steam_id", "clan", "team", "party_id", "tank", "main_talent",
           "kills", "damage", "blocked", "assist", "damage_taken")
-EXTRA = ("loadout", "my_stats", "team_alive", "phase_start", "telemetry")
+EXTRA = ("loadout", "my_stats", "team_alive", "phase_start", "telemetry", "recorder")
 
 
 # Matches that count as played: the same rule as analytics.my_games.
@@ -203,6 +215,10 @@ class Store:
         self.db.executemany("INSERT INTO timelines VALUES (?,?,?,?)", [
             (key, p["name"], json.dumps(p["health"]), json.dumps(p["track"])) for p in match["players"]
             if p.get("health") or p.get("track")])
+        for name, rows in (match.get("samples") or {}).items():
+            sample_key = self.db.execute("INSERT INTO sample_keys (match_id, name) VALUES (?,?)", (key, name)).lastrowid
+            self.db.executemany("INSERT INTO match_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                [(sample_key, *row) for row in rows])
 
     def save_skipped(self, sha, archive_path, version, match_id):
         """A replay read no further because a fuller one of the same match is saved."""

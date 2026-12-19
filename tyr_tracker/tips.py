@@ -2,6 +2,10 @@
 share-your-build forum (read December 2026). Ideas only: no names, no quotes.
 Keys are the game's codenames, as in tanks.py."""
 
+import sqlite3
+
+from . import insights, tanks
+
 SOURCE = "Reworded from build posts in the Tyr Discord, December 2026. Community advice, not checked against your matches."
 
 TIPS = {
@@ -127,3 +131,111 @@ GENERAL = [
 
 def for_tank(codename):
     return TIPS.get(codename, [])
+
+
+# --- Tips from your own replays -------------------------------------------------------
+# Built from insights.cross_match: the other players in your replays, winners against
+# losers of the same tank, and you against those winners. A tip needs CROSS_MIN player-games
+# on each side, winners and losers that really differ, and you on the losers' side of the
+# winners' middle half. Each says what it rests on.
+
+DYNAMIC_SOURCE = ("From the other players in your own replays: the middle half of the winners on that tank, "
+                  "against your own matches. Patterns, not proof of cause.")
+
+
+def _fmt(value, unit):
+    if value is None:
+        return "?"
+    if unit == "share":
+        return f"{round(value * 100)}%"
+    if unit == "clock":
+        return f"{int(value // 60)}:{int(value % 60):02d}"
+    if unit == "m":
+        return f"{round(value)} m"
+    return f"{round(value):,}"
+
+
+def _range(s, unit):
+    if s["low"] is None or s["high"] is None or _fmt(s["low"], unit) == _fmt(s["high"], unit):
+        return _fmt(s["mid"], unit)
+    return f"{_fmt(s['low'], unit)}–{_fmt(s['high'], unit)}"
+
+
+def _apart(m):
+    """Winners and losers differ enough to be worth a sentence."""
+    w, l = m["winners"]["mid"], m["losers"]["mid"]
+    if w is None or l is None:
+        return False
+    if m["unit"] == "share":
+        return abs(w - l) >= 0.08
+    return abs(w - l) >= 0.15 * max(abs(w), abs(l), 1)
+
+
+def comparison_tip(m, tank_name):
+    """One sentence for one comparison from insights.tank_compare, or None when it doesn't
+    support advice: too few games, winners and losers alike, the data running against the
+    usual advice, or you already inside the winners' middle half."""
+    w, you, unit = m["winners"], m["you"], m["unit"]
+    if not m["shown"] or m["better"] is None or not _apart(m) or you["n"] < 3 or you["mid"] is None:
+        return None
+    leans_up = w["mid"] > m["losers"]["mid"]
+    if leans_up != (m["better"] == "higher"):
+        return None
+    edge = w["mid"] if w["low"] is None else w["low"] if leans_up else w["high"]
+    if you["mid"] >= edge if leans_up else you["mid"] <= edge:
+        return None
+    winners = f"{_range(w, unit)} (middle half of {w['n']})" if w["low"] is not None else f"{_fmt(w['mid'], unit)} (n={w['n']})"
+    return {"kind": m["key"], "tone": "info" if m["thin"] else "warn", "n": min(w["n"], m["losers"]["n"]), "thin": m["thin"],
+            "text": f"{m['label']}: winners on {m['scope']} in your replays {winners}, losers {_fmt(m['losers']['mid'], unit)} "
+                    f"(n={m['losers']['n']}). You on {tank_name}: {_fmt(you['mid'], unit)} over {you['n']} games."}
+
+
+def leave_tip(leaves):
+    stopped, total = leaves.get("stopped", 0), leaves.get("replays", 0)
+    if not total or stopped < 2 or stopped / total < 0.1:
+        return None
+    lost = leaves.get("no_result", 0)
+    return {"kind": "leave", "tone": "warn", "n": total, "thin": False,
+            "text": f"{stopped} of your {total} replays stopped before the scoreboard"
+                    f"{f', and {lost} of those have no result at all' if lost else ''}. "
+                    "After you're destroyed, stay (or spectate) until the scoreboard: the replay then records the result, "
+                    "the full stats and the rest of the match for every tank."}
+
+
+def isolation_tip(iso, mine):
+    close, far = iso.get("close") or {}, iso.get("isolated") or {}
+    if not close.get("per_10_min") or far.get("per_10_min") is None or close["deaths"] + far["deaths"] < 10:
+        return None
+    if far["minutes"] < 10 or close["minutes"] < 10 or far["per_10_min"] < 1.3 * close["per_10_min"]:
+        return None
+    you = mine.get("isolated") or {}
+    total = sum((mine.get(k) or {}).get("minutes", 0) for k in ("close", "between", "isolated"))
+    yours = f" You spent {round(100 * you['minutes'] / total)}% of your recorded time over {NEAR_TEXT}." if total >= 5 else ""
+    return {"kind": "isolation", "tone": "info", "n": close["deaths"] + far["deaths"], "thin": False,
+            "text": f"In your replays, tanks over {NEAR_TEXT} from a teammate were destroyed {far['per_10_min']:g} times per 10 minutes there, "
+                    f"against {close['per_10_min']:g} within 60 m ({far['minutes']:g} and {close['minutes']:g} tank-minutes).{yours}"}
+
+
+NEAR_TEXT = "120 m"
+
+
+def dynamic(db, me, tank=None, map_name=None, limit=6):
+    """Tips from your replays: [{kind, tone, text, n, thin}]. With a tank, only that tank's
+    comparisons (on map_name when it has enough data there)."""
+    try:
+        cross = insights.cross_match(db, me)
+    except sqlite3.OperationalError:  # the database is busy being rebuilt
+        return []
+    out = []
+    leave = leave_tip(cross["early_leaves"])
+    if leave:
+        out.append(leave)
+    if tank:
+        out += [t for t in (comparison_tip(m, tanks.display_name(tank) or tank) for m in insights.tank_compare(db, me, tank, map_name)) if t]
+    else:
+        for entry in cross["by_tank"]:
+            out += [t for t in (comparison_tip(m, entry["tank_name"]) for m in entry["metrics"]) if t]
+    iso = isolation_tip(cross["isolation"], cross["your_isolation"])
+    if iso:
+        out.append(iso)
+    return out[:limit]

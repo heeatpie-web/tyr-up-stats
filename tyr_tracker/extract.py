@@ -9,7 +9,7 @@ from pathlib import Path
 from . import detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 9
+EXTRACTOR_VERSION = 10
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -88,6 +88,13 @@ def extract(path):
     match["loadout"] = loadout.collect(state, match["players"])
     mine = stats.get(match["loadout"]["player"], []) if match["loadout"] else []
     match["my_stats"] = [{"t": t, **totals} for t, totals in detail.downsample(mine)]
+    # Every tank every few seconds (store.match_samples), and whose replay it is: only the
+    # recorder's team is sent all the time, so routes and tags are complete for that side.
+    match["samples"] = detail.samples(match, stats)
+    actor = loadout.recorder(state)
+    match["recorder"] = next((rec.get("name") for rec in state.player_identity.values()
+                              if actor is not None and rec.get("actorGuid") == actor
+                              and rec.get("class") == detail.PLAYER_STATE), None)
     lost = sum(d["x"] is None for d in match["deaths"])
     if lost:
         match["warnings"].append(f"no map position for {lost} of {len(match['deaths'])} deaths")

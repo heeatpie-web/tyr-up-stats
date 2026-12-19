@@ -1,0 +1,35 @@
+/* Winners against losers rows (web/spread.js) and tips from your replays. */
+.spreads { display: grid; container-type: inline-size; }
+.spread-row { display: grid; grid-template-columns: minmax(110px, 190px) minmax(140px, 1fr) 58px; gap: 12px; align-items: center; padding: 5px 8px; margin: 0 -8px; border-radius: 8px; }
+.spread-row + .spread-row { box-shadow: 0 -1px 0 var(--hair); }
+.spread-row:hover, .spread-row:focus-visible { background: var(--raise); }
+.spread-row.is-few { opacity: .62; }
+.sp-mid { display: grid; gap: 1px; min-width: 0; }
+.sp-track { position: relative; height: 18px; display: block; }
+.sp-cap { color: var(--dim); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-track::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 4px; border-radius: 2px; background: var(--grid); }
+.sp-band { position: absolute; top: 4px; height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--win), transparent 55%); min-width: 3px; }
+.sp-win { position: absolute; top: 2px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--win); }
+.sp-loss { position: absolute; top: 4px; width: 9px; height: 9px; margin-left: -4.5px; transform: rotate(45deg); background: var(--loss); box-shadow: 0 0 0 1.5px var(--surface); }
+.sp-you { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--me); box-shadow: 0 0 0 2px var(--surface); }
+.sp-value { text-align: right; white-space: nowrap; }
+.sp-value b { font: 650 14px var(--display); font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+.sp-key i { width: 10px; height: 10px; }
+.sp-key .k-band { width: 18px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--win), transparent 55%); }
+.sp-key .k-win { width: 3px; height: 12px; border-radius: 2px; background: var(--win); }
+.sp-key .k-loss { width: 8px; height: 8px; transform: rotate(45deg); background: var(--loss); }
+.sp-key .k-you { border-radius: 50%; background: var(--me); }
+.dyn-tips li.is-few { opacity: .7; }
+.spreads + .dyn-tips { margin-top: 10px; }
+.cross-tiles { margin-bottom: 14px; }
+.cross-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 8px 32px; align-items: start; }
+.cross-split h3 { margin: 6px 0 4px; font-size: 13px; color: var(--soft); }
+/* In a narrow column (the match page's side cards): name and value on one line, the track under them. */
+@container (max-width: 440px) {
+  .spread-row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; }
+  .spread-row .sp-mid { grid-column: 1 / -1; grid-row: 2; }
+  .spread-row .sp-value { grid-column: 2; grid-row: 1; align-self: start; }
+  .spread-row .rr-label { display: flex; flex-wrap: wrap; column-gap: 8px; align-items: baseline; }
+  .spread-row .rr-label > span { overflow-wrap: break-word; }
+}
+.spread-row .rr-label > span { font-size: 13px; }

@@ -432,6 +432,7 @@ export default async function match(id) {
         { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe, 'Every hit as a list')) : null,
     fightsCard,
     telemetryCard(tel, m.players, me, end),
+    winnersCard(m.match_id),
     m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}` }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
   ].filter(Boolean);
 
@@ -643,4 +644,19 @@ function adviceCard(advice) {
   const glyph = { good: '▲', warn: '!', info: '●' };
   return card({ eyebrow: 'Next time', title: 'What to do next time' },
     el('ul', { class: 'advice' }, advice.map(a => el('li', { class: `tone-${a.tone ?? 'info'}` }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, glyph[a.tone] ?? '●'), el('span', {}, a.text)))));
+}
+// This match against winners of your tank in your other replays, plus tips from your
+// replays. Filled when /api/match-compare answers; stays hidden when it has nothing.
+function winnersCard(id) {
+  const body = el('div', {}), box = card({ eyebrow: 'Your replays', title: 'Against winners on your tank' }, body);
+  box.hidden = true;
+  Promise.all([get('/api/match-compare', { id }), import('../spread.js')]).then(([x, { spreadRows, spreadKey, tipList }]) => {
+    const rows = x?.compare?.rows ?? [], tips = x?.tips ?? [];
+    if (!rows.length && !tips.length) return;
+    body.append(...[rows.length ? el('p', { class: 'summary' }, `This match against the middle half of winners on ${x.compare.tank} (or its class, where noted) in your replays. Faded rows rest on few games.`) : null,
+      rows.length ? spreadKey('You, this match') : null, spreadRows(rows, { you: 'You, this match' }), tipList(tips),
+      note(x.tips_source)].filter(Boolean));
+    box.hidden = false;
+  }).catch(() => {});
+  return box;
 }

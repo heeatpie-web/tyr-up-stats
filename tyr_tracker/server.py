@@ -136,6 +136,17 @@ def answer(store, path, query, saved=None):
         return health(store, saved)
     if path == "/api/insights":
         return insights.everything(store.db, me) if me else None
+    if path == "/api/cross":  # every tank in your replays: winners against losers, and you
+        return {**insights.cross_match(store.db, me), "tips": tips.dynamic(store.db, me), "tips_source": tips.DYNAMIC_SOURCE} if me else None
+    if path == "/api/match-compare":
+        row = store.db.execute("SELECT p.tank, m.map FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
+                               " WHERE m.match_id = ?", (me, first("id"))).fetchone() if me else None
+        if not row:
+            return None
+        return {"compare": coaching.match_compare(store.db, me, first("id")), "tips": tips.dynamic(store.db, me, row["tank"], row["map"]),
+                "tips_source": tips.DYNAMIC_SOURCE}
+    if path == "/api/tips":  # tips from your replays for one tank, on one map when it has enough data
+        return {"tips": tips.dynamic(store.db, me, first("tank") or None, first("map") or None) if me else [], "tips_source": tips.DYNAMIC_SOURCE}
     if path == "/api/my-builds":
         return analytics.my_builds(store, me)
     if path == "/api/replay-builds":

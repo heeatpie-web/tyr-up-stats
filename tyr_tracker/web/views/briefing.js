@@ -45,9 +45,20 @@ export default async function briefing({ map, tank } = {}) {
         el('div', { class: 'eyebrow sub' }, 'Killed by'),
         hbars(b.killers.slice(0, 6).map(([t, n]) => ({ label: t, value: n, text: String(n), cls: 'enemy' })), { empty: 'Nobody has killed you here yet.' })),
       b.tank ? card({ eyebrow: 'Tips', title: `Playing ${b.tank_name}`, cls: 'span-2' },
-        b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
+        replayTips(map, b.tank), b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
     draw];
 }
 
 // The briefing's lines say "60% adjusted"; say what that means instead.
 const plain = text => String(text).replace(/(\d+%) adjusted/g, '$1 after allowing for few games');
+// Tips from your own replays for this tank (and map, where it has enough data), above the
+// community tips. Filled when /api/tips answers; nothing shows when there are none.
+function replayTips(map, tank) {
+  const box = el('div', { hidden: true, style: 'margin-bottom:14px' });
+  Promise.all([get('/api/tips', { tank, map }), import('../spread.js')]).then(([x, { tipList }]) => {
+    if (!x?.tips?.length) return;
+    box.append(el('div', { class: 'eyebrow sub' }, 'From your replays'), tipList(x.tips), note(x.tips_source), el('div', { class: 'eyebrow sub' }, 'From the community'));
+    box.hidden = false;
+  }).catch(() => {});
+  return box;
+}

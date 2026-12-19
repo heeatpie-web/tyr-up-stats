@@ -1,6 +1,6 @@
 """After one match: what to do next time, from this match compared with your own
 replays. Each line says what it rests on, and a weak pattern says nothing."""
-from . import analytics, cockpit
+from . import analytics, cockpit, insights, tanks
 from .analytics import square
 
 ENOUGH_MIN = 3  # minutes of tank time in a square before it counts as known ground
@@ -232,3 +232,24 @@ def death_summary(db, me, tank=None, result=None):
             "by_killer": [{"tank": k, "name": k, "deaths": v} for k, v in sorted(killers.items(), key=lambda kv: -kv[1])],
             "by_gap": [{"name": k, "deaths": v} for k, v in gaps.items()] if gap_values else None,
             "avg_gap_m": round(sum(gap_values) / len(gap_values)) if gap_values else None}
+
+
+def match_compare(db, me, match_id):
+    """Your figures in one match against the winners of the same tank in your replays
+    (insights.tank_compare picks the group: this tank on this map, this tank, or its
+    class): {tank, rows}. Each row: {key, label, unit, better, scope, you, winners, losers,
+    side, thin}; side says whether you were below, inside or above the winners' middle half."""
+    rows = insights.cross_rows(db)
+    mine = next((r for r in rows if r["match_id"] == match_id and me and r["steam_id"] == me), None)
+    if not mine or not mine["tank"]:
+        return None
+    out = []
+    for m in insights.tank_compare(db, me, mine["tank"], mine["map"]):
+        value = mine["metrics"].get(m["key"])
+        w = m["winners"]
+        if value is None or w["low"] is None:  # shares pooled over games have no per-match range
+            continue
+        side = "below" if value < w["low"] else "above" if value > w["high"] else "inside"
+        out.append({**{k: m[k] for k in ("key", "label", "unit", "better", "scope", "winners", "losers", "thin")},
+                    "you": value, "side": side})
+    return {"tank": tanks.display_name(mine["tank"]), "map": mine["map"], "rows": out}

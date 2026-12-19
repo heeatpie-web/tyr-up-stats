@@ -2,6 +2,7 @@
 import { el, get, state, getCommunity, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
+import { spreadRows, spreadKey, tipList } from '../spread.js';
 
 const LABELS = { tilt: 'After a loss', sessions: 'Through a session', squad: 'Squad or solo', alone: 'Dying alone', first: 'First kill', threat: 'Biggest threat', nemesis: 'Nemesis', keystone: 'Main talent matchup' };
 const TONES = { tilt: 'warn', alone: 'warn', threat: 'warn', nemesis: 'warn', squad: 'good', first: 'info', sessions: 'info', keystone: 'info' };
@@ -9,7 +10,7 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default async function insights() {
-  const [o, c, community] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity()]);
+  const [o, c, community, cross] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(), get('/api/cross').catch(() => null)]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
   const rows = list => list.map(([label, r, sub]) => ({ label, r, sub }));
@@ -83,7 +84,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, crossCard(cross), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function whenSummary(grid, base) {
@@ -121,4 +122,29 @@ function versus(community) {
       { head: 'TyrStats', num: true, cell: x => pct(x.o.win_rate) }, { head: 'Their games', num: true, cell: x => num(x.o.games) }, { head: 'Difference', num: true, cell: x => pointsText(x.diff) }], mine)]
     : empty('No tank with 3 games yet.'),
   el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)'));
+}
+
+// Every tank in your replays: the other 15 players' winners against losers, and you
+// against winners of your tanks (from match samples). Thin groups are faded, and
+// groups under the minimum on either side never reach the page.
+function crossCard(x) {
+  if (!x || !x.decided) return null;
+  const shown = list => list.filter(m => m.shown && (m.winners.mid != null));
+  // Your tanks with 3+ games, only the figures your own replays have (not your spotting or abilities).
+  const overall = shown(x.overall), mine = x.by_tank.filter(t => t.games >= 3).map(t => ({ ...t, metrics: shown(t.metrics).filter(m => m.you?.mid != null) })).filter(t => t.metrics.length).slice(0, 3);
+  const iso = x.isolation, you = x.your_isolation, states = [['close', 'Within 60 m'], ['between', '60–120 m'], ['isolated', 'Over 120 m']];
+  const isoRows = states.filter(([k]) => iso[k].per_10_min != null).map(([k, label]) => ({ label, value: iso[k].per_10_min, text: `${iso[k].per_10_min} · n=${iso[k].deaths}`, cls: k === 'isolated' ? 'loss' : 'win',
+    tip: [label, `${iso[k].deaths} destroyed over ${num(iso[k].minutes)} tank-minutes`, you[k].minutes ? `You: ${you[k].deaths} over ${num(you[k].minutes)} min` : 'You: no time here'] }));
+  const cells = [
+    overall.length ? el('div', {}, el('h3', {}, 'Every tank'), spreadRows(overall, { you: 'You, all tanks' })) : null,
+    ...mine.map(t => el('div', {}, el('h3', {}, `${t.tank_name} (${games(t.games)} of yours)`), spreadRows(t.metrics, { you: `You on ${t.tank_name}` }))),
+    isoRows.length ? el('div', {}, el('h3', {}, 'Destroyed per 10 minutes, by distance to a teammate'), hbars(isoRows),
+      note('Your team\'s tanks only: the replay sends their position all match. Deaths count where the tank was when destroyed.')) : null,
+  ].filter(Boolean);
+  if (!cells.length && !x.tips?.length) return null;
+  return card({ eyebrow: 'Your replays', title: 'Winners against losers', cls: 'span-2',
+    summary: `From the other players in your replays: ${num(x.decided)} player-games in ${plural(x.decided_matches, 'match', 'matches')} with a known winner. Each figure needs ${x.min} player-games on each side; under ${x.solid} it's faded. Patterns, not proof of cause.` },
+  x.tips?.length ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Tips from your replays')), tipList(x.tips)] : null,
+  cells.length ? [el('div', { class: 'sub-head', style: 'margin-top:16px' }, spreadKey()), el('div', { class: 'cross-split' }, cells)] : null,
+  note('Position, spotting and ability figures use your own team, the side the replay sends in full; damage and deaths use all 16 players. Phases count from when the match began. Your spotting and ability timing aren\'t in your own replays, so they show only for others.'));
 }
