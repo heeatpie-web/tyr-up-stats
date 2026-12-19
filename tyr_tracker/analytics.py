@@ -599,3 +599,148 @@ def local_meta(db, version=""):
                        + (" AND m.game_version = ?" if chosen is not None else ""), (chosen,) if chosen is not None else ()).fetchone()
     return {"updates": updates, "current": current, "version": chosen, "label": picked["label"] if picked else "All updates",
             "matches": count["n"] or 0, "scored_matches": count["full"] or 0, "min_games": MIN_META, "tanks": rows}
+
+
+# Primary ability cues: one cue per cast so multi-phase abilities (AnimStart/Launch/AnimEnd) aren't triple-counted.
+PRIMARY_ABILITY_CUES = {
+    "ForcePush.Spawn": "Repulsor bubble",
+    "BurnDrone.Launch": "Burn mortar",
+    "Drone.Launch": "Scout drone",
+    "Stealth.Cast": "Stealth cloak",
+    "VTOL.Thrust": "VTOL thrust",
+    "HealingShot.Active": "Healing shot",
+    "SiegeMode.ShellBoost": "Siege boost",
+    "Missile.Duration": "Missile",
+    "Aiming": "Precision aiming",
+    "Bush": "Deployed bush",
+    "SmokeWall.Burst": "Smoke wall",
+    "Sonar.TargetPinged": "Sonar ping",
+    "Ram": "Ram charge",
+}
+
+
+def activations(db, me=None):
+    """Separate cross-match summary of how often components and abilities activated across both teams.
+    Only components that emit gameplay cues in replays report activation counts; passive components
+    are counted under passive_equipped so nothing is misrepresented as zero."""
+    rows = db.execute(
+        f"SELECT m.match_id, e.data FROM matches m JOIN match_extra e USING (match_id) WHERE {REAL_MATCH}"
+    ).fetchall()
+    if not rows:
+        return {"matches": 0, "components": [], "abilities": [], "passive_equipped": 0, "passive_distinct": 0}
+
+    players_by_match = {}
+    for r in db.execute("SELECT match_id, name, team, tank, steam_id FROM match_players"):
+        players_by_match.setdefault(r["match_id"], {})[r["name"]] = (
+            r["team"], tanks.display_name(r["tank"]) or r["tank"] or "Unknown", r["steam_id"])
+
+    comp_stats = {}   # key -> dict
+    ab_stats = {}     # key -> dict
+    matches_seen = 0
+
+    def ensure(table, key, label_text):
+        return table.setdefault(key, {
+            "key": key, "name": label_text, "total": 0, "ally_total": 0, "enemy_total": 0,
+            "matches": set(), "tanks": {},
+        })
+
+    for row in rows:
+        mid = row["match_id"]
+        tel = (json.loads(row["data"]).get("telemetry") or {})
+        cues = tel.get("cues") or {}
+        deploy = tel.get("deployables") or {}
+        if not cues and not deploy:
+            continue
+        matches_seen += 1
+        pmap = players_by_match.get(mid, {})
+        my_team = next((team for team, _, sid in pmap.values() if me and sid == me), None)
+
+        def bump(table, key, label_text, who, count=1):
+            entry = ensure(table, key, label_text)
+            entry["total"] += count
+            entry["matches"].add(mid)
+            team, tname, _ = pmap.get(who, (None, "Unknown", None))
+            if my_team is not None and team is not None:
+                entry["ally_total" if team == my_team else "enemy_total"] += count
+            entry["tanks"][tname] = entry["tanks"].get(tname, 0) + count
+
+        for who, cmap in (cues.get("component_triggers") or {}).items():
+            for comp, count in (cmap or {}).items():
+                if count:
+                    cname = gamedata.part_name(None, "component", comp) or comp
+                    bump(comp_stats, comp, cname, who, int(count))
+
+        smoke_cue_seen = False
+        for item in (cues.get("ability_cues") or ()):
+            if len(item) >= 3 and item[2] in PRIMARY_ABILITY_CUES:
+                if item[2] == "SmokeWall.Burst":
+                    smoke_cue_seen = True
+                bump(ab_stats, item[2], PRIMARY_ABILITY_CUES[item[2]], item[1], 1)
+
+        if not smoke_cue_seen:
+            for who, dmap in deploy.items():
+                if dmap.get("smoke"):
+                    bump(ab_stats, "SmokeWall.Burst", PRIMARY_ABILITY_CUES["SmokeWall.Burst"], who, int(dmap["smoke"]))
+
+    equipped = {r["part"]: r["c"] for r in db.execute(
+        f"SELECT bp.part, COUNT(*) AS c FROM build_parts bp JOIN matches m USING (match_id)"
+        f" WHERE {REAL_MATCH} AND bp.kind = 'component' GROUP BY bp.part")}
+    passive_parts = {k: v for k, v in equipped.items() if k not in comp_stats}
+
+    def finish(table, is_comp=False):
+        out = []
+        for e in table.values():
+            top = sorted(e["tanks"].items(), key=lambda x: (-x[1], x[0]))[:3]
+            eq = equipped.get(e["key"], 0) if is_comp else None
+            out.append({
+                "key": e["key"], "name": e["name"], "total": e["total"],
+                "ally_total": e["ally_total"], "enemy_total": e["enemy_total"],
+                "matches": len(e["matches"]),
+                "per_match": round(e["total"] / matches_seen, 1) if matches_seen else 0,
+                "equipped": eq,
+                "per_equipped": round(e["total"] / eq, 1) if eq else None,
+                "top_tanks": [[t, n] for t, n in top],
+            })
+        return sorted(out, key=lambda x: (-x["total"], x["name"]))
+
+    return {
+        "matches": matches_seen,
+        "components": finish(comp_stats, is_comp=True),
+        "abilities": finish(ab_stats, is_comp=False),
+        "passive_equipped": sum(passive_parts.values()),
+        "passive_distinct": len(passive_parts),
+    }
+
+
+def map_elevation(db, map_name):
+    """Aggregate terrain elevation across every saved replay on `map_name`.
+    Uses median height per 30 m cell and clips z_min/z_max to the 2nd-98th percentile so
+    flying VTOL (Ikarus) or falling outliers never flatten the real ground contours."""
+    if not map_name:
+        return {}
+    import statistics
+    cells, cell_cm, matches = {}, 3000, 0
+    for (raw,) in db.execute(
+        "SELECT json_extract(e.data, '$.telemetry.elevation') FROM matches m JOIN match_extra e USING (match_id)"
+        " WHERE m.map = ? AND m.status != 'sandbox'", (map_name,)
+    ):
+        if not raw:
+            continue
+        d = json.loads(raw)
+        pts = d.get("points") or ()
+        if not pts:
+            continue
+        matches += 1
+        cell_cm = d.get("cell_cm") or cell_cm
+        for x, y, z in pts:
+            cells.setdefault((x, y), []).append(z)
+    if not cells:
+        return {}
+    points = [[int(x), int(y), round(statistics.median(zs), 1)] for (x, y), zs in sorted(cells.items())]
+    vals = sorted(p[2] for p in points)
+    n = len(vals)
+    z_min = vals[int(n * 0.02)]
+    z_max = vals[min(n - 1, int(n * 0.98))]
+    if z_max <= z_min:
+        z_min, z_max = vals[0], vals[-1]
+    return {"map": map_name, "matches": matches, "cell_cm": cell_cm, "z_min": z_min, "z_max": z_max, "points": points}

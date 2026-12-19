@@ -3,7 +3,7 @@
 // losers' median as a diamond and yours as a dot. Rows with few games are faded.
 import { el, num, pct, clock, tipOn } from './core.js';
 
-export const fmt = (v, unit) => v == null ? '–' : unit === 'share' ? pct(v) : unit === 'clock' ? clock(v) : unit === 'm' ? `${Math.round(v)} m` : num(v);
+export const fmt = (v, unit) => v == null ? '–' : unit === 'share' ? pct(v) : unit === 'clock' ? clock(v) : unit === 'm' ? `${Math.round(v)} m` : unit === 'pct' ? `${Math.round(v)}%` : unit === 'rate' ? v.toFixed(2) : num(v);
 const span = (s, unit) => s?.low == null ? fmt(s?.mid, unit) : fmt(s.low, unit) === fmt(s.high, unit) ? fmt(s.low, unit)
   : unit === 'share' ? `${Math.round(s.low * 100)}–${pct(s.high)}` : unit === 'm' ? `${Math.round(s.low)}–${fmt(s.high, unit)}` : `${fmt(s.low, unit)}–${fmt(s.high, unit)}`;
 const youOf = r => typeof r.you === 'number' ? { mid: r.you, n: null } : r.you ?? {};

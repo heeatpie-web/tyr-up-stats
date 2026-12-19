@@ -108,7 +108,7 @@ function savedBuild(x, again, catalog) {
       act('Copy code', () => copy(x.code)), act('Edit a copy', () => show('edit', { tank: x.tank, from: x })),
       act('Delete', async () => { if (confirm(`Delete ${d.name || 'this build'}?`)) { await post('/api/builds/remove', { id: x.id }); await again(); } })),
     el('div', { class: 'chips' }, d.components.map(k => { const c = known('components', k); return chip('components', c.id, c.name, c.text); }),
-      d.ammo.map(k => { const a = known('ammo', k); return chip('ammo', a.id, a.name, a.text); }), el('span', { class: 'chip text' }, `${d.points} talent points`)),
+      d.ammo.map(k => { const a = known('ammo', k); const m = Object.entries(a.modifiers ?? {}).filter(([, v]) => v !== 1).map(([n, v]) => `${v}× ${n}`).join(', '); return chip('ammo', a.id, a.name, [a.text, m ? `Modifiers: ${m}` : ''].filter(Boolean).join(' ')); }), el('span', { class: 'chip text' }, `${d.points} talent points`)),
     el('details', { style: 'grid-column:1/-1' }, el('summary', {}, 'Talents'),
       el('div', { class: 'chips', style: 'margin-top:12px' }, d.talents.map(t => chip('talents', catalog.talents[t.key]?.id, `${t.name} ${t.points}`, t.text)))),
     d.problems.length ? el('p', { class: 'problem', style: 'grid-column:1/-1' }, d.problems.join('. ') + '.') : null);

@@ -34,11 +34,34 @@ main[data-view="match"] .mv-controls { display: flex; flex-wrap: wrap; gap: 8px 
 main[data-view="match"] .mv-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 main[data-view="match"] .mv-checks label.check { font-size: 12.5px; gap: 6px; }
 main[data-view="match"] .mv-body { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 14px; align-items: start; }
+main[data-view="match"] .mv-pop-head img { width: 28px; height: 20px; object-fit: contain; border-radius: 4px; flex: none; }
+main[data-view="match"] .mv-bcam.is-on { border-color: #fbbf24; background: color-mix(in srgb, #fbbf24, var(--surface) 78%); color: var(--ink); font-weight: 600; }
+main[data-view="match"] .mv-bcam-state { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; flex: none; }
+main[data-view="match"] .mv-bcam-state.fast { background: var(--raise); color: var(--soft); }
+main[data-view="match"] .mv-bcam-state.shot { background: color-mix(in srgb, #f87171, transparent 78%); color: #fca5a5; }
+main[data-view="match"] .mv-bcam-state.big { background: color-mix(in srgb, #fbbf24, transparent 72%); color: #fde047; }
+main[data-view="match"] .mv-stage .mv-mapwrap { position: relative; }
+main[data-view="match"] .mv-stage .mv-zoom { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: 4px; }
+main[data-view="match"] .mv-stage .mv-zlabel { min-width: 34px; text-align: center; font-size: 11.5px; color: var(--soft); }
+main[data-view="match"] .mv-popup { position: absolute; z-index: 6; width: 250px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--hair); background: color-mix(in srgb, var(--surface), transparent 4%);
+  box-shadow: 0 12px 28px color-mix(in srgb, #000, transparent 58%); font-size: 12px; line-height: 1.4; }
+main[data-view="match"] .mv-popup[hidden] { display: none; }
+main[data-view="match"] .mv-pop-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+main[data-view="match"] .mv-pop-head b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+main[data-view="match"] .mv-pop-x { background: none; border: 0; color: var(--soft); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+main[data-view="match"] .mv-pop-x:hover { color: var(--ink); }
+main[data-view="match"] .mv-pop-badge { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 1px 6px; border-radius: 999px; background: var(--raise); color: var(--soft); flex: none; }
+main[data-view="match"] .mv-pop-badge.hit { background: color-mix(in srgb, #f87171, transparent 78%); color: #fca5a5; }
+main[data-view="match"] .mv-pop-badge.deflect { background: color-mix(in srgb, #fbbf24, transparent 78%); color: #fde68a; }
+main[data-view="match"] .mv-pop-badge.miss { background: color-mix(in srgb, var(--soft), transparent 80%); color: var(--soft); }
+main[data-view="match"] .mv-pop-body { display: grid; gap: 2px; color: var(--soft); }
+main[data-view="match"] .mv-pop-acts { display: flex; gap: 6px; margin-top: 7px; }
 main[data-view="match"] .mv-stage canvas { max-height: 74vh; cursor: default; }
 main[data-view="match"] .mv-stage canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-main[data-view="match"] .mv-stage .tools.player { margin: 8px 0 6px; gap: 8px; flex-wrap: nowrap; }
-main[data-view="match"] .mv-stage .tools.player input[type=range] { flex: 1; min-width: 80px; }
-main[data-view="match"] .mv-stage .tools.player .clock { min-width: 84px; }
+main[data-view="match"] .mv-stage .tools.player { margin: 8px 0 6px; gap: 6px; flex-wrap: wrap; align-items: center; }
+main[data-view="match"] .mv-stage .tools.player input[type=range] { flex: 1; min-width: 110px; }
+main[data-view="match"] .mv-stage .tools.player .clock { min-width: auto; white-space: nowrap; font-size: 11.5px; }
 main[data-view="match"] .mv-keys .legend, main[data-view="match"] .mv-keys .summary { margin: 0; font-size: 11.5px; gap: 4px 12px; }
 .mv-sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); vertical-align: -1px; margin-right: 5px; flex: none; }
 .mv-sw.line { width: 14px; height: 2px; border-radius: 1px; vertical-align: 3px; }
@@ -141,3 +164,11 @@ main[data-view="match"] .mv-chain + .act { margin-top: 6px; }
 
 /* The export canvas while it records (Chromium only records canvases on the page). */
 canvas.mv-recording { position: fixed; left: 0; top: 0; width: 32px; height: 20px; opacity: .01; pointer-events: none; border: 0; aspect-ratio: auto; z-index: -1; }
+main[data-view="match"] .mv-en { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--line), transparent 30%); overflow: hidden; }
+main[data-view="match"] .mv-en i { display: block; height: 100%; width: 0; background: #a78bfa; transition: width .2s linear; }
+main[data-view="match"] .mv-en i.full { background: #ddd6fe; }
+main[data-view="match"] .mv-eff-pick { margin: 0 0 8px; }
+main[data-view="match"] .mv-eff-pick select { max-width: 100%; }
+main[data-view="match"] .mv-delta { font-variant-numeric: tabular-nums; }
+main[data-view="match"] .mv-delta.up { color: #4ade80; }
+main[data-view="match"] .mv-delta.down { color: #f87171; }

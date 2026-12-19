@@ -151,6 +151,10 @@ def answer(store, path, query, saved=None):
         return analytics.my_builds(store, me)
     if path == "/api/replay-builds":
         return analytics.replay_builds(store, me)
+    if path == "/api/activations":
+        return analytics.activations(store.db, me)
+    if path == "/api/map-elevation":
+        return analytics.map_elevation(store.db, first("map"))
     if path == "/api/build-bests":
         days = first("days")
         return analytics.build_bests(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None)

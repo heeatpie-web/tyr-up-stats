@@ -1,5 +1,5 @@
 // The overview cockpit: headline numbers, form, where you win, and what stands out.
-import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, rankBuilds, MIN_GAMES } from '../core.js';
+import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, rankBuilds, MIN_GAMES, picture } from '../core.js';
 import { card, segmented, picker, empty, tile, tag, note, rateTip } from '../ui.js';
 import { dateTicks, sparkline, lineChart, rangeRows, heatGrid, heatKey, scatter, legend, tableView, rangeDot } from '../charts.js';
 
@@ -257,10 +257,13 @@ function progressCard(p) {
   const summary = !rank ? null : reset
     ? `New season since ${date(p.reset_at ?? rank.at)}: placement so far ${rank.rank != null ? `#${num(rank.rank)}` : 'unranked'}${rank.tier ? `, tier ${rank.tier}` : ''}.${prev ? ` Last season you finished ${place(prev)}.` : ''}`
     : `${place(rank)}${rank.score != null ? `, ${num(rank.score)} points` : ''}${rank.queue ? ` in ${rank.queue}` : ''}, as of ${date(rank.at)}.`;
+  const RANK_ICONS = new Set(['wood', 'bronze', 'silver', 'gold', 'platinum', 'diamond', 'master', 'grandmaster']);
+  const rankIcon = t => { const key = t?.toLowerCase(); if (!RANK_ICONS.has(key)) return null; const img = picture('icons', `rank-${key}`, t); if (img && img.tagName === 'IMG') img.style.cssText = 'width:16px;height:16px;vertical-align:-3px;margin-right:4px'; return img; };
+  const rankSub = r => el('span', {}, r.rank != null && r.tier ? rankIcon(r.tier) : null, [r.rank != null ? r.tier : null, r.score != null ? `${num(r.score)} points` : null, r.queue].filter(Boolean).join(' · ') || null);
   return card({ eyebrow: 'Progress', title: 'Rank and levels', summary },
     el('div', { class: 'tiles three' },
-      tile(reset ? 'This season' : 'Rank', rank?.rank != null ? `#${num(rank.rank)}` : rank?.tier ?? '–', rank ? [rank.rank != null ? rank.tier : null, rank.score != null ? `${num(rank.score)} points` : null, rank.queue].filter(Boolean).join(' · ') || null : null),
-      reset ? tile('Last season', prev?.rank != null ? `#${num(prev.rank)}` : prev?.tier ?? '–', prev ? [prev.rank != null ? prev.tier : null, prev.score != null ? `${num(prev.score)} points` : null, `final, ${date(prev.at)}`].filter(Boolean).join(' · ') : 'not recorded')
+      tile(reset ? 'This season' : 'Rank', rank?.rank != null ? `#${num(rank.rank)}` : rank?.tier ?? '–', rank ? rankSub(rank) : null),
+      reset ? tile('Last season', prev?.rank != null ? `#${num(prev.rank)}` : prev?.tier ?? '–', prev ? el('span', {}, prev.rank != null && prev.tier ? rankIcon(prev.tier) : null, [prev.rank != null ? prev.tier : null, prev.score != null ? `${num(prev.score)} points` : null, `final, ${date(prev.at)}`].filter(Boolean).join(' · ')) : 'not recorded')
         : tile('Rating', last ? num(last.new) : '–', last ? `${last.change > 0 ? '+' : ''}${num(last.change)} last match${last.best != null ? ` · best ${num(last.best)}` : ''}` : 'no changes yet', { tone: last ? (last.change > 0 ? 'good' : last.change < 0 ? 'bad' : null) : null }),
       tile('Queue wait', wait(p.queue?.all), p.queue?.count ? `${plural(p.queue.count, 'queue')} · solo ${wait(p.queue.solo)}, party ${wait(p.queue.party)}` : 'none timed yet')),
     reset && last ? note(`Rating ${num(last.new)} (${last.change > 0 ? '+' : ''}${num(last.change)} on ${date(last.at)}) is from last season.`) : null,

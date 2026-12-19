@@ -6,10 +6,10 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import detail, loadout, tags, tanks
+from . import decoder_fixes, detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 11
+EXTRACTOR_VERSION = 12
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -25,10 +25,6 @@ def _decoder():
         if fn and not hasattr(fn, "cache_info"):
             setattr(decoder, fn_name, functools.lru_cache(maxsize=size)(fn))
     return decoder
-
-
-# Combat-event RPCs read here on top of the ones the decoder keeps for itself.
-EXTRA_RPCS = {"StatTags", "TeamTags"}
 
 
 class _FirstSeen(dict):
@@ -49,18 +45,18 @@ def _fast(decoder):
     """During decode() only: skip the decoder's own movement reading (detail reads
     movement itself, and the decoder's copy is only used by its own report), note when
     objects first appear, and keep the extra RPCs. Everything is put back afterwards."""
-    movement, init, rpcs = decoder.try_decode_rep_movement, decoder.State.__init__, decoder.EVENT_RPC_NAMES
+    movement, init = decoder.try_decode_rep_movement, decoder.State.__init__
 
     def state_init(state):
         init(state)
         state.guid_paths = _FirstSeen(state)
     decoder.try_decode_rep_movement = lambda payload, nbits: None
     decoder.State.__init__ = state_init
-    decoder.EVENT_RPC_NAMES = rpcs | EXTRA_RPCS
     try:
-        yield
+        with decoder_fixes.patched(decoder):
+            yield
     finally:
-        decoder.try_decode_rep_movement, decoder.State.__init__, decoder.EVENT_RPC_NAMES = movement, init, rpcs
+        decoder.try_decode_rep_movement, decoder.State.__init__ = movement, init
 
 
 def map_name(level):

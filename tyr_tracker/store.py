@@ -69,14 +69,15 @@ CREATE TABLE IF NOT EXISTS match_extra (
 -- matches need no replay decoding. One sample_keys row per player in a match keeps the
 -- long match id out of each sample. Whole numbers: t seconds into the replay, x and y in
 -- decimetres, hp, running damage dealt and taken, spotted 0/1, shells fired and abilities
--- used since the last sample, ally metres to the nearest teammate. NULL = not in the replay.
+-- used since the last sample, ally metres to the nearest teammate, energy whole percent of the
+-- tank's maximum, state a bit mask (replay_state.STATE_TAGS, RELOAD_BIT). NULL = not in the replay.
 CREATE TABLE IF NOT EXISTS sample_keys (
   id INTEGER PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
   name TEXT NOT NULL, UNIQUE (match_id, name));
 CREATE TABLE IF NOT EXISTS match_samples (
   key INTEGER NOT NULL REFERENCES sample_keys(id) ON DELETE CASCADE, t INTEGER NOT NULL,
   x INTEGER, y INTEGER, hp INTEGER, dealt INTEGER, taken INTEGER, spotted INTEGER,
-  fired INTEGER, ability INTEGER, ally INTEGER, PRIMARY KEY (key, t)) WITHOUT ROWID;
+  fired INTEGER, ability INTEGER, ally INTEGER, energy INTEGER, state INTEGER, PRIMARY KEY (key, t)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS deaths_by_match ON deaths(match_id);
 CREATE INDEX IF NOT EXISTS players_by_steam ON match_players(steam_id);
 CREATE INDEX IF NOT EXISTS players_by_tank ON match_players(tank);
@@ -113,7 +114,8 @@ class Store:
         if view and "match_xp" not in view[0]:  # a view is never updated by IF NOT EXISTS
             self.db.execute("DROP VIEW match_winner")
         self.db.executescript(SCHEMA)
-        for table, column, kind in (("log_matches", "steam_id", "TEXT"), ("match_players", "damage_taken", "INTEGER")):
+        for table, column, kind in (("log_matches", "steam_id", "TEXT"), ("match_players", "damage_taken", "INTEGER"),
+                                    ("match_samples", "energy", "INTEGER"), ("match_samples", "state", "INTEGER")):
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 with self.db:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
@@ -226,8 +228,8 @@ class Store:
             if p.get("health") or p.get("track")])
         for name, rows in (match.get("samples") or {}).items():
             sample_key = self.db.execute("INSERT INTO sample_keys (match_id, name) VALUES (?,?)", (key, name)).lastrowid
-            self.db.executemany("INSERT INTO match_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                [(sample_key, *row) for row in rows])
+            self.db.executemany("INSERT INTO match_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                [(sample_key, *row, *(None,) * (12 - len(row))) for row in rows])
 
     def save_skipped(self, sha, archive_path, version, match_id):
         """A replay read no further because a fuller one of the same match is saved."""

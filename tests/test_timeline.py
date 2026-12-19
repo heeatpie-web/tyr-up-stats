@@ -32,7 +32,7 @@ class Samples(unittest.TestCase):
         ann = rows["Ann"]
         self.assertEqual(ann[0][0], 4)  # first 2 s step after the countdown ended at 3 s
         self.assertEqual([r[0] for r in ann[:3]], [4, 6, 8])
-        t, x, y, hp, dealt, taken, spotted, fired, ability, ally = ann[1]
+        t, x, y, hp, dealt, taken, spotted, fired, ability, ally, energy, state = ann[1]
         self.assertEqual((t, x, y, hp, dealt, taken), (6, 600, 0, 2000, 300, 0))  # 6000 cm = 600 dm
         self.assertEqual(ann[3][3:6], (1500, 300, 500))
         self.assertTrue(all(isinstance(v, int) for r in ann for v in r if v is not None))

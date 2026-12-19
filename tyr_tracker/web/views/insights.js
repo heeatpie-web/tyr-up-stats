@@ -10,7 +10,10 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default async function insights() {
-  const [o, c, community, cross] = await Promise.all([get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(), get('/api/cross').catch(() => null)]);
+  const [o, c, community, cross, acts] = await Promise.all([
+    get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
+    get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
+  ]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
   const rows = list => list.map(([label, r, sub]) => ({ label, r, sub }));
@@ -84,7 +87,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, crossCard(cross), spottingCard(cross), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, crossCard(cross), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function whenSummary(grid, base) {
@@ -129,7 +132,7 @@ function versus(community) {
 // groups under the minimum on either side never reach the page.
 function crossCard(x) {
   if (!x || !x.decided) return null;
-  const shown = list => list.filter(m => m.shown && m.group !== 'spotting' && (m.winners.mid != null));
+  const shown = list => list.filter(m => m.shown && !m.group && (m.winners.mid != null));
   // Your tanks with 3+ games, only the figures your own replays have (not your spotting or abilities).
   const overall = shown(x.overall), mine = x.by_tank.filter(t => t.games >= 3).map(t => ({ ...t, metrics: shown(t.metrics).filter(m => m.you?.mid != null) })).filter(t => t.metrics.length).slice(0, 3);
   const iso = x.isolation, you = x.your_isolation, states = [['close', 'Within 60 m'], ['between', '60–120 m'], ['isolated', 'Over 120 m']];
@@ -144,9 +147,29 @@ function crossCard(x) {
   if (!cells.length && !x.tips?.length) return null;
   return card({ eyebrow: 'Your replays', title: 'Winners against losers', cls: 'span-2',
     summary: `From the other players in your replays: ${num(x.decided)} player-games in ${plural(x.decided_matches, 'match', 'matches')} with a known winner. Each figure needs ${x.min} player-games on each side; under ${x.solid} it's faded. Patterns, not proof of cause.` },
-  x.tips?.length ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Tips from your replays')), tipList(x.tips)] : null,
+  x.tips?.filter(t => !String(t.kind).startsWith('state')).length ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Tips from your replays')), tipList(x.tips.filter(t => !String(t.kind).startsWith('state')))] : null,
   cells.length ? [el('div', { class: 'sub-head', style: 'margin-top:16px' }, spreadKey()), el('div', { class: 'cross-split' }, cells)] : null,
   note('Position, spotting and ability figures use your own team, the side the replay sends in full; damage and deaths use all 16 players. Phases count from when the match began. Your spotting and ability timing aren\'t in your own replays, so they show only for others.'));
+}
+
+// What the replay's own state data adds: time in a bush, standing still, precision aim, gun
+// reloading, ability energy and modules knocked out. Your own team only (every state is sent for it).
+function statesCard(x) {
+  if (!x || !x.decided) return null;
+  const shown = list => list.filter(m => m.group === 'states' && m.shown && m.winners.mid != null);
+  const overall = shown(x.overall);
+  const mine = x.by_tank.filter(t => t.games >= 3).map(t => ({ ...t, metrics: shown(t.metrics).filter(m => m.you?.mid != null) })).filter(t => t.metrics.length).slice(0, 3);
+  const tips = x.tips?.filter(t => String(t.kind).startsWith('state')) ?? [];
+  if (!overall.length && !mine.length && !tips.length) return null;
+  const cells = [
+    overall.length ? el('div', {}, el('h3', {}, 'Every tank'), spreadRows(overall, { you: 'You, all tanks' })) : null,
+    ...mine.map(t => el('div', {}, el('h3', {}, `${t.tank_name} (${games(t.games)} of yours)`), spreadRows(t.metrics, { you: `You on ${t.tank_name}` }))),
+  ].filter(Boolean);
+  return card({ eyebrow: 'Replay states', title: 'States and energy: winners against losers', cls: 'span-2',
+    summary: `How long tanks sat in a bush, stood still, reloaded, held ability energy and lost modules, for the other players in your replays. Each figure needs ${x.min} player-games on each side; under ${x.solid} it's faded. Patterns, not proof of cause.` },
+  tips.length ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Tips')), tipList(tips)] : null,
+  cells.length ? [el('div', { class: 'sub-head', style: 'margin-top:16px' }, spreadKey()), el('div', { class: 'cross-split' }, cells)] : null,
+  note('Your own team only: the replay sends its tags all match, and an enemy shows only while seen. Modules knocked out come from the game\'s crit cues. Your own recording is in these figures too.'));
 }
 
 // Spotting, across matches: assist, enemies spotted and time spotted for winners, losers and you,
@@ -167,4 +190,42 @@ function spottingCard(x) {
   spots.length ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Spotting tips')), tipList(spots)] : null,
   cells.length ? [el('div', { class: 'sub-head', style: 'margin-top:16px' }, spreadKey()), el('div', { class: 'cross-split' }, cells)] : null,
   note('Spotting assist is the scoreboard number. Enemies spotted, first spot and assisted damage are estimates matched on time and amount from the replay\'s running totals, so older replays need a re-import. Time spotted uses your own team only, since your own spotted state is never in your replay.'));
+}
+
+// Separate category: how often components & abilities activate across both teams.
+function activationsCard(a) {
+  if (!a || (!a.components?.length && !a.abilities?.length)) return null;
+  const topLabel = list => list?.length ? list.map(([t, n]) => `${t} (${num(n)})`).join(', ') : '–';
+  return card({ eyebrow: 'Separate · both teams', title: 'Component & ability activations', cls: 'span-2',
+    summary: `Across ${plural(a.matches, 'match', 'matches')} with replay cue data. Tracked separately from clean scoreboard stats, comparing your team and the enemy team.` },
+  a.components?.length ? [
+    el('h3', {}, 'Components that send activation cues'),
+    tableView([
+      { head: 'Component', cell: x => x.name },
+      { head: 'Total', num: true, cell: x => num(x.total) },
+      { head: 'Your team', num: true, cell: x => num(x.ally_total) },
+      { head: 'Enemy team', num: true, cell: x => num(x.enemy_total) },
+      { head: 'Equipped', num: true, cell: x => x.equipped != null ? num(x.equipped) : '–' },
+      { head: 'Per equipped', num: true, cell: x => x.per_equipped != null ? x.per_equipped.toFixed(1) : '–' },
+      { head: 'Most used on', cell: x => topLabel(x.top_tanks) },
+    ], a.components, 'Component activations', { open: true }),
+  ] : null,
+  a.abilities?.length ? [
+    el('div', { class: 'sub-head', style: 'margin-top:14px' }, el('h3', {}, 'Abilities (one count per cast)')),
+    hbars(a.abilities.slice(0, 10).map(x => ({
+      label: x.name, value: x.total,
+      text: `${num(x.total)} (${x.per_match}/match)`,
+      cls: x.ally_total >= x.enemy_total ? 'ally' : 'enemy',
+      tip: [x.name, `Total ${num(x.total)} across ${plural(x.matches, 'match', 'matches')}`, `Your team: ${num(x.ally_total)} · Enemy team: ${num(x.enemy_total)}`, `Most used on: ${topLabel(x.top_tanks)}`],
+    }))),
+    tableView([
+      { head: 'Ability', cell: x => x.name },
+      { head: 'Total', num: true, cell: x => num(x.total) },
+      { head: 'Your team', num: true, cell: x => num(x.ally_total) },
+      { head: 'Enemy team', num: true, cell: x => num(x.enemy_total) },
+      { head: 'Per match', num: true, cell: x => x.per_match.toFixed(1) },
+      { head: 'Most used on', cell: x => topLabel(x.top_tanks) },
+    ], a.abilities, 'Every ability as a table'),
+  ] : null,
+  note(`${a.passive_distinct ? `${a.passive_distinct} other equipped components (${num(a.passive_equipped)} loadouts) do not emit activation cues in replays — they apply passive stat changes and aren't shown as zero. ` : ''}Counts cover both teams directly from the replay's gameplay cues.`));
 }

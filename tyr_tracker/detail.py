@@ -345,6 +345,9 @@ def add_extras(decoder, state, match):
     match["telemetry"] = collect_telemetry(decoder, state, match, table)
     from . import spotting  # after the timelines it reads
     match["telemetry"]["spotting"] = spotting.collect(stats, match)
+    from . import replay_state  # energy, the recorder's shots, effective stats, cues, driving state, aim, clock
+    extra, match["series"] = replay_state.collect(decoder, state, match, table)
+    match["telemetry"].update(extra)
     return stats
 
 
@@ -623,6 +626,136 @@ def collect_titles(decoder, state, table, rec_name_of):
     return out
 
 
+def _fstring(payload):
+    """Decode an Unreal FString (UTF-8 positive length, UTF-16LE negative length)."""
+    if len(payload) < 4:
+        return None
+    length = struct.unpack("<i", payload[:4])[0]
+    if length == 0:
+        return ""
+    if length > 0 and 4 + length <= len(payload):
+        text = payload[4:4 + length].rstrip(b"\x00").decode("utf-8", "replace")
+    elif length < 0 and 4 + (-length) * 2 <= len(payload):
+        text = payload[4:4 + (-length) * 2].decode("utf-16-le", "replace").rstrip("\x00")
+    else:
+        return None
+    # Remove any lone surrogate code units and trim whitespace.
+    cleaned = "".join(ch for ch in text if not (0xD800 <= ord(ch) <= 0xDFFF)).strip()
+    return cleaned[:64] if cleaned else None
+
+
+def collect_clans(state, rec_name_of):
+    """Player name -> clan name from BP_PlayerRecord_C.PlayerClan."""
+    out = {}
+    for _, _, actor, _, payload in state.raw_prop_samples.get((PLAYER_RECORD, "PlayerClan"), ()):
+        name = rec_name_of.get(actor)
+        if not name:
+            continue
+        clan = _fstring(payload)
+        if clan:
+            out[name] = clan
+    return out
+
+
+CUE_TAG_OFFSET = 18  # bit offset of the packed GameplayCue tag index in both Cue RPCs
+CUE_RPCS = ("NetMulticast_InvokeGameplayCueExecuted_WithParams", "NetMulticast_InvokeGameplayCueAdded_WithParams")
+
+
+def _cue_tag(decoder, payload, bits, table):
+    if bits < CUE_TAG_OFFSET + 2:
+        return None
+    try:
+        reader = decoder.BitReader(payload, bits)
+        reader.pos = CUE_TAG_OFFSET
+        return table.get(reader.int_packed())
+    except Exception:
+        return None
+
+
+def collect_cues(decoder, state, table, name_of, pawn_of):
+    """Exact gameplay cues from NetMulticast_InvokeGameplayCue{Executed,Added}_WithParams.
+    Covers every player (including the recorder): exact gunshots (Vehicle.Fire), ability
+    cues, track damage/breaks, vehicle impacts, ammo pickups, and triggered components."""
+    fires, ability_cues, track_hits, impacts = [], [], [], []
+    comp_triggers = {}
+    pickup_times = []
+    rpcs = getattr(state, "event_rpcs", None) or {}
+    for rpc in CUE_RPCS:
+        for t, _, actor, _, bits, payload in rpcs.get(rpc, ()):
+            tag = _cue_tag(decoder, payload, bits, table)
+            if not tag or tag == "GameplayCue.Vehicle.Scraping":
+                continue
+            who = name_of.get(actor) or pawn_of.get(actor)
+            ts = round(t, 2)
+            if tag == "GameplayCue.Vehicle.Fire":
+                fires.append([ts, who])
+            elif tag == "GameplayCue.Vehicle.Impact":
+                impacts.append([ts, who])
+            elif tag == "GameplayCue.Pickup.Ammo":
+                pickup_times.append(ts)
+            elif tag.startswith("GameplayCue.CommanderAbilities."):
+                ability_cues.append([ts, who, tag.removeprefix("GameplayCue.CommanderAbilities.")])
+            elif tag.startswith("GameplayCue.Module.Track."):
+                track_hits.append([ts, who, tag.rsplit(".", 1)[-1].lower()])
+            elif tag.startswith("GameplayCue.Components.") and who:
+                comp = tag.removeprefix("GameplayCue.Components.")
+                counts = comp_triggers.setdefault(who, {})
+                counts[comp] = counts.get(comp, 0) + 1
+    # Collapse per-team simultaneous Pickup.Ammo cues (all teammates fire within ~1 s) into waves.
+    pickup_waves = []
+    for ts in sorted(pickup_times):
+        if pickup_waves and ts - pickup_waves[-1][0] <= 1.5:
+            pickup_waves[-1][1] += 1
+        else:
+            pickup_waves.append([ts, 1])
+    if not any((fires, ability_cues, track_hits, impacts, comp_triggers, pickup_waves)):
+        return {}
+    fires.sort(key=lambda x: (x[0], x[1] or ""))
+    ability_cues.sort(key=lambda x: (x[0], x[1] or "", x[2]))
+    track_hits.sort(key=lambda x: (x[0], x[1] or "", x[2]))
+    impacts.sort(key=lambda x: (x[0], x[1] or ""))
+    return {
+        "fires": fires[:600],
+        "ability_cues": ability_cues[:200],
+        "track_hits": track_hits[:200],
+        "impacts": impacts[:200],
+        "pickup_waves": pickup_waves,
+        "component_triggers": comp_triggers,
+    }
+
+
+def collect_capture_zones(state):
+    """Base capture zone summaries from BP_CaptureZone_C (team, max points, events)."""
+    by_actor = {}
+    for prop in ("PubTeamID", "CapturePoints", "NumAllies", "NumEnemies"):
+        for t, _, actor, bits, payload in state.raw_prop_samples.get(("BP_CaptureZone_C", prop), ()):
+            if bits != 32 or len(payload) != 4:
+                continue
+            val = struct.unpack("<i", payload)[0]
+            entry = by_actor.setdefault(actor, {"team": None, "max_points": 0, "events": []})
+            if prop == "PubTeamID":
+                entry["team"] = val
+            else:
+                if prop == "CapturePoints":
+                    entry["max_points"] = max(entry["max_points"], val)
+                entry["events"].append([round(t, 1), prop, val])
+    out = []
+    for entry in by_actor.values():
+        entry["events"].sort()
+        entry["events"] = entry["events"][:60]
+        if entry["team"] is not None or entry["events"]:
+            out.append(entry)
+    return sorted(out, key=lambda z: (z["team"] if z["team"] is not None else 9, -z["max_points"]))
+
+
+def collect_blocked_messages(state):
+    """Timestamps of BroadcastBlockedMessage RPCs (shell bounces/blocks)."""
+    rows = (getattr(state, "event_rpcs", None) or {}).get("BroadcastBlockedMessage") or ()
+    # Deduplicate pooled bursts fired in the exact same frame.
+    times = sorted({round(r[0], 2) for r in rows})
+    return times[:200]
+
+
 def _guid(decoder, payload, bits):
     try:
         return decoder.BitReader(payload, bits).int_packed()
@@ -879,6 +1012,102 @@ def collect_game_constants(state):
     return out
 
 
+def _turret_rel_yaw_pitch(payload, bits):
+    """(rel_yaw_deg, pitch_deg) from BPC_TurretBaseComponent_C.ReplicatedPitchAndYaw.
+    24 bits: low 12 bits are hull-relative yaw centered at 2048 (0x800); high 12 bits are
+    gun pitch centered at 1024/3072 (mod 2048), both scaled over 360/4096 deg."""
+    if bits != 24 or len(payload) != 3:
+        return None
+    raw = int.from_bytes(payload, "little")
+    yaw = ((raw & 0xFFF) - 2048) * (360.0 / 4096.0)
+    p = ((raw >> 12) - 1024) % 2048
+    if p > 1024:
+        p -= 2048
+    pitch = p * (360.0 / 4096.0)
+    return yaw, pitch
+
+
+def _turret_rel_yaw(payload, bits):
+    yp = _turret_rel_yaw_pitch(payload, bits)
+    return yp[0] if yp is not None else None
+
+
+def collect_orientations(decoder, state, pawn_of, step=0.5):
+    """{player: [[t, hull_deg, turret_deg_or_None, z_m, pitch_deg_or_None]]} about every `step` s.
+    Hull yaw is ReplicatedMovement.rot[1]; turret yaw adds the 12-bit hull-relative offset from
+    ReplicatedPitchAndYaw (verified to <0.6 deg against fired shots); z_m is elevation in metres."""
+    turret_by_pawn = {}
+    for t, _, actor, bits, payload in state.raw_prop_samples.get(("BPC_TurretBaseComponent_C", "ReplicatedPitchAndYaw"), ()):
+        if actor not in pawn_of:
+            continue
+        yp = _turret_rel_yaw_pitch(payload, bits)
+        if yp is not None:
+            turret_by_pawn.setdefault(actor, []).append((t, yp[0], yp[1]))
+    for rows in turret_by_pawn.values():
+        rows.sort(key=lambda x: x[0])
+
+    def latest_yp(rows, t):
+        val = None
+        for rt, rel, pitch in rows:
+            if rt > t + 0.05:
+                break
+            val = (rel, pitch)
+        return val
+
+    out = {}
+    for (_, prop), rows in state.raw_prop_samples.items():
+        if prop != "ReplicatedMovement":
+            continue
+        for t, _, actor, bits, payload in rows:
+            name = pawn_of.get(actor)
+            if not name:
+                continue
+            pts = out.setdefault(name, [])
+            if pts and t - pts[-1][0] < step:
+                continue
+            moved = decoder.try_decode_rep_movement(payload, bits)
+            if not moved or len(moved[0].get("rot") or ()) < 2:
+                continue
+            hull = moved[0]["rot"][1] % 360.0
+            loc = moved[0].get("loc") or ()
+            z_m = round(loc[2] / 100.0, 1) if len(loc) >= 3 and math.isfinite(loc[2]) else None
+            yp = latest_yp(turret_by_pawn.get(actor, ()), t)
+            turret = round((hull + yp[0]) % 360.0, 1) if yp is not None else None
+            pitch = round(yp[1], 1) if yp is not None else None
+            pts.append([round(t, 1), round(hull, 1), turret, z_m, pitch])
+    for pts in out.values():
+        pts.sort(key=lambda x: x[0])
+    return out
+
+
+def collect_elevation(decoder, state, pawn_of, cell_cm=3000):
+    """Sparse 3D terrain elevation grid measured directly from tank positions (x, y, z).
+    Returns {z_min, z_max, cell_cm, points: [[cx, cy, z_m], ...]} or {} when no Z data."""
+    buckets = {}
+    for (_, prop), rows in state.raw_prop_samples.items():
+        if prop != "ReplicatedMovement":
+            continue
+        for _, _, actor, bits, payload in rows:
+            if actor not in pawn_of:
+                continue
+            moved = decoder.try_decode_rep_movement(payload, bits)
+            if not moved:
+                continue
+            loc = moved[0].get("loc") or ()
+            if len(loc) < 3 or not all(math.isfinite(c) for c in loc[:3]):
+                continue
+            gx, gy = round(loc[0] / cell_cm), round(loc[1] / cell_cm)
+            acc = buckets.setdefault((gx, gy), [0.0, 0])
+            acc[0] += loc[2] / 100.0
+            acc[1] += 1
+    if not buckets:
+        return {}
+    points = [[int(gx * cell_cm), int(gy * cell_cm), round(s / n, 1)]
+              for (gx, gy), (s, n) in sorted(buckets.items())]
+    zs = [p[2] for p in points]
+    return {"z_min": min(zs), "z_max": max(zs), "cell_cm": cell_cm, "points": points[:800]}
+
+
 def collect_telemetry(decoder, state, match, table):
     """Extra verified match telemetry derived from already-captured replay data."""
     name_of = {rec["actorGuid"]: rec["name"] for rec in state.player_identity.values()
@@ -902,9 +1131,15 @@ def collect_telemetry(decoder, state, match, table):
         "timelines": collect_timelines(sequences, deaths, match.get("duration_s")),
         "team_health": collect_team_health(state),
         "titles": collect_titles(decoder, state, table, rec_name_of),
+        "clans": collect_clans(state, rec_name_of),
+        "cues": collect_cues(decoder, state, table, name_of, pawn_of),
+        "capture": collect_capture_zones(state),
+        "blocked_events": collect_blocked_messages(state),
         "abilities": abilities,
         "deployables": collect_deployables(abilities),
         "shots": collect_shots(decoder, state, name_of, pawn_of, players, deaths),
+        "orientations": collect_orientations(decoder, state, pawn_of),
+        "elevation": collect_elevation(decoder, state, pawn_of),
         "turret_states": collect_turret_states(decoder, state, table),
         "dispersion": collect_dispersion(state),
         "game_constants": collect_game_constants(state),
@@ -914,7 +1149,7 @@ def collect_telemetry(decoder, state, match, table):
 # --- Samples: every tank's state every few seconds, for questions across matches ---
 
 SAMPLE_STEP = 2  # seconds between samples
-SAMPLE_COLUMNS = ("t", "x", "y", "hp", "dealt", "taken", "spotted", "fired", "ability", "ally")
+SAMPLE_COLUMNS = ("t", "x", "y", "hp", "dealt", "taken", "spotted", "fired", "ability", "ally", "energy", "state")
 DEATH_SETTLE = 1.5  # seconds after a death that its damage still arrives
 
 
@@ -933,14 +1168,16 @@ def _count_in(times, a, b):
 
 
 def samples(match, stats, step=SAMPLE_STEP):
-    """Player name -> [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally)], one row
+    """Player name -> [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally, energy, state)], one row
     every `step` seconds of replay time from when the match proper began (or the tank's
     first sign of life) until the tank died or the replay stopped. Whole numbers only:
     t in seconds, x and y in decimetres, hp in health points, dealt and taken as running
     totals, ally in metres to the nearest living teammate whose position is known.
     x, y and ally are None where the replay has no position (enemies are only sent while
     the recorder's team can see them, so their routes have gaps); spotted, fired and
-    ability are None for a player the game sends no tags for (the recorder)."""
+    ability are None for a player the game sends no tags for (the recorder). energy is whole
+    percent of the tank's maximum and state a bit mask (replay_state.STATE_TAGS and RELOAD_BIT),
+    None where the replay has no such data or, for state, where the tank's position is unknown."""
     end = match.get("duration_s") or 0
     if not end:
         return {}
@@ -960,6 +1197,7 @@ def samples(match, stats, step=SAMPLE_STEP):
         stop = min(died.get(name, end), end)
         t = math.ceil(first / step) * step
         line = lines.get(name)
+        energy, bits = ((match.get("series") or {}).get(kind, {}).get(name) for kind in ("energy", "state"))
         out = []
         while t <= stop:
             at = _position(track, t)
@@ -972,7 +1210,8 @@ def samples(match, stats, step=SAMPLE_STEP):
                         _at(health, read), None if totals is None else totals.get("damage", 0),
                         None if totals is None else totals.get("damage_taken", 0), spotted,
                         None if line is None else _count_in(line.get("reloads", ()), t - step, t),
-                        None if line is None else _count_in(line.get("abilities", ()), t - step, t), None])
+                        None if line is None else _count_in(line.get("abilities", ()), t - step, t), None,
+                        _at(energy, t) if energy else None, _at(bits, t) if bits and at is not None else None])
             if at is not None:
                 where.setdefault(int(t), []).append((p.get("team"), name, at))
             t += step

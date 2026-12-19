@@ -294,8 +294,18 @@ METRICS = {  # key: (label, unit, which way winners lean is "better" for advice,
     "spots_pm": ("Enemies spotted a minute (estimated)", "num", "higher", "all"),
     "first_spot_s": ("First enemy spotted (estimated)", "clock", "lower", "all"),
     "assisted_dmg_pm": ("Ally damage on your spotted targets a minute (estimated)", "num", "higher", "all"),
+    # From the replay's own state tags, energy and gameplay cues. Whether the tank shows is not
+    # random, so these are the recorder's team only (every state is known there).
+    "bush_share": ("Time in a bush", "share", None, "team"),
+    "still_share": ("Time standing still", "share", None, "team"),
+    "reload_share": ("Time with the gun reloading", "share", None, "team"),
+    "energy_mid": ("Ability energy held, middle of the match", "pct", None, "team"),
+    "crits_pm": ("Modules knocked out a minute (crit cues)", "rate", "lower", "team"),
 }
 SPOTTING = ("spotted_share", "assist_pm", "spots_pm", "first_spot_s", "assisted_dmg_pm")
+STATES = ("bush_share", "still_share", "reload_share", "energy_mid", "crits_pm")
+# replay_state.STATE_TAGS and RELOAD_BIT, as bits of the samples' state column
+BUSH, STILL, RELOADING = 1, 2, 64
 
 
 def _spread(values):
@@ -333,7 +343,7 @@ def _window(rows, a, b):
 
 def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
     """One player's figures for one match from their samples:
-    rows [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally)] in time order.
+    rows [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally, energy, state)] in time order.
     Position, spotting and ability figures only when full_side (the recorder's team)."""
     if not rows:
         return None
@@ -363,6 +373,12 @@ def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
     last = next((r for r in reversed(rows) if r[9] is not None), None) if full_side else None
     out["died_state"] = (None if died_at is None or last is None or died_at - last[0] > 2 * step
                          else "isolated" if last[9] > NEAR_M else "close" if last[9] <= CLOSE_M else "between")
+    # State and energy: shares of the rows that have the value, shown from 15 rows (30 s) up.
+    held = [r[11] for r in rows if len(r) > 11 and r[11] is not None] if full_side else []
+    for key, bit in (("bush_share", BUSH), ("still_share", STILL), ("reload_share", RELOADING)):
+        out[key] = sum(bool(s & bit) for s in held) / len(held) if len(held) >= 15 else None
+    charge = [r[10] for r in rows if len(r) > 10 and r[10] is not None] if full_side else []
+    out["energy_mid"] = _spread(charge)["mid"] if len(charge) >= 15 else None
     uses = [i for i, r in enumerate(rows) if r[8]] if full_side else []
     reacted = [any((rows[j][5] or 0) > (rows[j - 1][5] or 0) for j in range(max(1, i - REACT_S // step), i + 1)) for i in uses]
     out["react_share"] = (sum(reacted), len(reacted)) if reacted else None  # pooled across games
@@ -386,6 +402,14 @@ def spotting_metrics(players, phase_start, name, assist, seconds):
     return out
 
 
+def crit_metrics(crits, name, seconds):
+    """Modules knocked out a minute, from the gameplay cues the game sends when one breaks
+    (crits: {name: {module: count}}). None for a short stay or a match with no cues at all."""
+    if not crits or not seconds or seconds < 60:
+        return {"crits_pm": None}
+    return {"crits_pm": round(60 * sum((crits.get(name) or {}).values()) / seconds, 2)}
+
+
 def _version(db):
     db_file = db.execute("PRAGMA database_list").fetchone()["file"]
     return (db_file or id(db),) + tuple(
@@ -403,13 +427,15 @@ def cross_rows(db):
     died = {(r["match_id"], r["victim"]): r["t"] for r in db.execute(
         "SELECT match_id, victim, MIN(t) AS t FROM deaths GROUP BY match_id, victim")}
     samples = {}
-    for r in db.execute("SELECT key, t, x, y, hp, dealt, taken, spotted, fired, ability, ally FROM match_samples ORDER BY key, t"):
+    for r in db.execute("SELECT key, t, x, y, hp, dealt, taken, spotted, fired, ability, ally, energy, state FROM match_samples ORDER BY key, t"):
         samples.setdefault(r[0], []).append(tuple(r)[1:])
     spotting = {}
     for r in db.execute("SELECT match_id, json_extract(data, '$.telemetry.spotting.players') AS sp,"
                         " json_extract(data, '$.phase_start') AS ps FROM match_extra"):
         if r["sp"]:
             spotting[r["match_id"]] = (json.loads(r["sp"]), r["ps"] or 0)
+    crits = {r["match_id"]: json.loads(r["c"]) for r in db.execute(
+        "SELECT match_id, json_extract(data, '$.telemetry.cue_log.crits') AS c FROM match_extra") if r["c"]}
     out = []
     for r in db.execute(
             "SELECT k.id, k.match_id, k.name, p.team, p.tank, p.steam_id, p.assist, m.map, m.status, w.winner,"
@@ -423,6 +449,7 @@ def cross_rows(db):
         if not metrics:
             continue
         metrics.update(spotting_metrics(*spotting.get(r["match_id"], ({}, 0)), r["name"], r["assist"], metrics["seconds"]))
+        metrics.update(crit_metrics(crits.get(r["match_id"]), r["name"], metrics["seconds"]))
         won = None if r["winner"] is None or r["team"] is None else r["winner"] == r["team"]
         out.append({"match_id": r["match_id"], "name": r["name"], "team": r["team"], "tank": r["tank"], "steam_id": r["steam_id"],
                     "map": r["map"], "won": won, "full_side": full_side, "full_length": r["status"] == "complete",
@@ -439,7 +466,7 @@ def _compare(rows, key, mine=()):
     you = pick([r["metrics"].get(key) for r in mine])
     label, unit, better, scope = METRICS[key]
     shown = winners["n"] >= CROSS_MIN and losers["n"] >= CROSS_MIN
-    return {"key": key, "label": label, "group": "spotting" if key in SPOTTING else None, "unit": unit if kind != "share" else "share", "better": better, "players": scope,
+    return {"key": key, "label": label, "group": "spotting" if key in SPOTTING else "states" if key in STATES else None, "unit": unit if kind != "share" else "share", "better": better, "players": scope,
             "winners": winners, "losers": losers, "you": you, "shown": shown,
             "thin": shown and min(winners["n"], losers["n"]) < CROSS_SOLID}
 

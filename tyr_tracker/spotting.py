@@ -6,21 +6,36 @@ What the replay carries (checked on real replays, see AGENTS.md):
 - Per player, running totals from the StatTags RPC: Damage, DamageTaken, Blocked, Destroyed
   and one assist number, AssistDamage. There is no per-hit log and no separate track,
   stun or block assist stat, so the assist number is the only assist the game keeps.
-- AssistDamage rises in two shapes: a flat 50/100/200 a moment after an enemy became
-  spotted (a spotting bonus), and an amount equal to (a share of) an ally's damage dealt
-  to a target the player had spotted.
+- AssistDamage rises in three shapes: a flat 50/100/200 (or multi-spot burst) a moment
+  after an enemy became spotted (a spotting bonus), a flat 200 right after a supply zone
+  (ammo/ability/heal) was captured (a zone capture assist), and an amount equal to (a
+  share of) an ally's damage dealt to a target the player had spotted.
 Everything linking a spotter to a target or to a hit is matched on time and amount and
 is an estimate, never the game's own record.
 """
 import math
 
-from . import detail
+from . import detail, gamedata
 
-SPOT_REACH = 40000   # cm: Vision radius, 400 m
+SPOT_REACH = 40000   # cm: default VisionRadius, 400 m
 BONUS_BEFORE = 1.6   # s a spot bonus can arrive after the spot started
 BONUS_AFTER = 0.3    # s it can arrive before the tag sequence says so
+ZONE_BEFORE = 2.5    # s a zone-capture assist can arrive after the zone enters cooldown
+ZONE_AFTER = 0.5     # s it can arrive before the zone event timestamp
 HIT_LAG = 1.5        # s between a hit, the victim's damage taken and the spotter's credit
 MAX_CHAINS = 400
+
+
+def _vision_cm(tank_name):
+    """Per-tank vision radius in cm from GameData, or SPOT_REACH."""
+    if not tank_name:
+        return SPOT_REACH
+    for code, info in gamedata.catalog().get("tanks", {}).items():
+        if code == tank_name or info.get("name") == tank_name:
+            vr = (info.get("stats") or {}).get("VisionRadius")
+            if isinstance(vr, (int, float)) and vr > 0:
+                return vr * 100
+    return SPOT_REACH
 
 
 def _deltas(stats, column):
@@ -37,7 +52,11 @@ def _deltas(stats, column):
 
 
 def _is_bonus(amount):
-    return 0 < amount <= 200 and amount % 50 == 0
+    return 0 < amount <= 800 and amount % 50 == 0
+
+
+def _is_zone_bonus(amount):
+    return 0 < amount <= 600 and amount % 200 == 0
 
 
 def _within(windows, t, slack=0.3):
@@ -82,18 +101,27 @@ def collect(stats, match):
              for n, ws in windows.items() for a, b in ws]
     spots.sort(key=lambda s: (s["t"], s["target"]))
 
-    credit = {n: {"spot_bonus": 0, "damage_assist": 0, "other_assist": 0, "spots": 0,
-                  "assisted_hits": 0, "assisted_damage": 0} for n in team}
+    credit = {n: {"spot_bonus": 0, "damage_assist": 0, "zone_assist": 0, "other_assist": 0,
+                  "spots": 0, "zones_captured": 0, "assisted_hits": 0, "assisted_damage": 0, "disables": 0}
+              for n in team}
+    zones = tel.get("zones") or ()
     unmatched = []
     for t, name, amount in assists:
         if _is_bonus(amount):
             near = [s for s in spots if team.get(s["target"]) not in (None, team.get(name))
                     and -BONUS_AFTER <= t - s["t"] <= BONUS_BEFORE and name not in s["spotters"]]
-            if near:
-                for s in sorted(near, key=lambda s: abs(t - s["t"]))[:max(1, amount // 100)]:
+            need = max(1, amount // 100)
+            if near and (len(near) >= need or not (_is_zone_bonus(amount) and any(-ZONE_AFTER <= t - z["t"] <= ZONE_BEFORE for z in zones))):
+                for s in sorted(near, key=lambda s: abs(t - s["t"]))[:need]:
                     s["spotters"].append(name)
                     credit[name]["spots"] += 1
                 credit[name]["spot_bonus"] += amount
+                continue
+        if _is_zone_bonus(amount):
+            near_z = [z for z in zones if -ZONE_AFTER <= t - z["t"] <= ZONE_BEFORE]
+            if near_z:
+                credit[name]["zone_assist"] += amount
+                credit[name]["zones_captured"] += amount // 200
                 continue
         unmatched.append((t, name, amount))
 
@@ -105,7 +133,7 @@ def collect(stats, match):
         pool = [(abs(t2 - t), v) for t2, v, a2 in taken
                 if abs(a2 - amount) <= 1 and abs(t2 - t) <= HIT_LAG and team.get(v) != team.get(who)]
         victims[(t, who, amount)] = min(pool)[1] if pool else None
-    for t, name, amount in unmatched:
+    def _match_damage(t, name, amount):
         best = None
         for k in (1, 2, 3):
             for t2, who, a2 in damage:
@@ -113,9 +141,35 @@ def collect(stats, match):
                     rank = (abs(t2 - t), k)
                     if best is None or rank < best[0]:
                         best = (rank, (t2, who, a2))
+        return best
+
+    for t, name, amount in unmatched:
+        best = _match_damage(t, name, amount)
         if best:
             hits.setdefault(best[1], []).append((name, amount))
             credit[name]["damage_assist"] += amount
+            continue
+        # Batched tick: StatTags can sum a spot bonus (50/100/200) and a damage assist in one delta.
+        split = None
+        near_spots = [s for s in spots if team.get(s["target"]) not in (None, team.get(name))
+                      and -BONUS_AFTER <= t - s["t"] <= BONUS_BEFORE and name not in s["spotters"]]
+        if near_spots:
+            for bonus in (50, 100, 150, 200):
+                rem = amount - bonus
+                if rem <= 0:
+                    continue
+                hit = _match_damage(t, name, rem)
+                if hit:
+                    split = (bonus, rem, hit[1])
+                    break
+        if split:
+            bonus, rem, key = split
+            for s in sorted(near_spots, key=lambda s: abs(t - s["t"]))[:max(1, bonus // 100)]:
+                s["spotters"].append(name)
+                credit[name]["spots"] += 1
+            credit[name]["spot_bonus"] += bonus
+            hits.setdefault(key, []).append((name, rem))
+            credit[name]["damage_assist"] += rem
         else:
             credit[name]["other_assist"] += amount
 
@@ -138,8 +192,12 @@ def collect(stats, match):
         if at is None or mine is None:
             continue
         near = detail._nearest(players, s["t"], *at, keep=lambda p: p.get("team") not in (None, mine), died=died)
-        if near and near[0][0] <= SPOT_REACH:
-            s["likely"], s["dist_m"] = near[0][1], round(near[0][0] / 100)
+        if near:
+            tank_of = {p["name"]: p.get("tank") for p in players}
+            for dist, cand in near:
+                if dist <= _vision_cm(tank_of.get(cand)):
+                    s["likely"], s["dist_m"] = cand, round(dist / 100)
+                    break
 
     # Disables: a module of an enemy broke or an ability was suppressed; the attacker is the
     # ally whose hit matches the victim's damage taken just before.
@@ -157,7 +215,6 @@ def collect(stats, match):
     disables.sort(key=lambda d: (d["t"], d["victim"]))
     for d in disables:
         if d["by"] in credit:
-            credit[d["by"]].setdefault("disables", 0)
             credit[d["by"]]["disables"] += 1
 
     first_spot = {}

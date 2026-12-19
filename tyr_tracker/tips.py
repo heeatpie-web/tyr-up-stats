@@ -152,6 +152,10 @@ def _fmt(value, unit):
         return f"{int(value // 60)}:{int(value % 60):02d}"
     if unit == "m":
         return f"{round(value)} m"
+    if unit == "pct":
+        return f"{round(value)}%"
+    if unit == "rate":
+        return f"{value:.2f}"
     return f"{round(value):,}"
 
 
@@ -185,7 +189,7 @@ def comparison_tip(m, tank_name):
     if you["mid"] >= edge if leans_up else you["mid"] <= edge:
         return None
     winners = f"{_range(w, unit)} (middle half of {w['n']})" if w["low"] is not None else f"{_fmt(w['mid'], unit)} (n={w['n']})"
-    return {"kind": m["key"], "tone": "info" if m["thin"] else "warn", "n": min(w["n"], m["losers"]["n"]), "thin": m["thin"],
+    return {"kind": ("state_" if m.get("group") == "states" else "") + m["key"], "tone": "info" if m["thin"] else "warn", "n": min(w["n"], m["losers"]["n"]), "thin": m["thin"],
             "text": f"{m['label']}: winners on {m['scope']} in your replays {winners}, losers {_fmt(m['losers']['mid'], unit)} "
                     f"(n={m['losers']['n']}). You on {tank_name}: {_fmt(you['mid'], unit)} over {you['n']} games."}
 

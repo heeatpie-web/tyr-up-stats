@@ -20,6 +20,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id) {
   const [m, catalog] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null)]), r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
+  const fullElev = m.map ? await get('/api/map-elevation', { map: m.map }).catch(() => null) : null;
   const tel = m.telemetry ?? {};
   const side = p => p.me ? 'me' : me && p.team === me.team ? 'ally' : 'enemy', byName = new Map(m.players.map(p => [p.name, p]));
   const teamSide = team => me ? (team === me.team ? 'ally' : 'enemy') : team === 0 ? 'ally' : 'enemy';
@@ -32,10 +33,12 @@ export default async function match(id) {
     const code = codeOf(p.tank), info = code ? catalog.tanks[code] : null, stats = info?.stats ?? {};
     const mains = new Set((catalog?.trees?.[code]?.nodes ?? []).filter(n => n.main).map(n => catalog.talents[`${code}.${n.talent}`]?.name).filter(Boolean));
     const keystone = p.keystone ?? (p.me && m.loadout?.keystone ? m.loadout.keystone.name : p.talents.find(t => mains.has(t)) ?? null);
-    return { ...p, side: side(p), code, stats, ability: info?.ability ?? null, keystone, maxHp: Math.max(stats.MaxHealth ?? 0, ...p.health.map(q => q[1])) || null,
+    return { ...p, side: side(p), code, tclass: info?.class ?? 'Medium', vid: info?.id ?? null, stats, ability: info?.ability ?? null, abilityDesc: info?.ability_desc ?? null, clan: tel.clans?.[p.name] ?? null, keystone, maxHp: Math.max(stats.MaxHealth ?? 0, ...p.health.map(q => q[1])) || null,
       died: fell.get(p.name)?.t ?? null, death: fell.get(p.name) ?? null,
       T: Float64Array.from(p.track, q => q[0]), X: Float64Array.from(p.track, q => q[1]), Y: Float64Array.from(p.track, q => q[2]),
-      line: tel.timelines?.[p.name] ?? null };
+      ori: tel.orientations?.[p.name] ?? null,
+      line: tel.timelines?.[p.name] ?? null,
+      en: tel.energy?.[p.name] ?? null, rest: tel.states?.[p.name] ?? null, ammo: tel.ammo?.[p.name] ?? null, bld: tel.build?.[p.name] ?? null };
   });
   const PB = new Map(P.map(p => [p.name, p]));
   const color = p => C[p.side];
@@ -53,7 +56,67 @@ export default async function match(id) {
     return { x: cr(p.X[a], p.X[i], p.X[j], p.X[b]), y: cr(p.Y[a], p.Y[i], p.Y[j], p.Y[b]), age: 0 };
   };
   const hpAt = (p, t) => { let v = null; for (const [s, h] of p.health) { if (s > t) break; v = h; } return v; };
+  const lerpDeg = (a, b, f) => ((a + (((b - a + 540) % 360) - 180) * f) + 360) % 360;
+  const compass = deg => ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'][Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+  const orientAt = (p, t) => {
+    const O = p.ori;
+    if (O?.length) {
+      let lo = 0, hi = O.length - 1;
+      const pick = q => ({ hull: q[1], turret: q[2] ?? null, z: q[3] ?? null, pitch: q[4] ?? null, exact: true });
+      if (t <= O[0][0]) return pick(O[0]);
+      if (t >= O[hi][0]) return pick(O[hi]);
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (O[mid][0] <= t) lo = mid; else hi = mid; }
+      const a = O[lo], b = O[hi];
+      if (b[0] - a[0] > GAP) return pick(a);
+      const f = clamp((t - a[0]) / (b[0] - a[0]), 0, 1);
+      return {
+        hull: lerpDeg(a[1], b[1], f),
+        turret: a[2] != null && b[2] != null ? lerpDeg(a[2], b[2], f) : (a[2] ?? b[2] ?? null),
+        z: a[3] != null && b[3] != null ? lerp(a[3], b[3], f) : (a[3] ?? b[3] ?? null),
+        pitch: a[4] != null && b[4] != null ? lerp(a[4], b[4], f) : (a[4] ?? b[4] ?? null),
+        exact: true,
+      };
+    }
+    // Fallback for older replays: estimate hull heading from recent velocity vector.
+    const p0 = pos(p, t - 0.35), p1 = pos(p, t + 0.35);
+    if (p0 && p1 && Math.hypot(p1.x - p0.x, p1.y - p0.y) > 120) {
+      return { hull: ((Math.atan2(p1.y - p0.y, p1.x - p0.x) * 180) / Math.PI + 360) % 360, turret: null, z: null, pitch: null, exact: false };
+    }
+    return null;
+  };
+  const angDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  // Exact 3D aim check: turret yaw ray (plus pitch when available) sweeping over an enemy model.
+  const aimTarget = (p, t) => {
+    const ori = orientAt(p, t), here = pos(p, t);
+    if (!ori || ori.turret == null || !here) return null;
+    let best = null;
+    for (const q of P) {
+      if (q.team === p.team || (q.died != null && t >= q.died)) continue;
+      const there = pos(q, t); if (!there) continue;
+      const dx = there.x - here.x, dy = there.y - here.y, distM = Math.hypot(dx, dy) / 100;
+      if (distM < 3 || distM > 450) continue;
+      const bear = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+      const yawErr = angDiff(ori.turret, bear);
+      if (yawErr > 6) continue;
+      const qori = orientAt(q, t);
+      const dzM = ori.z != null && qori?.z != null ? qori.z - ori.z : null;
+      const pitchErr = dzM != null && ori.pitch != null ? Math.abs(ori.pitch - (Math.atan2(dzM, distM) * 180) / Math.PI) : null;
+      if (pitchErr != null && pitchErr > 12) continue;
+      const score = yawErr + distM / 150;
+      if (!best || score < best.score) best = { target: q, distM: Math.round(distM), dzM: dzM != null ? Math.round(dzM) : null, yawErr: +yawErr.toFixed(1), pitchErr: pitchErr != null ? +pitchErr.toFixed(1) : null, score };
+    }
+    return best;
+  };
   const inWindow = (list, t) => list?.some(([a, b]) => a <= t && t <= b);
+  // Ability energy (a share of what the tank can hold), module-break cues and the match clock, all straight from the replay.
+  const energyAt = (p, t) => { const e = p.en; if (!e?.pts?.length || !e.max) return null; let v = null; for (const [at, x] of e.pts) { if (at > t) break; v = x; } return v == null ? null : clamp(v / e.max, 0, 1); };
+  const CRIT = { engine: 'Engine', gun: 'Gun', turret: 'Turret', track: 'Track', fire: 'Fire', ability: 'Ability module' };
+  const critList = (() => {
+    const c = tel.cue_log, out = []; if (!c?.ev) return out;
+    for (const [at, pi, ti] of c.ev) { const kind = /^Module\.(\w+)\.Destruct$/.exec(c.tags[ti] ?? '')?.[1]?.toLowerCase(), who = PB.get(c.players[pi]); if (CRIT[kind] && who) out.push({ t: at, p: who, kind }); }
+    return out.sort((a, b) => a.t - b.t);
+  })();
+  const matchLeft = t => tel.clock && t >= tel.clock.t0 ? Math.max(0, tel.clock.left0 - (t - tel.clock.t0)) : null;
   // Spotting, estimated by the backend from the game's spotting bonus. The recorder has no timeline, so their own spotted state is unknown.
   const spotting = tel.spotting ?? null, spotList = spotting?.spots ?? [], reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const nm = n => n === me?.name ? 'you' : n;
@@ -61,29 +124,112 @@ export default async function match(id) {
   const spotWho = (p, t) => { const s = spotAt(p.name, t); return s ? { by: s.spotters ?? [], likely: s.likely ?? null, dist: s.dist_m ?? null } : null; };
   const spotText = (p, t) => { const w = spotWho(p, t); return !w ? null : w.by.length ? `Spotted by ${w.by.map(nm).join(', ')} (estimated)` : w.likely ? `Likely ${nm(w.likely)}${w.dist != null ? `, ${Math.round(w.dist)} m` : ''} (estimated)` : 'Spotted, spotter not identified'; };
 
-  // Shells the replay followed; a hit gets a shell when one landed on the victim just then.
-  const shots = (tel.shots ?? []).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null }));
+  // Shells the replay followed; classify each as hit, deflect (blocked/bounced), or miss.
+  const blockedTimes = tel.blocked_events ?? [];
+  const hpDroppedNear = (p, t) => {
+    const before = hpAt(p, t - 0.15), after = hpAt(p, t + 0.6);
+    return before != null && after != null && after < before;
+  };
+  const muzzles = (tel.shots ?? []).filter(s => s.x1 == null).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null }));
+  const shots = (tel.shots ?? []).filter(s => s.x1 != null).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null, outcome: 'miss', outcomeNote: null, hit: null, nearestM: null, targetTank: null }));
   const hits = r.hits.map(h => {
     const v = PB.get(h.victim), at = v && pos(v, h.t), near = at && shots.filter(s => s.shooter && s.shooter.team !== v.team && Math.abs(s.end - h.t) <= 0.6 && Math.hypot(s.x1 - at.x, s.y1 - at.y) <= 1500);
     const shot = near?.sort((a, b) => Math.abs(a.end - h.t) - Math.abs(b.end - h.t))[0] ?? null;
+    if (shot) { shot.outcome = 'hit'; shot.hit = h; shot.targetTank = v.name; shot.outcomeNote = `${num(h.amount)} dmg to ${nm(h.victim)}`; }
     return { ...h, shot, from: h.exact ? h.source : shot ? shot.by : h.source };
   });
-  const abilities = (tel.abilities ?? []).map(a => ({ ...a, owner: a.player ? PB.get(a.player) : null }));
+  for (const s of shots) {
+    if (s.outcome === 'hit') continue;
+    const foes = P.filter(p => (p.died == null || p.died >= s.end - 0.2) && (!s.shooter || p.team !== s.shooter.team));
+    let best = null, bestD = Infinity;
+    for (const f of foes) {
+      const at = pos(f, s.end); if (!at) continue;
+      const d = Math.hypot(s.x1 - at.x, s.y1 - at.y);
+      if (d < bestD) { bestD = d; best = f; }
+    }
+    if (best && isFinite(bestD)) { s.nearestM = Math.round(bestD / 100); if (bestD <= 3500) s.targetTank = best.name; }
+    if (best && bestD <= 1800 && hpDroppedNear(best, s.end)) {
+      s.outcome = 'hit'; s.targetTank = best.name; s.outcomeNote = `connected near ${nm(best.name)} (estimated)`;
+    } else if (blockedTimes.some(bt => Math.abs(bt - s.end) <= 0.25)) {
+      s.outcome = 'deflect'; if (best && bestD <= 3000) s.targetTank = best.name;
+      s.outcomeNote = best && bestD <= 2500 ? `bounced off ${nm(best.name)} (blocked RPC)` : 'blocked/bounced (blocked RPC)';
+    } else if (best && bestD <= 1400) {
+      s.outcome = 'deflect'; s.targetTank = best.name; s.outcomeNote = `stopped on ${nm(best.name)} with no HP loss (estimated)`;
+    } else {
+      s.outcome = 'miss'; s.outcomeNote = s.nearestM != null ? `missed (nearest tank ${s.nearestM} m away)` : 'no hit recorded';
+    }
+  }
+  // Abilities: auto-determine duration & keystone modifiers for Helio (Repulsor) and Tricera (Smokescreen).
+  const KEYSTONE_FX = {
+    'Repulsor Magnification': { scale: 1.35, note: 'Magnified ×1.35 radius (Repulsor Magnification)' },
+    'Repulsor Galvanization': { scale: 1, note: '+50% energy gain while active (Repulsor Galvanization)' },
+    'Smoke Wall Haste': { scale: 1, note: '+20% speed for unspotted allies near wall (Smoke Wall Haste)' },
+    'Lingering Mist': { scale: 1, note: '−2 s spotted time while active (Lingering Mist)' },
+  };
+  const abilities = (tel.abilities ?? []).map(a => {
+    const owner = a.player ? PB.get(a.player) : null;
+    const baseDur = a.kind === 'bubble' ? (owner?.stats?.AbilityDuration ?? 15) : a.kind === 'smoke' ? (owner?.stats?.AbilityDuration ?? 25) : null;
+    const exactEnd = a.end != null;
+    const effEnd = exactEnd ? a.end : (baseDur != null ? Math.min(end, a.t + baseDur) : null);
+    const dur = effEnd != null ? +(effEnd - a.t).toFixed(1) : null;
+    const extraPts = a.kind === 'bubble' && exactEnd && baseDur ? Math.max(0, Math.min(4, Math.round((dur - baseDur) / 1.2))) : 0;
+    const fx = owner?.keystone ? KEYSTONE_FX[owner.keystone] ?? null : null;
+    return { ...a, owner, baseDur, end: effEnd, exactEnd, dur, extraPts, scale: a.kind === 'bubble' ? (fx?.scale ?? 1) : 1, keystoneNote: fx?.note ?? null };
+  });
   const zoneUses = tel.zones ?? [];
 
   // ---------- The viewer ----------
   const saved = prefs();
   const view = { layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
+    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null };
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, labels: view.labels, speed: view.speed });
+  const cam = { z: 1, ox: 0, oy: 0 };
+  let pinned = null;  // clicked item popup: { kind, data, wx, wy }
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
+  const popup = el('div', { class: 'mv-popup', hidden: true, role: 'dialog', 'aria-label': 'Selected map detail' });
+  const zoomOutBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom out', 'aria-label': 'Zoom out' }, '−');
+  const zoomLabel = el('span', { class: 'num mv-zlabel' }, '1.0×');
+  const zoomInBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in' }, '+');
+  const zoomResetBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Reset zoom (double-click map)' }, 'Reset');
+  const zoomBox = el('span', { class: 'mv-zoom', role: 'group', 'aria-label': 'Map zoom' }, zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn);
   const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
   const allPoints = [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])];
   let V = null, spots = [], now = 0, raf = 0, lastFrame = 0, heatKey = null, collecting = false, pulse = 0, spottedNow = false;
   const mark = s => { if (collecting) spots.push(s); };
   const ctx = canvas.getContext('2d');
+
+  const clampCam = () => {
+    cam.z = clamp(cam.z, 1, 8);
+    if (!V || cam.z <= 1.001) { cam.z = 1; cam.ox = 0; cam.oy = 0; return; }
+    const mx = (V.w * (cam.z - 1)) / 2, my = (V.h * (cam.z - 1)) / 2;
+    cam.ox = clamp(cam.ox, -mx, mx); cam.oy = clamp(cam.oy, -my, my);
+  };
+  const updateZoomUI = () => {
+    zoomLabel.textContent = `${cam.z.toFixed(1)}×`;
+    zoomResetBtn.hidden = cam.z <= 1.001;
+    canvas.style.cursor = cam.z > 1.001 ? 'grab' : 'default';
+  };
+  const zoomAt = (factor, sx, sy) => {
+    if (!V) return;
+    const prevZ = cam.z, nextZ = clamp(prevZ * factor, 1, 8);
+    if (Math.abs(nextZ - prevZ) < 0.001) return;
+    const cx = sx ?? V.w / 2, cy = sy ?? V.h / 2;
+    const bx = (cx - V.w / 2 - cam.ox) / prevZ, by = (cy - V.h / 2 - cam.oy) / prevZ;
+    cam.z = nextZ; cam.ox = cx - V.w / 2 - bx * nextZ; cam.oy = cy - V.h / 2 - by * nextZ;
+    clampCam(); heatKey = null; updateZoomUI(); render();
+  };
+  const resetZoom = () => { cam.z = 1; cam.ox = 0; cam.oy = 0; heatKey = null; updateZoomUI(); render(); };
+  const camView = base => {
+    if (cam.z <= 1.001) return base;
+    const at = (wx, wy) => {
+      const [bx, by] = base.at(wx, wy);
+      return [base.w / 2 + (bx - base.w / 2) * cam.z + cam.ox, base.h / 2 + (by - base.h / 2) * cam.z + cam.oy];
+    };
+    return { ...base, k: base.k * cam.z, at, z: cam.z, ox: cam.ox, oy: cam.oy };
+  };
 
   // The map picture, squares and routes, drawn once per size.
   const makeView = (w, h, ratio) => {
@@ -100,6 +246,117 @@ export default async function match(id) {
   const ring = (g, x, y, rad, stroke, width = 2, alpha = 1, dash) => { g.globalAlpha = alpha; g.lineWidth = width; g.strokeStyle = stroke; g.setLineDash(dash ?? []); g.beginPath(); g.arc(x, y, rad, 0, 7); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; };
   const line = (g, a, b, stroke, width, alpha, dash) => { g.globalAlpha = alpha; g.lineWidth = width; g.strokeStyle = stroke; g.setLineDash(dash ?? []); g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; };
 
+  // Prefer aggregated map-wide median elevation (p2-p98 ground range) across all replays on this map.
+  const elev = fullElev?.points?.length ? fullElev : (tel.elevation ?? null);
+  let topoCache = null;
+  function getTopoCanvas(base) {
+    if (!elev?.points?.length) return null;
+    const key = `${base.w}x${base.h}|${elev.points.length}`;
+    if (topoCache?.key === key) return topoCache.canvas;
+    // High-res grid (step=2) + distance-weighted interpolation + 2-pass blur = zero pixels, zero dot dimples!
+    const step = 2, cw = Math.ceil(base.w / step), ch = Math.ceil(base.h / step);
+    const pts = elev.points.map(([x, y, z]) => { const [sx, sy] = base.at(x, y); return [sx / step, sy / step, z]; });
+    const cellPx = Math.max(6, (elev.cell_cm * base.k) / step);
+    const sigma2 = 2 * (cellPx * 1.4) ** 2, maxR = cellPx * 2.6, maxR2 = maxR * maxR, edgeFade = cellPx * 1.65;
+    const zMin = elev.z_min, zSpan = Math.max(1, elev.z_max - zMin);
+    const raw = new Float32Array(cw * ch).fill(NaN);
+    const cov = new Float32Array(cw * ch);
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) {
+        let wSum = 0, zSum = 0, bestD2 = Infinity;
+        for (let k = 0; k < pts.length; k++) {
+          const dx = i - pts[k][0], dy = j - pts[k][1], d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) bestD2 = d2;
+          if (d2 > maxR2) continue;
+          const w = Math.exp(-d2 / sigma2);
+          wSum += w; zSum += w * pts[k][2];
+        }
+        if (bestD2 <= maxR2 && wSum > 0) {
+          const idx = j * cw + i, dist = Math.sqrt(bestD2);
+          raw[idx] = clamp(zSum / wSum, zMin, elev.z_max);
+          cov[idx] = dist <= edgeFade ? 1 : clamp(1 - (dist - edgeFade) / (maxR - edgeFade), 0, 1);
+        }
+      }
+    }
+    // 2-pass separable box blur on height grid to eliminate any cell-spacing ripples.
+    const blur = (src, r) => {
+      const tmp = new Float32Array(cw * ch).fill(NaN), dst = new Float32Array(cw * ch).fill(NaN);
+      for (let j = 0; j < ch; j++) {
+        for (let i = 0; i < cw; i++) {
+          if (isNaN(src[j * cw + i])) continue;
+          let s = 0, n = 0;
+          for (let dx = -r; dx <= r; dx++) { const x = i + dx; if (x >= 0 && x < cw) { const v = src[j * cw + x]; if (!isNaN(v)) { s += v; n++; } } }
+          if (n) tmp[j * cw + i] = s / n;
+        }
+      }
+      for (let j = 0; j < ch; j++) {
+        for (let i = 0; i < cw; i++) {
+          if (isNaN(tmp[j * cw + i])) continue;
+          let s = 0, n = 0;
+          for (let dy = -r; dy <= r; dy++) { const y = j + dy; if (y >= 0 && y < ch) { const v = tmp[y * cw + i]; if (!isNaN(v)) { s += v; n++; } } }
+          if (n) dst[j * cw + i] = s / n;
+        }
+      }
+      return dst;
+    };
+    const rBlur = Math.max(2, Math.round(cellPx * 0.48));
+    const grid = blur(blur(raw, rBlur), rBlur);
+    const off = el('canvas', { width: cw, height: ch }), og = off.getContext('2d'), img = og.createImageData(cw, ch), d = img.data;
+    const bands = 10;
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) {
+        const idx = j * cw + i, z = grid[idx];
+        if (isNaN(z)) continue;
+        const f = clamp((z - zMin) / zSpan, 0, 1);
+        const rx = i + 1 < cw ? grid[idx + 1] : z, dy = j + 1 < ch ? grid[idx + cw] : z;
+        const sx = isNaN(rx) ? 0 : rx - z, sy = isNaN(dy) ? 0 : dy - z;
+        const grad = Math.hypot(sx, sy);
+        // Smooth anti-aliased contour line (no stair-step pixels even when zoomed in).
+        const level = f * bands, distToLine = Math.abs(level - Math.round(level));
+        const pxWidth = Math.max(0.035, (grad / zSpan) * bands * 0.9);
+        const cAlpha = clamp(1 - distToLine / pxWidth, 0, 1);
+        const shade = clamp(1 - (sx + sy) * 0.45, 0.78, 1.22);
+        let R, G, B;
+        if (f < 0.5) { const t = f * 2; R = 29 + t * (20 - 29); G = 120 + t * (184 - 120); B = 216 + t * (150 - 216); }
+        else { const t = (f - 0.5) * 2; R = 20 + t * (245 - 20); G = 184 + t * (145 - 184); B = 150 + t * (28 - 150); }
+        const p4 = idx * 4, a = cov[idx];
+        const bR = clamp(R * shade, 0, 255), bG = clamp(G * shade, 0, 255), bB = clamp(B * shade, 0, 255);
+        const lR = Math.min(255, R * 0.35 + 165), lG = Math.min(255, G * 0.35 + 165), lB = Math.min(255, B * 0.35 + 165);
+        d[p4] = Math.round(lerp(bR, lR, cAlpha));
+        d[p4 + 1] = Math.round(lerp(bG, lG, cAlpha));
+        d[p4 + 2] = Math.round(lerp(bB, lB, cAlpha));
+        d[p4 + 3] = Math.round(lerp(88, 155, cAlpha) * a);
+      }
+    }
+    og.putImageData(img, 0, 0);
+    topoCache = { key, canvas: off };
+    return off;
+  }
+  function drawDepthMap(g, v) {
+    const topo = V && getTopoCanvas(V); if (!topo) return;
+    const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
+    g.save();
+    g.imageSmoothingEnabled = true;
+    g.drawImage(topo, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
+    g.restore();
+  }
+  function drawAimLines(g, v, t) {
+    for (const p of P) {
+      if (p.died != null && t >= p.died) continue;
+      const ori = orientAt(p, t), here = pos(p, t);
+      if (!ori || ori.turret == null || !here) continue;
+      const [x, y] = v.at(here.x, here.y), lock = aimTarget(p, t);
+      if (lock) {
+        const there = pos(lock.target, t); if (!there) continue;
+        const [tx, ty] = v.at(there.x, there.y), c = color(p);
+        line(g, [x, y], [tx, ty], c, 1.8, .78);
+        ring(g, tx, ty, 11, c, 1.5, .85, [3, 3]);
+      } else {
+        const rad = ori.turret * Math.PI / 180, len = Math.min(26000 * v.k, 120 * Math.sqrt(v.z ?? 1));
+        line(g, [x, y], [x + Math.cos(rad) * len, y + Math.sin(rad) * len], color(p), 1, .28, [4, 5]);
+      }
+    }
+  }
   function drawZones(g, v, t) {
     for (const z of tel.zone_sites ?? []) {
       const [x, y] = v.at(z.x, z.y), [c] = ZONE[z.kind] ?? ['#fff'];
@@ -116,14 +373,14 @@ export default async function match(id) {
       if (a.t > t) continue;
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
       if (a.kind === 'bubble' && a.end != null && t <= a.end) {
-        const grow = Math.min(1, age / 1.2), r0 = 10 + 12 * grow;
+        const grow = Math.min(1, age / 1.2), r0 = (10 + 12 * grow) * (a.scale ?? 1) * Math.min(2.2, Math.sqrt(v.z ?? 1));
         g.globalAlpha = .18; g.fillStyle = c; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
         ring(g, x, y, r0, c, 2, .9); ring(g, x, y, r0 * (0.55 + 0.45 * ((age * 0.8) % 1)), c, 1, .5);
         mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'smoke' && t <= (a.end ?? end)) {
-        const left = (a.end ?? end) - t, fade = left < 3 ? Math.max(.25, left / 3) : 1, puff = Math.min(1, age / 1.5);
+        const left = (a.end ?? end) - t, fade = left < 3 ? Math.max(.25, left / 3) : 1, puff = Math.min(1, age / 1.5), zs = Math.min(2.2, Math.sqrt(v.z ?? 1));
         g.fillStyle = '#d4dce6';
-        for (const [dx, dy, rr] of [[-20, 3, 15], [-7, -6, 18], [9, 2, 17], [22, -3, 14], [0, 10, 14], [-14, 12, 11], [15, 12, 11]]) { g.globalAlpha = .34 * fade; g.beginPath(); g.arc(x + dx * puff, y + dy * puff, rr * (0.5 + 0.5 * puff), 0, 7); g.fill(); }
+        for (const [dx, dy, rr] of [[-20, 3, 15], [-7, -6, 18], [9, 2, 17], [22, -3, 14], [0, 10, 14], [-14, 12, 11], [15, 12, 11]]) { g.globalAlpha = .34 * fade; g.beginPath(); g.arc(x + dx * puff * zs, y + dy * puff * zs, rr * (0.5 + 0.5 * puff) * zs, 0, 7); g.fill(); }
         g.globalAlpha = 1; ring(g, x, y, 4, c, 2, .9 * fade); mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'bush') {
         g.globalAlpha = age < 20 ? .9 : .35; g.fillStyle = '#65a30d'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); g.globalAlpha = 1;
@@ -135,17 +392,59 @@ export default async function match(id) {
       }
     }
   }
+  // High-damage threshold: top ~30% of hits in this match (at least 220 dmg) or any kill shot.
+  const dmgVals = hits.map(h => h.amount).filter(v => v > 0).sort((a, b) => a - b);
+  const highDmgCutoff = Math.max(220, dmgVals.length ? dmgVals[Math.floor(dmgVals.length * 0.7)] : 220);
+  const isBigShot = s => (s.hit?.amount ?? 0) >= highDmgCutoff || !!s.hit?.exact;
+  const REC = '#c4b5fd';
   function drawShots(g, v, t) {
+    // The recorder's shots the replay shows only as a muzzle flash: a ring at the gun and a short tick along the turret's aim.
+    for (const s of muzzles) {
+      if (s.t > t || t - s.t > SHOT_TAIL) continue;
+      const fade = 1 - (t - s.t) / SHOT_TAIL, [x, y] = v.at(s.x0, s.y0);
+      ring(g, x, y, 6 + 10 * (1 - fade), REC, 2, fade);
+      if (s.az != null) { const a = s.az * Math.PI / 180, L = 34; line(g, [x, y], [x + Math.cos(a) * L, y + Math.sin(a) * L], REC, 2, .9 * fade, [4, 3]); }
+    }
     for (const s of shots) {
       if (s.t > t || t > s.end + SHOT_TAIL) continue;
       const c = s.shooter ? color(s.shooter) : C.soft, start = v.at(s.x0, s.y0), stop = v.at(s.x1, s.y1);
       const f = s.end > s.t ? clamp((t - s.t) / (s.end - s.t), 0, 1) : 1, head = [lerp(start[0], stop[0], f), lerp(start[1], stop[1], f)];
       const fade = t > s.end ? 1 - (t - s.end) / SHOT_TAIL : 1;
+      const isHit = s.outcome === 'hit', isDef = s.outcome === 'deflect', big = isBigShot(s);
       const gun = s.shooter && pos(s.shooter, s.t);
-      if (gun) line(g, v.at(gun.x, gun.y), start, c, 1.5, .55 * fade, s.exact ? null : [4, 4]);
-      line(g, start, head, c, 2, .95 * fade);
-      dot(g, head[0], head[1], 2.6, '#fff');
-      if (f >= 1) ring(g, stop[0], stop[1], 4 + 8 * (1 - fade), c, 1.5, fade);
+      if (s.rec) ring(g, start[0], start[1], 5, REC, 1.6, fade);
+      if (gun) line(g, v.at(gun.x, gun.y), start, c, isHit ? 1.8 : 1.2, (isHit ? .65 : isDef ? .5 : .3) * fade, s.exact ? null : [4, 4]);
+      // High-damage shots get glowing thick gold/crimson tracers; deflect = dashed silver/amber; miss = dotted muted.
+      if (big && isHit) line(g, start, head, '#fbbf24', 6.5, .28 * fade);
+      line(g, start, head, big && isHit ? '#fb7185' : isHit ? '#ff6b6b' : isDef ? '#e2e8f0' : c, big && isHit ? 3.8 : isHit ? 2.6 : isDef ? 2.0 : 1.2, (isHit ? 1 : isDef ? .85 : .42) * fade, isDef ? [5, 3] : !isHit ? [2, 4] : null);
+      if (f < 1) dot(g, head[0], head[1], big ? 4.4 : isHit ? 3.0 : 2.3, big ? '#fef08a' : '#fff');
+      if (f >= 1) {
+        if (isHit) {
+          const boost = big ? 1.7 : 1;
+          g.globalAlpha = (big ? .36 : .28) * fade; g.fillStyle = big ? '#fbbf24' : '#f87171'; g.beginPath(); g.arc(stop[0], stop[1], (7 + 10 * (1 - fade)) * boost, 0, 7); g.fill(); g.globalAlpha = 1;
+          ring(g, stop[0], stop[1], (5 + 10 * (1 - fade)) * boost, big ? '#fde047' : '#f87171', big ? 3.2 : 2.4, fade);
+          if (big) ring(g, stop[0], stop[1], (10 + 18 * (1 - fade)), '#f87171', 2.2, fade * .85);
+          dot(g, stop[0], stop[1], big ? 4.2 : 3, '#fff');
+          if (big && s.hit?.amount) {
+            font(g, 13, 800);
+            const label = `−${num(s.hit.amount)}!`;
+            g.globalAlpha = fade; g.lineWidth = 3.5; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(label, stop[0] + 10, stop[1] - 10 - (1 - fade) * 10);
+            g.fillStyle = '#fde047'; g.fillText(label, stop[0] + 10, stop[1] - 10 - (1 - fade) * 10); g.globalAlpha = 1;
+          }
+        } else if (isDef) {
+          // Ricochet chevron + diamond ring for blocked/bounced shells.
+          const ang = Math.atan2(stop[1] - start[1], stop[0] - start[0]), r0 = 6 + 4 * (1 - fade);
+          g.save(); g.globalAlpha = fade; g.translate(stop[0], stop[1]); g.rotate(ang);
+          g.strokeStyle = '#fbbf24'; g.lineWidth = 2;
+          g.beginPath(); g.moveTo(-4, -r0); g.lineTo(3, 0); g.lineTo(-4, r0); g.stroke();
+          g.strokeStyle = '#f8fafc'; g.lineWidth = 1.6;
+          g.beginPath(); g.moveTo(2, 0); g.lineTo(9, -7); g.moveTo(2, 0); g.lineTo(9, 7); g.stroke();
+          g.restore();
+        } else {
+          g.globalAlpha = .55 * fade; cross(g, stop[0], stop[1], 3.5, C.soft); g.globalAlpha = 1;
+        }
+        mark({ px: stop[0], py: stop[1], shot: s });
+      }
     }
     // A reload starting is a shell fired, even one the replay didn't follow.
     for (const p of P) for (const at of p.line?.reloads ?? []) {
@@ -159,6 +458,18 @@ export default async function match(id) {
       ring(g, x, y, 8 + (t - h.t) * 10, '#f87171', 2.5, fade);
       const src = h.from && PB.get(h.from), there = src && !h.shot && pos(src, h.t);
       if (there) line(g, v.at(there.x, there.y), [x, y], color(src), h.exact ? 2 : 1.2, .75 * fade, h.exact ? null : [3, 5]);
+    }
+  }
+  // A module breaking (engine, gun, turret, track, fire), where the tank was when the game cued it.
+  function drawCrits(g, v, t) {
+    font(g, Math.max(9.5, Math.min(11.5, v.w / 85)), 700);
+    for (const c of critList) {
+      if (c.t > t || t - c.t > 3) continue;
+      const here = pos(c.p, c.t); if (!here) continue;
+      const [x, y] = v.at(here.x, here.y), fade = 1 - (t - c.t) / 3, top = y - 16 - (t - c.t) * 4;
+      g.globalAlpha = fade; g.fillStyle = '#fb923c'; g.strokeStyle = C.ground; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(x, top - 6); g.lineTo(x + 6, top); g.lineTo(x, top + 6); g.lineTo(x - 6, top); g.closePath(); g.stroke(); g.fill();
+      g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(CRIT[c.kind], x + 9, top + 4); g.fillStyle = '#fed7aa'; g.fillText(CRIT[c.kind], x + 9, top + 4); g.globalAlpha = 1;
     }
   }
   function drawSpotting(g, v, t) {
@@ -207,7 +518,55 @@ export default async function match(id) {
       }
       for (const at of p.line?.abilities ?? []) if (at <= t && t - at < 2) ring(g, x, y, size + 6 + (t - at) * 10, '#e9d5ff', 2, 1 - (t - at) / 2);
       if (p.name === view.focus) ring(g, x, y, size + 8, C.ink, 2, .9);
-      dot(g, x, y, size, c);
+      const ori = orientAt(p, t), sScale = Math.min(1.6, 0.95 + ((v.z ?? 1) - 1) * 0.14);
+      if (ori) {
+        // Class-accurate top-down tank silhouette (Light = sleek dart, Medium = sloped tank, Heavy = wide tracked hull).
+        const hr = ori.hull * Math.PI / 180, tc = p.tclass;
+        const L = (size + (tc === 'Heavy' ? 4.2 : tc === 'Light' ? 2.8 : 3.2)) * sScale;
+        const W = (size + (tc === 'Heavy' ? 2.2 : tc === 'Light' ? -1.4 : 0.2)) * sScale;
+        g.save(); g.translate(x, y); g.rotate(hr);
+        // Track treads on Medium & Heavy tanks.
+        if (tc !== 'Light') {
+          g.fillStyle = 'rgba(0,0,0,.62)';
+          const tw = tc === 'Heavy' ? W * 0.34 : W * 0.26;
+          g.fillRect(-L * 0.88, -W - tw * 0.3, L * 1.72, tw);
+          g.fillRect(-L * 0.88, W - tw * 0.7, L * 1.72, tw);
+        }
+        g.fillStyle = c; g.strokeStyle = C.ground; g.lineWidth = 1.6;
+        g.beginPath();
+        if (tc === 'Light') {
+          g.moveTo(L * 1.05, 0); g.lineTo(L * 0.1, W); g.lineTo(-L * 0.82, W * 0.78); g.lineTo(-L * 0.92, 0); g.lineTo(-L * 0.82, -W * 0.78); g.lineTo(L * 0.1, -W);
+        } else if (tc === 'Heavy') {
+          g.moveTo(L * 0.92, -W * 0.6); g.lineTo(L, 0); g.lineTo(L * 0.92, W * 0.6); g.lineTo(L * 0.4, W); g.lineTo(-L * 0.86, W); g.lineTo(-L * 0.92, W * 0.65); g.lineTo(-L * 0.92, -W * 0.65); g.lineTo(-L * 0.86, -W); g.lineTo(L * 0.4, -W);
+        } else {
+          g.moveTo(L, 0); g.lineTo(L * 0.38, W * 0.95); g.lineTo(-L * 0.82, W * 0.9); g.lineTo(-L * 0.88, -W * 0.9); g.lineTo(L * 0.38, -W * 0.95);
+        }
+        g.closePath(); g.fill(); g.stroke();
+        // Front hull indicator notch.
+        g.strokeStyle = 'rgba(255,255,255,.82)'; g.lineWidth = 1.4;
+        g.beginPath(); g.moveTo(L * 0.32, -W * 0.42); g.lineTo(L * 0.84, 0); g.lineTo(L * 0.32, W * 0.42); g.stroke();
+        g.restore();
+        // Turret dome + gun barrel scaled by class.
+        const tr = (ori.turret ?? ori.hull) * Math.PI / 180;
+        const BL = (size + (tc === 'Heavy' ? 12.5 : tc === 'Light' ? 8.5 : 10.5)) * sScale;
+        const trRad = Math.max(2.8, (tc === 'Heavy' ? size * 0.62 : tc === 'Light' ? size * 0.42 : size * 0.52) * sScale);
+        if (ori.turret != null) {
+          g.save(); g.translate(x, y); g.rotate(tr);
+          g.strokeStyle = C.ground; g.lineWidth = tc === 'Heavy' ? 5.2 : 4.0; g.lineCap = 'round';
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(BL, 0); g.stroke();
+          g.strokeStyle = '#fff'; g.lineWidth = tc === 'Heavy' ? 2.6 : 1.9;
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(BL, 0); g.stroke();
+          if (tc === 'Heavy') { g.fillStyle = '#fff'; g.fillRect(BL - 2, -2.6, 3.2, 5.2); }
+          g.restore();
+        }
+        g.fillStyle = c; g.strokeStyle = C.ground; g.lineWidth = 1.6;
+        g.beginPath();
+        if (tc === 'Heavy') { g.rect(x - trRad * 0.85, y - trRad * 0.78, trRad * 1.7, trRad * 1.56); }
+        else { g.arc(x, y, trRad, 0, 7); }
+        g.fill(); g.stroke();
+      } else {
+        dot(g, x, y, size, c);
+      }
       if (seen) eye(g, x, y - size - 12, 5.5);
       const hp = hpAt(p, t);
       if (hp != null && p.maxHp) { const f = clamp(hp / p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x - 11, y + size + 3, 22, 3.5); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(x - 11, y + size + 3, 22 * f, 3.5); }
@@ -241,26 +600,33 @@ export default async function match(id) {
       }
     }
   }
-  // One frame on any canvas: the page's, or an export's.
+  // One frame on any canvas: the page's (with zoom/pan), or an export's (always full map).
   function drawFrame(g, v, t, { hover = false, stamp = false } = {}) {
     collecting = hover; spottedNow = false;
-    g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h); g.drawImage(v.base, 0, 0, v.w, v.h);
+    const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
+    g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h);
+    g.drawImage(v.base, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
     if (view.layer === 'replay') {
+      if (view.depth) drawDepthMap(g, v);
       if (view.zones) drawZones(g, v, t);
       if (view.spotting) drawSpotting(g, v, t);
       if (view.spotLines) drawSpotters(g, v, t);
+      if (view.aimLines) drawAimLines(g, v, t);
       if (view.abilities) drawAbilities(g, v, t);
       if (view.shots) drawShots(g, v, t);
+      if (view.crits && critList.length) drawCrits(g, v, t);
       drawTanks(g, v, t, hover);
     } else drawStatic(g, v, t);
     if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''}`, 16, 8 + Math.max(17, v.w / 48)); }
   }
   const render = () => {
     if (!V) rebuild(); if (!V) return;
-    const t = now;
-    time.textContent = `${clock(t)} / ${clock(end)}`; slider.value = t; updateSide(t);
-    if (view.layer !== 'replay') { const key = `${view.layer}|${view.who}|${view.shots}|${Math.floor(t)}|${V.w}`; if (key === heatKey) return; heatKey = key; }
-    spots = []; drawFrame(ctx, V, t, { hover: true }); collecting = false;
+    clampCam();
+    const t = now, zv = camView(V);
+    time.textContent = `${clock(t)} / ${clock(end)}${matchLeft(t) != null ? ` · ${clock(matchLeft(t))} left` : ''}`; slider.value = t; updateSide(t);
+    if (view.layer !== 'replay') { const key = `${view.layer}|${view.who}|${view.shots}|${Math.floor(t)}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
+    spots = []; drawFrame(ctx, zv, t, { hover: true }); collecting = false;
+    if (pinned) positionPopup(zv);
     // Keep the spotted rings pulsing while paused.
     if (spottedNow && !raf && !pulse && !reduced() && canvas.isConnected) pulse = setTimeout(() => { pulse = 0; render(); }, 70);
   };
@@ -268,29 +634,113 @@ export default async function match(id) {
 
   // Hover: a tank's player, tank, health and build; a hit; a fight; an ability.
   const tankText = (p, t) => {
-    const hp = hpAt(p, t), lines = [`${p.me ? 'You' : p.name} · ${p.tank}${p.side === 'enemy' ? ' (enemy)' : ''}`];
+    const hp = hpAt(p, t), lines = [`${p.me ? 'You' : p.name}${p.clan ? ` [${p.clan}]` : ''} · ${p.tank}${p.side === 'enemy' ? ' (enemy)' : ''}`];
     lines.push(p.died != null && t >= p.died ? `Destroyed at ${clock(p.died)}` : `Health ${num(hp)}${p.maxHp ? ` of ${num(p.maxHp)}` : ''}`);
     lines.push(`Kills ${num(p.kills)} · dealt ${num(p.damage)} · taken ${num(p.damage_taken)} · blocked ${num(p.blocked)}`);
     if (p.keystone) lines.push(`Keystone: ${p.keystone}`);
     if (p.shells?.length) lines.push(`Shells: ${p.shells.join(', ')}`);
     if (p.components?.length) lines.push(`Components: ${p.components.join(', ')}`);
-    if (p.ability) lines.push(`Ability: ${p.ability}${p.line ? `, used ${p.line.abilities.length}×` : ''}`);
+    if (p.ability) lines.push(`Ability: ${p.ability}${p.line ? `, used ${p.line.abilities.length}×` : ''}${p.abilityDesc ? ` — ${p.abilityDesc}` : ''}`);
     if (p.line) lines.push(inWindow(p.line.spotted, t) ? 'Spotted by the other team right now' : `Spotted ${p.line.spotted.length}× this match`);
     else if (p.me && tel.timelines) lines.push('Your own spotted state isn\'t in the replay');
     const sw = spotText(p, t); if (sw) lines.push(sw);
+    const ori = orientAt(p, t);
+    if (ori) {
+      const alt = ori.z != null ? ` · alt ${Math.round(ori.z)} m` : '';
+      const myOri = me && !p.me ? orientAt(me, t) : null;
+      const rel = ori.z != null && myOri?.z != null ? ` (${ori.z - myOri.z >= 0 ? '+' : ''}${Math.round(ori.z - myOri.z)} m vs you)` : '';
+      lines.push(`Facing: hull ${Math.round(ori.hull)}° ${compass(ori.hull)}${ori.turret != null ? ` · turret ${Math.round(ori.turret)}° ${compass(ori.turret)}` : ''}${ori.pitch != null ? ` (pitch ${ori.pitch >= 0 ? '+' : ''}${Math.round(ori.pitch)}°)` : ''}${alt}${rel}${ori.exact ? '' : ' (est.)'}`);
+      const lock = aimTarget(p, t);
+      if (lock) lines.push(`Aiming at: ${nm(lock.target.name)} (${lock.distM} m${lock.dzM != null ? `, Δz ${lock.dzM >= 0 ? '+' : ''}${lock.dzM} m` : ''}, ${lock.pitchErr != null ? '3D aim' : 'yaw aim'})`);
+    }
     const sx = spotting?.players?.[p.name]; if (sx?.spots != null) lines.push(`Spotting: assist ${num(p.assist)} · enemies spotted ${num(sx.spots)} (est.)`);
-    if (p.stats.DetectionRadius) lines.push(`GameData: detection ${p.stats.DetectionRadius}, vision ${p.stats.VisionRadius}, ${p.stats.ShellDamage ?? '?'} per shell`);
+    if (p.stats.DetectionRadius) lines.push(`GameData: camo ${p.stats.CamoPercentage ?? '?'}%, detection ${p.stats.DetectionRadius} m, vision ${p.stats.VisionRadius} m, ${p.stats.ShellDamage ?? '?'} per shell`);
     return lines;
   };
   const fightText = f => [`${clock(f.start)} to ${clock(f.end)}${f.square ? ` in ${f.square}` : ''}`, `Your team lost ${f.lost} and killed ${f.killed}`, `Damage taken ${num(f.taken)}, dealt ${num(f.dealt)}`];
-  const abilityText = a => [`${KIND[a.kind] ?? a.kind} at ${clock(a.t)}`, a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
-    a.end != null ? `Lasted until ${clock(a.end)}` : a.kind === 'bush' ? 'The replay doesn\'t say when it went' : 'End not in the replay',
-    a.kind === 'bubble' || a.kind === 'smoke' ? 'Its size isn\'t in the replay: the marker shows where, not how far it reached' : null].filter(Boolean);
+  const shotText = s => {
+    const lbl = s.outcome === 'hit' ? 'HIT' : s.outcome === 'deflect' ? 'DEFLECT / BLOCKED' : 'MISS';
+    return [`${lbl} · ${s.ammo ?? 'Shell'} at ${clock(s.end)}`,
+      s.shooter ? `${s.exact ? 'Fired by' : 'Likely'} ${s.shooter.me ? 'you' : `${s.shooter.name} (${s.shooter.tank})`}` : 'Shooter not in replay',
+      s.outcomeNote].filter(Boolean);
+  };
+  const abilityText = a => {
+    const durLine = a.dur != null
+      ? `${a.exactEnd ? 'Lasted' : 'Est. duration'} ${a.dur} s (until ${clock(a.end)})${a.extraPts ? ` · base ${a.baseDur} s + ${a.extraPts} pt${a.extraPts > 1 ? 's' : ''} Repulsor Duration` : a.baseDur && !a.exactEnd ? ' from GameData' : ''}`
+      : a.kind === 'bush' ? 'The replay doesn\'t say when it went' : 'End not in the replay';
+    return [`${KIND[a.kind] ?? a.kind} at ${clock(a.t)}`,
+      a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
+      durLine,
+      a.keystoneNote,
+      a.kind === 'bubble' || a.kind === 'smoke' ? 'Exact shape/size isn\'t in the replay: marker shows placement' : null].filter(Boolean);
+  };
+  const describeHit = hit => {
+    if (hit.tank) return { kind: 'tank', badge: hit.tank.side === 'enemy' ? 'Enemy' : hit.tank.me ? 'You' : 'Ally', title: `${hit.tank.me ? 'You' : hit.tank.name}${hit.tank.clan ? ` [${hit.tank.clan}]` : ''}`, lines: tankText(hit.tank, now).slice(1), wx: pos(hit.tank, now)?.x, wy: pos(hit.tank, now)?.y, tank: hit.tank };
+    if (hit.shot) return { kind: 'shot', badge: hit.shot.outcome.toUpperCase(), title: `${hit.shot.ammo ?? 'Shell'} · ${clock(hit.shot.end)}`, lines: shotText(hit.shot).slice(1), wx: hit.shot.x1, wy: hit.shot.y1 };
+    if (hit.ability) return { kind: 'ability', badge: KIND[hit.ability.kind] ?? hit.ability.kind, title: `${KIND[hit.ability.kind] ?? hit.ability.kind} · ${clock(hit.ability.t)}`, lines: abilityText(hit.ability).slice(1), wx: hit.ability.x, wy: hit.ability.y };
+    if (hit.f) return { kind: 'fight', badge: 'Fight', title: `${clock(hit.f.start)}–${clock(hit.f.end)}`, lines: fightText(hit.f).slice(1), wx: hit.f.x, wy: hit.f.y };
+    const h = hit.h, victim = byName.get(h.victim), src = h.from;
+    return { kind: 'hit', badge: `−${num(h.amount)} HP`, title: `${h.victim === me?.name ? 'You' : h.victim} (${victim?.tank ?? '?'})`, lines: [`At ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}`, src ? `${h.exact ? 'Killed by' : h.shot ? 'A traced shell from' : 'Likely from'} ${src === me?.name ? 'you' : src} (${PB.get(src)?.tank ?? '?'})${h.range && !h.shot ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source'], wx: h.x, wy: h.y };
+  };
+  const closePopup = () => { pinned = null; popup.hidden = true; };
+  const positionPopup = zv => {
+    if (!pinned) return;
+    const at = pinned.tank ? pos(pinned.tank, now) : { x: pinned.wx, y: pinned.wy };
+    if (!at || at.x == null) return;
+    const [sx, sy] = zv.at(at.x, at.y);
+    const pw = 250, ph = popup.offsetHeight || 140;
+    const left = clamp(sx + 14, 8, Math.max(8, zv.w - pw - 8));
+    const top = clamp(sy - 16, 8, Math.max(8, zv.h - ph - 8));
+    popup.style.left = `${left}px`; popup.style.top = `${top}px`;
+  };
+  const openPopup = hit => {
+    pinned = describeHit(hit);
+    const closeBtn = el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Close popup', onclick: closePopup }, '×');
+    const acts = pinned.tank ? el('div', { class: 'mv-pop-acts' },
+      el('button', { class: 'act ghost small', type: 'button', onclick: () => { const a = pos(pinned.tank, now); if (a && V) { const [bx, by] = V.at(a.x, a.y); cam.z = Math.max(cam.z, 2.8); cam.ox = -(bx - V.w / 2) * cam.z; cam.oy = -(by - V.h / 2) * cam.z; clampCam(); updateZoomUI(); heatKey = null; render(); } } }, 'Zoom in'),
+      el('button', { class: 'act ghost small', type: 'button', onclick: () => { view.focus = view.focus === pinned.tank.name ? null : pinned.tank.name; heatKey = null; render(); } }, view.focus === pinned.tank.name ? 'Unfollow' : 'Follow')) : null;
+    popup.replaceChildren(
+      el('div', { class: 'mv-pop-head' }, pinned.tank?.vid ? picture('vehicles', pinned.tank.vid, pinned.tank.tank) : null, el('span', { class: `mv-pop-badge ${pinned.kind} ${pinned.badge.toLowerCase()}` }, pinned.badge), el('b', {}, pinned.title), closeBtn),
+      el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))),
+      acts);
+    popup.hidden = false;
+    if (V) positionPopup(camView(V));
+  };
+  // Wheel zoom toward cursor, drag to pan, double-click to zoom/reset, click to open popup.
+  let drag = null;
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const box = canvas.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.28 : 1 / 1.28, e.clientX - box.left, e.clientY - box.top);
+  }, { passive: false });
+  canvas.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, ox: cam.ox, oy: cam.oy, moved: false };
+    if (cam.z > 1.001) canvas.style.cursor = 'grabbing';
+  });
+  const onWinMove = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 4) drag.moved = true;
+    if (drag.moved && cam.z > 1.001) { cam.ox = drag.ox + dx; cam.oy = drag.oy + dy; clampCam(); heatKey = null; render(); }
+  };
+  const onWinUp = () => { if (drag) { setTimeout(() => { drag = null; }, 0); if (cam.z > 1.001) canvas.style.cursor = 'grab'; } };
+  window.addEventListener('mousemove', onWinMove);
+  window.addEventListener('mouseup', onWinUp);
+  canvas.addEventListener('dblclick', e => {
+    const box = canvas.getBoundingClientRect();
+    if (cam.z > 1.05) resetZoom(); else zoomAt(2.4, e.clientX - box.left, e.clientY - box.top);
+  });
+  zoomInBtn.addEventListener('click', () => zoomAt(1.35));
+  zoomOutBtn.addEventListener('click', () => zoomAt(1 / 1.35));
+  zoomResetBtn.addEventListener('click', resetZoom);
   canvas.addEventListener('mousemove', e => {
+    if (drag?.moved) return hideTip();
     const hit = hitAt(canvas, spots, e, 12);
-    canvas.style.cursor = hit?.tank ? 'pointer' : '';
+    canvas.style.cursor = hit ? 'pointer' : (cam.z > 1.001 ? 'grab' : 'default');
     if (!hit) return hideTip();
     if (hit.tank) return showTip(e, tankText(hit.tank, now));
+    if (hit.shot) return showTip(e, shotText(hit.shot));
     if (hit.ability) return showTip(e, abilityText(hit.ability));
     if (hit.f) return showTip(e, fightText(hit.f));
     const h = hit.h, victim = byName.get(h.victim), src = h.from;
@@ -298,14 +748,42 @@ export default async function match(id) {
       src ? `${h.exact ? 'Killed by' : h.shot ? 'A traced shell from' : 'Likely from'} ${src === me?.name ? 'you' : src} (${PB.get(src)?.tank ?? '?'})${h.range && !h.shot ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source']);
   });
   canvas.addEventListener('mouseleave', hideTip);
-  canvas.addEventListener('click', e => { const hit = hitAt(canvas, spots, e, 12); view.focus = hit?.tank && hit.tank.name !== view.focus ? hit.tank.name : null; heatKey = null; render(); });
+  canvas.addEventListener('click', e => {
+    if (drag?.moved) return;
+    const hit = hitAt(canvas, spots, e, 14);
+    if (!hit) { closePopup(); view.focus = null; heatKey = null; render(); return; }
+    if (hit.tank) view.focus = hit.tank.name;
+    openPopup(hit); heatKey = null; render();
+  });
 
-  // Playback, smooth: requestAnimationFrame moves the clock by real time times the speed.
+  // Playback, smooth: requestAnimationFrame moves the clock; Bullet cam speeds up between shots & slows on impacts.
+  let bulletCam = false;
+  const bulletBadge = el('span', { class: 'mv-bcam-state', hidden: true });
+  const bulletBtn = el('button', { class: 'act ghost small mv-bcam', type: 'button', 'aria-pressed': 'false', title: 'Fast-forward between shots, slow down on shots & big hits' }, 'Bullet cam');
+  bulletBtn.addEventListener('click', () => {
+    bulletCam = !bulletCam;
+    bulletBtn.setAttribute('aria-pressed', String(bulletCam));
+    bulletBtn.classList.toggle('is-on', bulletCam);
+    bulletBadge.hidden = !bulletCam;
+    bulletBadge.textContent = '';
+  });
+  const bulletSpeed = t => {
+    const bigHit = shots.some(s => isBigShot(s) && t >= s.t - 0.15 && t <= s.end + 0.7) || hits.some(h => (h.amount >= highDmgCutoff || h.exact) && Math.abs(t - h.t) <= 0.6);
+    if (bigHit) return [0.35, 'BIG HIT 0.35×', 'big'];
+    const active = shots.some(s => t >= s.t - 0.1 && t <= s.end + 0.45) || hits.some(h => Math.abs(t - h.t) <= 0.35);
+    if (active) return [0.65, 'Shot 0.65×', 'shot'];
+    return [10, 'Fast 10×', 'fast'];
+  };
   const play = el('button', { class: 'act main play', type: 'button', 'aria-pressed': 'false' }, 'Play');
-  const stop = () => { cancelAnimationFrame(raf); raf = 0; play.textContent = 'Play'; play.setAttribute('aria-pressed', 'false'); };
+  const stop = () => { cancelAnimationFrame(raf); raf = 0; play.textContent = 'Play'; play.setAttribute('aria-pressed', 'false'); bulletBadge.textContent = ''; };
   const tick = stamp => {
     const dt = Math.min(0.1, (stamp - lastFrame) / 1000); lastFrame = stamp;
-    now = Math.min(end, now + dt * view.speed); render();
+    let spd = view.speed;
+    if (bulletCam) {
+      const [bs, label, cls] = bulletSpeed(now);
+      spd = bs; bulletBadge.textContent = label; bulletBadge.className = `mv-bcam-state ${cls}`;
+    }
+    now = Math.min(end, now + dt * spd); render();
     if (now >= end) stop(); else raf = requestAnimationFrame(tick);
   };
   play.addEventListener('click', () => {
@@ -313,9 +791,9 @@ export default async function match(id) {
     play.textContent = 'Pause'; play.setAttribute('aria-pressed', 'true'); lastFrame = performance.now(); raf = requestAnimationFrame(tick);
   });
   slider.addEventListener('input', () => seek(+slider.value));
-  canvas.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); play.click(); } else if (e.key === 'ArrowRight') seek(now + 5); else if (e.key === 'ArrowLeft') seek(now - 5); });
+  canvas.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); play.click(); } else if (e.key === 'ArrowRight') seek(now + 5); else if (e.key === 'ArrowLeft') seek(now - 5); else if (e.key === 'Escape') closePopup(); else if (e.key === '+' || e.key === '=') zoomAt(1.3); else if (e.key === '-') zoomAt(1 / 1.3); else if (e.key === '0') resetZoom(); });
   let exporting = null;
-  nav.cleanup = () => { stop(); clearTimeout(pulse); pulse = 0; exporting?.cancel(); };
+  nav.cleanup = () => { stop(); clearTimeout(pulse); pulse = 0; window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && now === 0) now = end; redrawControls(); } render(); };
   const check = (key, text, title) => el('label', { class: 'check', title }, el('input', { type: 'checkbox', checked: view[key], onchange: e => { view[key] = e.target.checked; remember(); heatKey = null; render(); keys.replaceChildren(keyFor()); } }), text);
@@ -325,11 +803,15 @@ export default async function match(id) {
   const controls = el('div', { class: 'mv-controls' }), keys = el('div', { class: 'mv-keys' });
   const swatch = (c, text, shape = 'dot') => el('span', {}, el('i', { class: `mv-sw ${shape}`, style: `--c:${c}` }), text);
   const keyFor = () => view.layer === 'replay' ? el('div', { class: 'legend mv-legend' },
-    swatch(C.me, 'You'), swatch(C.ally, 'Your team'), swatch(C.enemy, 'Enemy'),
-    view.shots ? swatch('#fff', 'Shell in flight (dashed: gun traced back, likely)', 'line') : null, view.shots ? swatch('#f87171', 'Hit taken', 'ring') : null,
+    swatch(C.me, 'You'), swatch(C.ally, 'Your team'), swatch(C.enemy, 'Enemy'), swatch('#fff', 'Turret barrel / hull nose', 'line'),
+    view.shots && (muzzles.length || shots.some(s => s.rec)) ? swatch('#c4b5fd', 'Recorder shot (muzzle, aim)', 'ring') : null, view.crits && critList.length ? swatch('#fb923c', 'Module break') : null,
+    view.shots ? swatch('#f87171', 'Shot hit', 'line') : null, view.shots ? swatch('#fbbf24', 'Shot deflected/blocked', 'line') : null, view.shots ? swatch(C.soft, 'Shot missed', 'line') : null,
     view.abilities ? swatch('#cbd5e1', 'Smoke screen') : null, view.abilities ? swatch(C.soft, 'Repulsor bubble', 'ring') : null, view.abilities ? swatch('#e9d5ff', 'Ability used', 'ring') : null,
     view.zones ? Object.values(ZONE).map(([c, text]) => swatch(c, text, 'sq')) : null, swatch(SPOT, 'Spotted (pulsing ring and eye)', 'ring pulse'),
     view.spotLines && spotting ? swatch(SPOT, 'Spotter line (dashed: likely, estimated)', 'line') : null,
+    view.aimLines ? swatch(C.ink, 'Aim ray (solid + reticle: locked on enemy)', 'line') : null,
+    view.depth && elev ? swatch('#38bdf8', `Low (${Math.round(elev.z_min)} m)`) : null,
+    view.depth && elev ? swatch('#f59e0b', `High (${Math.round(elev.z_max)} m)`) : null,
     view.spotting ? swatch(C.soft, 'Spotting radius (detection; dashed: vision)', 'ring') : null)
     : view.layer === 'damage' ? el('p', { class: 'summary' }, 'Each dot is a loss of health where the tank was; bigger dots are bigger hits. Lines run to a traced shell\'s gun when one landed there, else to the nearest enemy in range, the likely source. Solid lines are killing blows, which the replay names exactly. White crosses are deaths.')
       : view.layer === 'contact' ? el('p', { class: 'summary' }, 'Bright areas are where tanks of both teams were within 150 m of each other. Only enemies the game showed you count.')
@@ -337,7 +819,9 @@ export default async function match(id) {
   const redrawControls = () => {
     controls.replaceChildren(...[segmented('Show', layers, view.layer, set('layer'), { small: true }),
       view.layer === 'damage' ? segmented('Whose damage', whose, view.who, set('who'), { small: true }) : null,
-      view.layer === 'replay' ? el('div', { class: 'mv-checks' }, check('shots', 'Shots & hits'), check('abilities', 'Abilities'), check('zones', 'Zones'),
+      view.layer === 'replay' ? el('div', { class: 'mv-checks' }, check('shots', 'Shots & hits'), check('abilities', 'Abilities'), critList.length ? check('crits', 'Module breaks', 'Engine, gun, turret and track crits, from the game\'s own cues') : null, check('zones', 'Zones'),
+        elev?.points?.length ? check('depth', 'Depth map', '3D elevation overlay measured from tank positions driven in this match (blue low, amber high)') : null,
+        P.some(p => p.ori?.length) ? check('aimLines', 'Aim lines', 'Turret aim rays and 3D target locks between models') : null,
         spotting ? hot(check('spotLines', 'Spotter lines', 'A line from whoever spotted each spotted tank (estimated from the spotting bonus); dashed means the nearest enemy in vision range, a likely spotter')) : null,
         hot(check('spotting', 'Spotting radius', 'Circles on the map: detection range around every tank, and vision range (dashed) around you or the tank you click (GameData)')),
         segmented('Labels', [['tank', 'Tank'], ['player', 'Name'], ['none', 'None']], view.labels, set('labels'), { small: true })) : view.layer === 'damage' ? check('shots', 'Lines to the source') : null].filter(Boolean));
@@ -350,6 +834,7 @@ export default async function match(id) {
   // ---------- Side bars: every tank's health now and when it took damage, and from whom ----------
   const eyeIcon = () => svg('svg', { viewBox: '0 0 24 24', class: 'mv-eye-ico', 'aria-hidden': 'true' }, svg('path', { d: 'M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z' }), svg('circle', { cx: 12, cy: 12, r: 3.6 }));
   const rowsFor = list => list.map(p => {
+    const enBar = el('i'), enRow = p.en?.max ? el('div', { class: 'mv-en', title: `Ability energy${p.en.cost ? ` (a cast costs about ${Math.round(100 * p.en.cost / p.en.max)}%)` : ''}` }, enBar) : null;
     const bar = el('i'), hpText = el('small', { class: 'num' }), cursor = el('b', { class: 'mv-cursor' }), strip = el('canvas', { class: 'mv-strip', 'aria-hidden': 'true' });
     const eyeBadge = el('span', { class: 'mv-eye', hidden: true, title: 'Spotted by the other team right now' }, eyeIcon()), spotBy = el('small', { class: 'mv-spotby' });
     const name = el('span', { class: 'mv-name' }); name.textContent = p.me ? 'You' : p.name;
@@ -357,16 +842,18 @@ export default async function match(id) {
       onclick: () => { view.focus = view.focus === p.name ? null : p.name; heatKey = null; sideKey = -1; render(); },
       onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } },
     el('div', { class: 'mv-who' }, el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), eyeBadge, hpText), spotBy,
-    el('div', { class: 'mv-hp' }, bar), el('div', { class: 'mv-track' }, strip, cursor));
+    el('div', { class: 'mv-hp' }, bar), enRow, el('div', { class: 'mv-track' }, strip, cursor));
     strip.addEventListener('mousemove', e => {
       const box = strip.getBoundingClientRect(), t = (e.clientX - box.left) / box.width * end;
       const near = hits.filter(h => h.victim === p.name && Math.abs(h.t - t) < end / 80);
+      const cast = (p.en?.casts ?? []).filter(c => Math.abs(c - t) < end / 80), broke = critList.filter(c => c.p === p && Math.abs(c.t - t) < end / 80);
+      if (cast.length || broke.length) return showTip(e, [`${p.me ? 'You' : p.name} around ${clock(t)}`, ...cast.map(c => `${clock(c)}: ability cast (inferred from the energy drop)`), ...broke.map(c => `${clock(c.t)}: ${CRIT[c.kind]} knocked out`), ...near.map(h => `${clock(h.t)}: −${num(h.amount)}`)]);
       if (!near.length) return hideTip();
       showTip(e, [`${p.me ? 'You' : p.name} took ${num(near.reduce((a, h) => a + h.amount, 0))} around ${clock(t)}`, ...near.map(h => `${clock(h.t)}: −${num(h.amount)} ${h.from ? `${h.exact ? 'killed by' : h.shot ? 'traced shell from' : 'likely from'} ${h.from === me?.name ? 'you' : `${h.from} (${PB.get(h.from)?.tank ?? '?'})`}` : 'source not seen'}`)]);
     });
     strip.addEventListener('mouseleave', hideTip);
     strip.addEventListener('click', e => { e.stopPropagation(); const box = strip.getBoundingClientRect(); seek((e.clientX - box.left) / box.width * end); });
-    return { p, row, bar, hpText, cursor, strip, eye: eyeBadge, spotBy };
+    return { p, row, bar, enBar, hpText, cursor, strip, eye: eyeBadge, spotBy };
   });
   const sideRows = [...rowsFor(P.filter(p => p.side !== 'enemy')), ...rowsFor(P.filter(p => p.side === 'enemy'))];
   const feed = el('ol', { class: 'mv-feed' });
@@ -376,6 +863,8 @@ export default async function match(id) {
       s.strip.width = w * ratio; s.strip.height = h * ratio; const g = s.strip.getContext('2d'); g.scale(ratio, ratio);
       g.fillStyle = 'rgba(127,127,127,.12)'; g.fillRect(0, 0, w, h);
       if (s.p.died != null) { g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(s.p.died / end * w, 0, w, h); }
+      for (const at of s.p.en?.casts ?? []) { g.fillStyle = '#c4b5fd'; g.beginPath(); const x = at / end * w; g.moveTo(x - 3, 0); g.lineTo(x + 3, 0); g.lineTo(x, 5); g.closePath(); g.fill(); }
+      for (const c of critList) if (c.p === s.p) { g.fillStyle = '#fb923c'; g.fillRect(c.t / end * w - 1, h - 3, 2.5, 3); }
       const top = Math.max(1, ...hits.map(x => x.amount));
       for (const hh of hits) if (hh.victim === s.p.name) {
         const src = hh.from && PB.get(hh.from); g.fillStyle = src ? color(src) : C.soft;
@@ -419,6 +908,7 @@ export default async function match(id) {
       s.bar.style.width = `${f * 100}%`; s.bar.className = f > .5 ? 'ok' : f > .25 ? 'mid' : 'low';
       s.hpText.textContent = dead ? 'destroyed' : hp == null ? '–' : num(hp); s.row.classList.toggle('dead', dead); s.row.classList.toggle('focus', view.focus === s.p.name);
       s.cursor.style.left = `${t / end * 100}%`;
+      if (s.enBar) { const e = dead ? null : energyAt(s.p, t); s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ''; }
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);
       s.spotBy.textContent = dead ? '' : spotText(s.p, t) ?? (seen ? 'Spotted by the other team' : '');
     }
@@ -427,6 +917,7 @@ export default async function match(id) {
     for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? 'You' : h.victim} −${num(h.amount)}`, h.from ? `${h.exact ? 'killed by' : h.shot ? 'shell from' : 'likely'} ${h.from === me?.name ? 'you' : PB.get(h.from)?.tank ?? '?'}` : 'unseen', PB.get(h.victim)]);
     for (const a of abilities) if (a.t <= t && t - a.t <= 12 && a.kind !== 'bush') recent.push([a.t, `${KIND[a.kind]}`, a.owner ? `${a.likely ? 'likely ' : ''}${a.owner.me ? 'you' : a.owner.tank}` : '', a.owner]);
     for (const d of m.deaths) if (d.t <= t && t - d.t <= 12) recent.push([d.t, `${d.victim === me?.name ? 'You' : PB.get(d.victim)?.tank ?? d.victim} destroyed`, d.killer ? `by ${d.killer === me?.name ? 'you' : PB.get(d.killer)?.tank ?? '?'}` : '', PB.get(d.victim)]);
+    if (view.crits) for (const c of critList) if (c.t <= t && t - c.t <= 12) recent.push([c.t, `${CRIT[c.kind]} knocked out`, c.p.me ? 'you' : c.p.tank, c.p]);
     recent.sort((a, b) => b[0] - a[0]);
     feed.replaceChildren(...recent.slice(0, 7).map(([at, what, why, who]) => { const li = el('li', {}, el('span', { class: 'num' }, clock(at)), el('i', { class: 'mv-sw dot', style: `--c:${who ? color(who) : C.soft}` })); const b = el('b'); b.textContent = what; li.append(b, el('small', {}, why)); return li; }),
       ...(recent.length ? [] : [el('li', { class: 'none' }, 'Nothing in the last 12 s')]));
@@ -477,8 +968,8 @@ export default async function match(id) {
     m.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null,
     controls,
     el('div', { class: 'mv-body' },
-      el('div', { class: 'mv-stage' }, canvas, el('div', { class: 'tools player' }, play, speedBox, slider, time), spotBox, keys,
-        note(`Shells are the ones the server sent to your game (${shots.length} here), so far-off fights show fewer; yours rarely appear. Who fired is exact when the replay names the shooter (${shots.filter(s => s.exact).length}), otherwise traced back along the shell's path (${shots.filter(s => s.by && !s.exact).length}, likely). Hover a tank for its build; click one to follow it.`)),
+      el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup), el('div', { class: 'tools player' }, play, bulletBtn, bulletBadge, speedBox, slider, time, zoomBox), spotBox, keys,
+        note(`Shells sent to your game (${shots.filter(s => !s.rec || s.x1 != null).length}: ${shots.filter(s => s.outcome === 'hit').length} hit, ${shots.filter(s => s.outcome === 'deflect').length} deflected/blocked, ${shots.filter(s => s.outcome === 'miss').length} missed). Scroll to zoom, drag to pan, double-click to reset, click any tank, shot or ability for a popup.`)),
       sidebar));
 
   const fightsCard = r.fights.length ? card({ eyebrow: 'Fights', title: `${r.fights.length} fights`, summary: 'Stretches where tanks of both teams were close. Click one to see it on the map.' },
@@ -509,6 +1000,11 @@ export default async function match(id) {
         { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe, 'Every hit as a list')) : null,
     fightsCard,
     spottingCard(m, tel, me, end, jump),
+    verticalCard(P, hits, elev, me, orientAt, jump),
+    shotsCard(P, shots, me),
+    matchActivationsCard(P, tel, me),
+    stateCard(P, tel, end, me),
+    effectiveBuildCard(P, me, catalog),
     telemetryCard(tel, m.players, me, end),
     winnersCard(m.match_id),
     m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}` }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
@@ -656,6 +1152,11 @@ function telemetryCard(tel, allPlayers, me, end) {
   const zoneLabel = { heal: 'Heal', ammo: 'Ammo', ability: 'Energy' };
   const depLabel = { bush: 'Bush', smoke: 'Smoke', bubble: 'Bubble', push: 'Bubble', mortar: 'Mortar', spot_pulse: 'Spot pulse' };
   const pingLabel = tag => tag.replace(/\./g, ' · ');
+  const cues = tel.cues ?? {}, cueFires = new Map();
+  for (const [, name] of cues.fires ?? []) if (name) cueFires.set(name, (cueFires.get(name) ?? 0) + 1);
+  const compTriggers = cues.component_triggers ?? {};
+  const blockedCount = (tel.blocked_events ?? []).length;
+  const captures = (tel.capture ?? []).filter(z => z.max_points > 0);
   const mods = e => {
     const bits = [];
     if (e.track_breaks) bits.push(`Track ${e.track_breaks}`);
@@ -664,14 +1165,22 @@ function telemetryCard(tel, allPlayers, me, end) {
     if (e.flips) bits.push(`Flip ${e.flips}`);
     return bits.length ? bits.join(', ') : '–';
   };
-  const utilText = name => { const d = deploy[name]; return d ? Object.entries(d).map(([k, v]) => `${depLabel[k] ?? k} ${v}`).join(', ') : '–'; };
+  const utilText = name => {
+    const d = deploy[name], ct = compTriggers[name];
+    const parts = [];
+    if (d) parts.push(...Object.entries(d).map(([k, v]) => `${depLabel[k] ?? k} ${v}`));
+    if (ct) parts.push(...Object.entries(ct).map(([k, v]) => `${k} ${v}×`));
+    return parts.length ? parts.join(', ') : '–';
+  };
   const dcSet = new Map(dcs.map(d => [d.player, d.t]));
-  const rows = allPlayers.filter(p => pings[p.name] || events[p.name] || deploy[p.name] || dcSet.has(p.name));
+  const rows = allPlayers.filter(p => pings[p.name] || events[p.name] || deploy[p.name] || dcSet.has(p.name) || cueFires.has(p.name) || compTriggers[p.name]);
   const summaryBits = [];
   if (myPing) summaryBits.push(`Your ping averaged ${Math.round(myPing.avg)} ms (${myPing.min}–${myPing.max} ms)`);
   if (disp) summaryBits.push(`Your dispersion avg ${disp.avg.toFixed(2)} (min ${disp.min.toFixed(2)})`);
   if (zones.length) summaryBits.push(`${zones.length} zone ${zones.length === 1 ? 'use' : 'uses'}`);
   if (callouts.length) summaryBits.push(`${callouts.length} ping ${callouts.length === 1 ? 'callout' : 'callouts'}`);
+  if (blockedCount) summaryBits.push(`${blockedCount} blocked/bounced ${blockedCount === 1 ? 'shot' : 'shots'}`);
+  if (captures.length) summaryBits.push(`base cap ${captures.map(z => `${z.max_points} pts`).join(' / ')}`);
   if (dcs.length) summaryBits.push(`${dcs.length} mid-match ${dcs.length === 1 ? 'disconnect' : 'disconnects'}`);
   const who = name => { const s = el('span'); s.textContent = name ?? ''; return s; };
   return card({ eyebrow: 'Telemetry', title: 'Ping, spotting and match events', cls: 'mv-wide', summary: summaryBits.join(' · ') || null },
@@ -683,22 +1192,62 @@ function telemetryCard(tel, allPlayers, me, end) {
     rows.length ? table([
       { head: 'Player', cell: p => {
         const tm = titles[p.name], tagText = tm?.mastery ? `L${tm.mastery}` : null;
-        return el('span', {}, who(p.name), tagText ? el('small', { class: 'few', title: tm.title ?? 'Mastery' }, ` ${tagText}`) : null,
+        return el('span', {}, who(p.name), tel.clans?.[p.name] ? el('small', { class: 'few' }, ` [${tel.clans[p.name]}]`) : null, tagText ? el('small', { class: 'few', title: tm.title ?? 'Mastery' }, ` ${tagText}`) : null,
           dcSet.has(p.name) ? el('small', { class: 'few' }, ` left ${clock(dcSet.get(p.name))}`) : null);
       } },
       { head: 'Tank', cell: p => p.tank },
       { head: 'Ping', num: true, cell: p => pings[p.name] ? `${Math.round(pings[p.name].avg)} ms` : '–' },
       { head: 'Spotted', num: true, cell: p => { const e = events[p.name]; return !e ? '–' : `${clock(e.spotted_s)}${e.alive_s ? ` (${pct(e.spotted_s / e.alive_s)})` : ''}`; } },
       { head: '1st spot', num: true, cell: p => events[p.name]?.first_spotted_s != null ? clock(events[p.name].first_spotted_s) : '–' },
-      { head: 'Shots', num: true, cell: p => events[p.name] ? num(events[p.name].reloads) : '–' },
+      { head: 'Shots', num: true, cell: p => cueFires.has(p.name) ? num(cueFires.get(p.name)) : events[p.name] ? num(events[p.name].reloads) : '–' },
       { head: 'Ability', num: true, cell: p => events[p.name] ? num(events[p.name].abilities) : '–' },
-      { head: 'Placed', cell: p => utilText(p.name) },
+      { head: 'Placed / triggers', cell: p => utilText(p.name) },
       { head: 'Modules', cell: p => events[p.name] ? mods(events[p.name]) : '–' },
     ], rows, { mark: p => p.me, dense: true }) : null,
-    note('Ping comes from the replay\'s compressed ping (4 ms steps). Spotting, shots (reloads started), ability uses and module breaks come from replicated tag changes; the game doesn\'t send your own the same way, so those show – for you. Placed counts uses (an Ark bush use plants several).'));
+    note('Ping comes from the replay\'s compressed ping (4 ms steps). Shots count exact firing cues (Vehicle.Fire, including yours) when available, otherwise reloads started. Spotting, ability uses and module breaks come from replicated tag changes; the game doesn\'t send your own the same way. Placed / triggers counts deployed abilities (an Ark bush use plants several) and component cue triggers.'));
 }
 
 // Your build in this match, as the replay shows it.
+// Stats the replay reports for each tank, against the GameData base. Lower is better for these.
+const STAT = { MaxHealth: ['Health', 0], MaxReverseSpeed: ['Reverse speed', 0], AccelerationTime: ['Acceleration time', 1], ReloadTime: ['Reload', 1], IntraClipReloadTime: ['Reload between shells', 1],
+  AbilityCost: ['Ability cost', 1], ShellDamage: ['Shell damage', 0], ShellPenetration: ['Penetration', 0], HullTraverseSpeed: ['Hull traverse', 0], TurretTraverseSpeed: ['Turret traverse', 0],
+  GunTraverseSpeed: ['Gun traverse', 0], ShellVelocity: ['Shell speed', 0], CamoPercentage: ['Camouflage', 0] };
+const round1 = v => v == null ? '–' : Number.isInteger(v) ? String(v) : (Math.round(v * 100) / 100).toString();
+function effectiveBuildCard(P, me, catalog) {
+  const list = P.filter(p => p.bld && Object.keys(p.bld).length);
+  if (!list.length) return null;
+  const first = list.find(p => p.me) ?? list.find(p => me && p.team === me.team) ?? list[0];
+  const body = el('div', { class: 'mv-eff' }), pick = el('select', { 'aria-label': 'Tank', onchange: e => show(list.find(p => p.name === e.target.value)) });
+  for (const p of list) pick.append(el('option', { value: p.name, selected: p === first }, `${p.me ? 'You' : p.name} · ${p.tank}${p.me ? '' : p.team === me?.team ? ' (team)' : ' (enemy)'}`));
+  const show = p => {
+    const rows = Object.entries(p.bld).filter(([k]) => STAT[k]).map(([k, [now, base]]) => ({ k, now, base, d: base ? (now - base) / base : 0 }));
+    const changed = rows.filter(r => Math.abs(r.d) >= 0.005).length;
+    body.replaceChildren(table([{ head: 'Stat', cell: r => STAT[r.k][0] }, { head: 'Base', num: true, cell: r => round1(r.base) }, { head: 'Effective', num: true, cell: r => round1(r.now) },
+      { head: 'Change', num: true, cell: r => { if (Math.abs(r.d) < 0.005) return '–'; const better = (r.d > 0) !== (STAT[r.k][1] === 1); return el('span', { class: `mv-delta ${better ? 'up' : 'down'}` }, `${r.d > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.d * 1000) / 10)}%`); } }], rows, { dense: true }),
+    note(`${changed ? `${changed} of ${rows.length} stats differ from the tank's base` : 'Every stat matches the tank\'s base'}. Values are as the replay sent them when the tank spawned (talents, components and shells included). Green is better for the tank, red worse.`));
+  };
+  show(first);
+  return card({ eyebrow: 'Loadout', title: 'Effective build', summary: 'What each tank actually had in the match, against its GameData base.' }, el('div', { class: 'mv-eff-pick' }, pick), body);
+}
+
+// Per tank: time in each state while seen, gun and energy use. The replay sends enemy tags only while that tank is seen.
+function stateCard(P, tel, end, me) {
+  const rows = P.filter(p => p.rest?.seen > 5 || p.en || p.ammo);
+  if (!rows.length) return null;
+  const share = (p, k) => p.rest?.seen > 5 ? pct(p.rest[k] / p.rest.seen) : '–';
+  const reloading = p => { if (!p.ammo?.reload?.length) return '–'; const stop = p.died ?? end; const span = Math.max(1, stop - (tel.clock?.t0 ?? 0)); return pct(Math.min(1, p.ammo.reload.reduce((a, [x, y]) => a + Math.max(0, Math.min(y, stop) - Math.max(x, 0)), 0) / span)); };
+  const crits = tel.cue_log?.crits ?? {};
+  const mark = p => p.me;
+  const cols = [{ head: 'Player', cell: p => p.me ? 'You' : p.name }, { head: 'Tank', cell: p => p.tank }, { head: 'Seen', num: true, cell: p => p.rest?.seen > 5 ? clock(p.rest.seen) : '–' },
+    ...[['bush', 'Bush'], ['still', 'Still'], ['precise', 'Precision'], ['fast', 'Over 40 km/h'], ['air', 'Airborne']].map(([k, head]) => ({ head, num: true, cell: p => share(p, k) })),
+    { head: 'Reloading', num: true, cell: reloading }, { head: 'Casts', num: true, cell: p => p.en ? p.en.casts.length : '–' },
+    { head: 'Energy used', num: true, cell: p => p.en?.max ? pct(Math.min(1, p.en.spent / p.en.max)) : '–' }, { head: 'Modules broken', num: true, cell: p => tel.cue_log ? Object.values(crits[p.name] ?? {}).reduce((a, b) => a + b, 0) : '–' }];
+  const mine = rows.filter(p => me && p.team === me.team), theirs = rows.filter(p => !me || p.team !== me.team);
+  return card({ eyebrow: 'Replay states', title: 'Time in state, energy and guns', cls: 'mv-wide', summary: 'Share of the time each tank was seen. Energy used is the energy its casts spent, as a share of its maximum.' },
+    table(cols, mine, { mark, dense: true }), theirs.length ? table(cols, theirs, { dense: true }) : null,
+    note('Your team\'s tags arrive all match; an enemy shows only while seen, and a tank in a bush is not seen, so enemy bush time is a floor. Casts are inferred from drops in the ability energy bar.'));
+}
+
 function buildCard(l, me, catalog) {
   if (!l) return null;
   // Talent keys come without the tank; the catalog keys them by codename, so find it by name.
@@ -759,12 +1308,14 @@ function spottingCard(m, tel, me, end, jump) {
   const mi = me && info(me);
   const tiles = mi ? el('div', { class: 'tiles mv-spottiles' }, tile('Your spotting assist', num(me.assist), 'from the scoreboard'), tile('Enemies you spotted', num(mi.spots), 'estimated'),
     tile('Hits you set up', num(mi.assisted_hits), mi.assisted_damage != null ? `${num(mi.assisted_damage)} damage, estimated` : null), tile('Time you were spotted', 'not in replay', 'the recorder has no timeline')) : null;
+  const hasZoneAssist = sorted.some(p => (info(p)?.zone_assist ?? 0) > 0);
   const table1 = table([
-    { head: 'Player', cell: p => el('span', {}, text(p.me ? 'You' : p.name), el('small', { class: 'few' }, ` ${p.tank}`), blind.has(p.name) ? el('small', { class: 'few', title: 'No tag data for this player, so their spotting is unknown' }, ' no data') : null) },
+    { head: 'Player', cell: p => el('span', {}, text(p.me ? 'You' : p.name), tel?.clans?.[p.name] ? el('small', { class: 'few' }, ` [${tel.clans[p.name]}]`) : null, el('small', { class: 'few' }, ` ${p.tank}`), blind.has(p.name) ? el('small', { class: 'few', title: 'No tag data for this player, so their spotting is unknown' }, ' no data') : null) },
     { head: 'Spotting assist', num: true, cell: p => num(p.assist) },
     { head: 'Time spotted', num: true, cell: p => { const i = info(p); return i?.spotted_s != null ? `${clock(i.spotted_s)}${i.spotted_count != null ? ` (${i.spotted_count}×)` : ''}` : p.me ? 'not in replay' : '–'; } },
     { head: 'Enemies spotted (est.)', num: true, cell: p => num(info(p)?.spots) },
     { head: 'Assist: spot bonus (est.)', num: true, cell: p => num(info(p)?.spot_bonus) },
+    ...(hasZoneAssist ? [{ head: 'Assist: zone capture (est.)', num: true, cell: p => num(info(p)?.zone_assist) }] : []),
     { head: 'Assist: ally damage (est.)', num: true, cell: p => num(info(p)?.damage_assist) },
     { head: 'Assist: other (est.)', num: true, cell: p => num(info(p)?.other_assist) },
     { head: 'Hits assisted (est.)', num: true, cell: p => { const i = info(p); return i?.assisted_hits != null ? `${num(i.assisted_hits)} · ${num(i.assisted_damage)} dmg` : '–'; } },
@@ -780,5 +1331,124 @@ function spottingCard(m, tel, me, end, jump) {
     chains.length ? capped(chains, chainRow, 40, 'hits') : note('No ally hit on a target a spotter had spotted was found.'),
     disables.length ? [el('div', { class: 'eyebrow sub' }, 'Disables (estimated)'), capped(disables, disableRow, 20, 'disables')] : null,
     sp.blind?.length ? note(`No tag data for ${sp.blind.join(', ')}, so their spotting is unknown.`) : null] : null,
-  el('p', { class: 'mv-takeaway' }, 'How to read this: the game keeps one assist number (AssistDamage). This page splits it into a flat spotting bonus, paid when an enemy becomes spotted, and a share of the damage your allies deal to a target you had spotted. The links between names are matched on time and amount, so they are estimates, not something the replay states. The recorder\'s own spotted state is not in the replay.'));
+  el('p', { class: 'mv-takeaway' }, 'How to read this: the game keeps one assist number (AssistDamage). This page splits it into a flat spotting bonus (paid when an enemy becomes spotted), a flat 200 bonus for capturing a supply zone, and a share of the damage your allies deal to a target you had spotted. The links between names are matched on time and amount, so they are estimates, not something the replay states. The recorder\'s own spotted state is not in the replay.'));
+}
+
+// Elevation & vertical separation analysis derived from (x, y, z) positions at each hit.
+function verticalCard(P, hits, elev, me, orientAt, jump) {
+  const byName = new Map(P.map(p => [p.name, p]));
+  const rows = [];
+  for (const h of hits) {
+    if (!h.from || !h.victim) continue;
+    const src = byName.get(h.from), vic = byName.get(h.victim);
+    if (!src || !vic) continue;
+    const sz = orientAt(src, h.t)?.z, vz = orientAt(vic, h.t)?.z;
+    if (sz == null || vz == null) continue;
+    rows.push({ h, src, vic, dz: +(sz - vz).toFixed(1) });
+  }
+  if (!elev?.points?.length && !rows.length) return null;
+  const mine = me ? rows.filter(x => x.src.name === me.name) : [];
+  const high = mine.filter(x => x.dz > 2).length, level = mine.filter(x => Math.abs(x.dz) <= 2).length, low = mine.filter(x => x.dz < -2).length;
+  const avgDz = mine.length ? mine.reduce((a, x) => a + x.dz, 0) / mine.length : null;
+  const big = rows.length ? rows.reduce((a, b) => Math.abs(b.dz) > Math.abs(a.dz) ? b : a) : null;
+  const summary = elev ? `Map elevation spanned ${Math.round(elev.z_min)} m to ${Math.round(elev.z_max)} m (${Math.round(elev.z_max - elev.z_min)} m relief).` : 'Vertical separation measured from tank altitudes at each hit.';
+  return card({ eyebrow: '3D elevation', title: 'Vertical separation', summary },
+    el('div', { class: 'tiles' },
+      elev ? tile('Vertical span', `${Math.round(elev.z_max - elev.z_min)} m`, `${Math.round(elev.z_min)}–${Math.round(elev.z_max)} m`) : null,
+      tile('Your avg Δz (dealt)', avgDz != null ? `${avgDz >= 0 ? '+' : ''}${avgDz.toFixed(1)} m` : '–', mine.length ? `from ${mine.length} hits` : 'no hits w/ Z'),
+      tile('High / level / low', mine.length ? `${high} / ${level} / ${low}` : '–', 'hits >+2 m, ±2 m, <−2 m'),
+      big ? tile('Biggest Δz hit', `${big.dz >= 0 ? '+' : ''}${big.dz.toFixed(1)} m`, `${big.src.tank} → ${big.vic.tank} at ${clock(big.h.t)}`) : null),
+    mine.length ? hbars([
+      { label: 'High ground (>+2 m)', value: high, text: `${high} (${pct(high / mine.length)})`, cls: 'ally' },
+      { label: 'Level (±2 m)', value: level, text: `${level} (${pct(level / mine.length)})`, cls: 'me' },
+      { label: 'Low ground (<−2 m)', value: low, text: `${low} (${pct(low / mine.length)})`, cls: 'enemy' },
+    ]) : null,
+    note('Toggle "Depth map" on the replay viewer to shade terrain elevation directly from tank positions driven in this match. Negative Δz means firing uphill; positive means firing downhill.'));
+}
+
+// Separate shot accuracy & incoming non-connecting fire. Clean scoreboard stats stay untouched.
+function shotsCard(P, shots, me) {
+  if (!shots.length) return null;
+  const stats = new Map(P.map(p => [p.name, { p, fired: 0, hits: 0, deflected: 0, missed: 0, inMissed: 0, inDeflected: 0 }]));
+  for (const s of shots) {
+    if (s.by && stats.has(s.by)) {
+      const e = stats.get(s.by); e.fired++;
+      if (s.outcome === 'hit') e.hits++; else if (s.outcome === 'deflect') e.deflected++; else e.missed++;
+    }
+    if (s.targetTank && stats.has(s.targetTank)) {
+      const t = stats.get(s.targetTank);
+      if (s.outcome === 'deflect') t.inDeflected++; else if (s.outcome === 'miss') t.inMissed++;
+    }
+  }
+  const rows = [...stats.values()].filter(x => x.fired || x.inMissed || x.inDeflected)
+    .sort((a, b) => (b.fired + b.inMissed + b.inDeflected) - (a.fired + a.inMissed + a.inDeflected));
+  if (!rows.length) return null;
+  const nm = p => p.me ? 'You' : p.name;
+  return card({ eyebrow: 'Separate · estimated', title: 'Shots & incoming fire (non-connecting credited separately)', cls: 'mv-wide',
+    summary: `Based on ${shots.length} shells the server sent to your game (${shots.filter(s => s.outcome === 'hit').length} hit, ${shots.filter(s => s.outcome === 'deflect').length} deflected/blocked, ${shots.filter(s => s.outcome === 'miss').length} missed). Plain scoreboard stats above are completely unchanged.` },
+    table([
+      { head: 'Player', cell: x => el('span', {}, nm(x.p), el('small', { class: 'few' }, ` ${x.p.tank}`)) },
+      { head: 'Fired', num: true, cell: x => num(x.fired) },
+      { head: 'Connected', num: true, cell: x => num(x.hits) },
+      { head: 'Deflected out', num: true, cell: x => num(x.deflected) },
+      { head: 'Missed out', num: true, cell: x => num(x.missed) },
+      { head: 'Incoming deflected', num: true, cell: x => num(x.inDeflected) },
+      { head: 'Incoming missed near', num: true, cell: x => num(x.inMissed) },
+    ], rows, { mark: x => x.p.me, dense: true }),
+    note('These counts are tracked separately from the game\'s clean scoreboard stats (kills, damage, blocked, assist, damage taken). "Incoming missed near" counts shells that stopped within 35 m of a tank without hitting; "Incoming deflected" counts shells that stopped on the hull or matched a BroadcastBlockedMessage RPC.'));
+}
+
+// Separate per-match category: abilities & components activated across both teams.
+function matchActivationsCard(P, tel, me) {
+  const cues = tel?.cues ?? {}, compTrig = cues.component_triggers ?? {};
+  const AB_NAMES = {
+    'ForcePush.Spawn': 'Repulsor bubble', 'BurnDrone.Launch': 'Burn mortar', 'Drone.Launch': 'Scout drone',
+    'Stealth.Cast': 'Stealth cloak', 'VTOL.Thrust': 'VTOL thrust', 'HealingShot.Active': 'Healing shot',
+    'SiegeMode.ShellBoost': 'Siege boost', 'Missile.Duration': 'Missile', 'Aiming': 'Precision aiming',
+    'Bush': 'Deployed bush', 'SmokeWall.Burst': 'Smoke wall', 'Sonar.TargetPinged': 'Sonar ping', 'Ram': 'Ram charge',
+  };
+  const byName = new Map(P.map(p => [p.name, p]));
+  const rows = new Map(P.map(p => [p.name, { p, abilities: 0, comps: 0, compList: [] }]));
+  const compCounts = new Map(), abCounts = new Map();
+  const bump = (map, k, side) => {
+    const e = map.get(k) ?? { name: k, total: 0, ally: 0, enemy: 0 };
+    e.total++; if (side === 'enemy') e.enemy++; else e.ally++; map.set(k, e);
+  };
+  let allyAb = 0, enemyAb = 0, allyComp = 0, enemyComp = 0;
+  for (const [who, cmap] of Object.entries(compTrig)) {
+    const p = byName.get(who), row = rows.get(who);
+    for (const [k, v] of Object.entries(cmap)) {
+      if (!v) continue;
+      if (row) { row.comps += v; row.compList.push(`${k} ×${v}`); }
+      if (p?.side === 'enemy') enemyComp += v; else allyComp += v;
+      for (let i = 0; i < v; i++) bump(compCounts, k, p?.side);
+    }
+  }
+  for (const item of cues.ability_cues ?? []) {
+    const name = AB_NAMES[item[2]]; if (!name) continue;
+    const who = item[1], p = byName.get(who), row = rows.get(who);
+    if (row) row.abilities++;
+    if (p?.side === 'enemy') enemyAb++; else allyAb++;
+    bump(abCounts, name, p?.side);
+  }
+  if (!allyAb && !enemyAb && !allyComp && !enemyComp) return null;
+  const activeRows = [...rows.values()].filter(x => x.abilities || x.comps)
+    .sort((a, b) => (a.p.side === 'enemy' ? 1 : 0) - (b.p.side === 'enemy' ? 1 : 0) || (b.abilities + b.comps) - (a.abilities + a.comps));
+  const bars = [...[...compCounts.values()].map(x => ({ ...x, kind: 'Component' })), ...[...abCounts.values()].map(x => ({ ...x, kind: 'Ability' }))]
+    .sort((a, b) => b.total - a.total);
+  return card({ eyebrow: 'Separate · both teams', title: 'Component & ability activations', cls: 'mv-wide',
+    summary: `Your team: ${allyAb} ability casts · ${allyComp} component triggers. Enemy team: ${enemyAb} ability casts · ${enemyComp} component triggers. Kept separate from clean scoreboard stats.` },
+  bars.length ? hbars(bars.slice(0, 10).map(x => ({
+    label: `${x.name} (${x.kind})`, value: x.total,
+    text: `${x.total} (${x.ally} yours / ${x.enemy} enemy)`,
+    cls: x.ally >= x.enemy ? 'ally' : 'enemy',
+  }))) : null,
+  activeRows.length ? table([
+    { head: 'Player', cell: x => el('span', {}, x.p.me ? 'You' : x.p.name, el('small', { class: 'few' }, ` ${x.p.tank}`)) },
+    { head: 'Team', cell: x => x.p.side === 'enemy' ? 'Enemy' : 'Yours' },
+    { head: 'Ability casts', num: true, cell: x => num(x.abilities) },
+    { head: 'Component triggers', num: true, cell: x => num(x.comps) },
+    { head: 'Triggered components', cell: x => x.compList.join(', ') || '–' },
+  ], activeRows, { mark: x => x.p.me, dense: true }) : null,
+  note('Passive components do not send activation cues in replays, so only components that visibly trigger show counts here.'));
 }
