@@ -219,6 +219,27 @@ def isolation_tip(iso, mine):
 NEAR_TEXT = "120 m"
 
 
+def spotting_tip(cross, tank=None):
+    """Spotting assist a minute against winners, when you trail the middle half of winners.
+    Uses your tank's comparison when given a tank, else every tank."""
+    pool = next((e["metrics"] for e in cross["by_tank"] if e["tank"] == tank), None) if tank else None
+    pool = pool if pool is not None else cross["overall"]
+    for key in ("assist_pm", "spots_pm"):
+        m = next((x for x in pool if x["key"] == key and x["shown"]), None)
+        if not m or not m["you"] or m["you"]["n"] < 5 or m["you"]["mid"] is None:
+            continue
+        w = m["winners"]
+        if w["mid"] is None or w["low"] is None or m["you"]["mid"] >= w["low"] or w["mid"] <= 0:
+            continue
+        what = "spotting assist" if key == "assist_pm" else "enemies spotted (estimated)"
+        scope = m.get("scope") or "every tank"
+        return {"kind": f"spot_{key}", "tone": "info" if m["thin"] else "warn", "n": min(w["n"], m["losers"]["n"]), "thin": m["thin"],
+                "text": f"Spotting: your {what} a minute is {_fmt(m['you']['mid'], 'num')} over {m['you']['n']} games, under the "
+                        f"winners' middle half ({_fmt(w['low'], 'num')}-{_fmt(w['high'], 'num')}, median {_fmt(w['mid'], 'num')}, n={w['n']}, {scope}). "
+                        "Winners keep enemies lit for the team: scout ahead of your allies and keep line of sight on targets they are shooting."}
+    return None
+
+
 def dynamic(db, me, tank=None, map_name=None, limit=6):
     """Tips from your replays: [{kind, tone, text, n, thin}]. With a tank, only that tank's
     comparisons (on map_name when it has enough data there)."""
@@ -235,6 +256,9 @@ def dynamic(db, me, tank=None, map_name=None, limit=6):
     else:
         for entry in cross["by_tank"]:
             out += [t for t in (comparison_tip(m, entry["tank_name"]) for m in entry["metrics"]) if t]
+    spot = spotting_tip(cross, tank)
+    if spot:
+        out.insert(0, spot)
     iso = isolation_tip(cross["isolation"], cross["your_isolation"])
     if iso:
         out.append(iso)

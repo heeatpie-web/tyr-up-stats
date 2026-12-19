@@ -6,7 +6,11 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, ramp, h
 
 const SHOW = [['deaths', 'Deaths'], ['time', 'Time spent'], ['met', 'Teams met'], ['hurt', 'Damage taken'], ['fights', 'Fights']];
 const WHO = { me: 'You', ally: 'Your team', enemy: 'Enemies', all: 'Everyone' };
-const RESULT = [['', 'All'], ['win', 'Wins'], ['loss', 'Losses']];
+const RESULT_NAME = { win: 'wins', loss: 'losses', none: 'matches with no result' };
+// Result choices with how many of this map's matches (for the chosen tank) each holds. No result
+// only shows when some match has no known winner, or while it is the chosen filter.
+const resultOptions = (n, now) => [['', n ? `All (${n.all})` : 'All'], ['win', n ? `Wins (${n.win})` : 'Wins'], ['loss', n ? `Losses (${n.loss})` : 'Losses'],
+  ...(n?.none || now === 'none' ? [['none', `No result (${n?.none ?? 0})`, 'Matches with no known winner: your replay stopped early or Tyr\'s log has no result']] : [])];
 
 export default async function heatmaps(asked) {
   const d0 = state.data, heat = state.heat, C = state.colors;
@@ -20,16 +24,17 @@ export default async function heatmaps(asked) {
   const map = asked ?? withGames[0]?.map ?? d0.death_maps[0];
   if (!map) return [card({ eyebrow: 'Heatmaps', title: 'Where you die' }, empty('No deaths recorded yet.', 'They appear after your first match with a replay.'))];
   const listed = withGames.some(x => x.map === map) ? withGames : [...withGames, known.find(x => x.map === map) ?? { map, games: 0 }];
+  const tally = await get('/api/heat-results', { map, tank: heat.tank }).catch(() => null);
   const mapPicker = picker('Map', listed.map(x => ({ key: x.map, name: x.games == null ? x.map : byDeaths ? `${x.map} (${plural(x.deaths ?? 0, 'death')}, ${games(x.games)})` : `${x.map} (${x.games})` })), map, m => show('deaths', m));
   const option = list => list.map(([key, name]) => ({ key, name }));
   const setFilter = key => value => { heat[key] = value; show('deaths', map); };
   const filters = count => el('div', { class: 'tools filterbar' }, mapPicker,
     picker('Your tank', option([['', 'Any tank'], ...d0.played_tanks]), heat.tank, setFilter('tank')),
-    segmented('Result', RESULT, heat.result, setFilter('result'), { small: true }), count != null ? el('span', { class: 'count' }, count) : null);
+    segmented('Result', resultOptions(tally, heat.result), heat.result, setFilter('result'), { small: true }), count != null ? el('span', { class: 'count' }, count) : null);
   const hereGames = counts ? (known.find(x => x.map === map)?.games ?? 0) : null;
   if (hereGames === 0) {
     const other = withGames.find(x => x.map !== map);
-    const what = [heat.tank && (d0.played_tanks.find(([k]) => k === heat.tank)?.[1] ?? heat.tank), heat.result && (heat.result === 'win' ? 'wins' : 'losses')].filter(Boolean).join(', ');
+    const what = [heat.tank && (d0.played_tanks.find(([k]) => k === heat.tank)?.[1] ?? heat.tank), heat.result && RESULT_NAME[heat.result]].filter(Boolean).join(', ');
     return [filters('0 games'), el('div', { class: 'grid heat-layout' },
       card({ eyebrow: map, title: 'Nothing to draw here', cls: 'map-card' },
         empty(`No ${map} games with a replay${what ? ` for ${what}` : ''}.`, other ? `${other.map} has the most: ${games(other.games)}.` : 'Remove a filter to see more.'),
@@ -43,7 +48,7 @@ export default async function heatmaps(asked) {
   const deaths = d.deaths.filter(chosen), time = d.time.filter(chosen), seconds = time.reduce((sum, c) => sum + c.seconds, 0);
   const set = setFilter;
   const what = teams ? { met: 'where the teams met', hurt: 'where you took damage', fights: 'fights' }[heat.show] : inTime ? `${clock(seconds)} of time spent` : plural(deaths.length, 'death');
-  const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${what}, ${WHO[heat.who]}${heat.result ? `, ${heat.result === 'win' ? 'wins' : 'losses'} only` : ''}` });
+  const canvas = el('canvas', { role: 'img', 'aria-label': `${map}: ${what}, ${WHO[heat.who]}${heat.result ? `, ${RESULT_NAME[heat.result]} only` : ''}` });
   let spots = [];
   const draw = () => {
     const p = plot(canvas, [...d.routes.flat(), ...d.deaths.map(x => [x.x, x.y])], d.fit, image); drawRoutes(p, d.routes);

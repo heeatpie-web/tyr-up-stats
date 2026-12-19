@@ -46,14 +46,18 @@ function clientRect() {
 
 const MARK = 'Applying input config for leaf-most node [';
 const MATCH_SCREENS = /^WBP_HUD_GameLayer_C/;
+const SCOREBOARD = /^WBP_Scoreboard_PostGame_C/;
+const SCAN = /LogTemp: MatchId: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|Applying input config for leaf-most node \[([A-Za-z0-9_]+)/g;
 
 /** Follows Tyr.log from its end. read() returns the newest screen name seen since the
  *  last call, or null. Starts over when the game makes a new log. */
 function logWatcher(logsDir) {
   const file = path.join(logsDir, 'Tyr.log');
-  let offset = null, ino = null, screen = null;
+  let offset = null, ino = null, screen = null, pickedMatch = null, shownMatch = null;
   return {
     get screen() { return screen; },
+    /** The match a past-match scoreboard on screen shows, from the log; null otherwise. */
+    get scoreboardMatch() { return screen && SCOREBOARD.test(screen) ? shownMatch : null; },
     inMatch() { return screen != null && MATCH_SCREENS.test(screen); },
     read() {
       let stat;
@@ -65,10 +69,15 @@ function logWatcher(logsDir) {
       try { fs.readSync(fd, buffer, 0, length, offset); } finally { fs.closeSync(fd); }
       offset += length;
       const text = buffer.toString('latin1');
-      let at = text.lastIndexOf(MARK), found = null;
-      if (at >= 0) {
-        const name = /^[A-Za-z0-9_]+/.exec(text.slice(at + MARK.length, at + MARK.length + 80));
-        if (name) found = screen = name[0];
+      let found = null;
+      // Screens in order, plus the match id Tyr logs when a past match is opened from the
+      // Battles page: the scoreboard that opens next belongs to that match.
+      for (const m of text.matchAll(SCAN)) {
+        if (m[1]) { pickedMatch = m[1]; continue; }
+        found = screen = m[2];
+        if (SCOREBOARD.test(screen)) { shownMatch = pickedMatch; pickedMatch = null; }
+        else if (MATCH_SCREENS.test(screen)) { shownMatch = pickedMatch = null; }
+        else if (!/^WBP_(Home|BattleHistory)_C/.test(screen)) shownMatch = null;
       }
       return found;
     },

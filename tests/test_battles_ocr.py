@@ -74,6 +74,20 @@ class AlignTest(unittest.TestCase):
         self.store.close()
         self.dir.cleanup()
 
+    def test_scoreboard_result_ties_to_the_named_match(self):
+        uid = "b64398d0-a45a-4570-b71a-095802a0aeda"
+        self.store.db.execute("INSERT INTO log_matches VALUES (?,?,?,?,?,?,?)", (uid, "2026-12-18T22:23:00", 200.0, "Core", "Slow", None, ME))
+        self.store.db.commit()
+        box = {"x": 10.0, "y": 10.0, "w": 50.0, "h": 20.0}
+        keep = Path(self.dir.name) / "ocr"
+        self.assertEqual(battles_ocr.save_scoreboard(self.store, ME, uid, [{"text": "VICTORY", **box}, {"text": "Alice", **box}], keep), "win")
+        self.assertEqual(self.store.db.execute("SELECT result FROM battles WHERE match_id=?", (uid,)).fetchone()[0], "win")
+        self.assertTrue((keep / f"{uid}.json").exists())
+        # Mixed words, an unknown match, or a bad id: nothing saved.
+        self.assertIsNone(battles_ocr.scoreboard_result([{"text": "VICTORY", **box}, {"text": "DEFEAT", **box}]))
+        self.assertIsNone(battles_ocr.save_scoreboard(self.store, ME, "00000000-0000-0000-0000-000000000000", [{"text": "DEFEAT", **box}]))
+        self.assertIsNone(battles_ocr.save_scoreboard(self.store, ME, "../x", [{"text": "DEFEAT", **box}]))
+
     def test_saves_the_unknown_results(self):
         saved = battles_ocr.save(self.store, ME, battles_ocr.parse(PAGE, 988), at=datetime(2026, 12, 17, 21, 51))
         self.assertEqual(saved, 5)

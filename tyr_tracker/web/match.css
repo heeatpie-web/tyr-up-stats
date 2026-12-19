@@ -110,5 +110,34 @@ main[data-view="match"] .tel-chart { margin-bottom: 8px; }
   main[data-view="match"] .mv-head .tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
+/* Spotting: a pulsing amber ring and eye on spotted tanks, spotter lines, the team strip and the Spotting card. */
+main[data-view="match"] .mv-checks label.check.mv-hot { padding: 3px 10px; border-radius: 999px; font-weight: 600;
+  border: 1px solid color-mix(in srgb, #facc15, transparent 40%); background: color-mix(in srgb, #facc15, var(--surface) 88%); }
+main[data-view="match"] .mv-checks label.check.mv-hot:has(input:checked) { background: color-mix(in srgb, #facc15, var(--surface) 70%); border-color: #facc15; }
+.mv-sw.ring.pulse { border-color: #facc15; animation: mv-pulse 1.6s ease-out infinite; }
+@keyframes mv-pulse { 0% { box-shadow: 0 0 0 0 rgba(250, 204, 21, .75); } 100% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0); } }
+main[data-view="match"] .mv-eye { display: inline-flex; align-self: center; color: #facc15; flex: none; }
+main[data-view="match"] .mv-eye[hidden] { display: none; }
+.mv-eye-ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.mv-eye-ico circle { fill: currentColor; }
+main[data-view="match"] .mv-row.spotted { border-left: 3px solid #facc15; background: color-mix(in srgb, #facc15, transparent 90%); }
+main[data-view="match"] .mv-spotby { color: #facc15; font-size: 11px; font-weight: 600; }
+main[data-view="match"] .mv-spotby:empty { display: none; }
+main[data-view="match"] .mv-spotbox { margin: 2px 0 8px; }
+main[data-view="match"] .mv-spothead { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 12px; margin-bottom: 4px; }
+main[data-view="match"] .mv-spothead > span { color: var(--soft); }
+main[data-view="match"] .mv-spottrack { position: relative; height: 64px; }
+main[data-view="match"] .mv-stage canvas.mv-spotstrip { display: block; width: 100%; height: 64px; max-height: none; aspect-ratio: auto; border: 0; border-radius: 4px; background: none; cursor: crosshair; }
+main[data-view="match"] .mv-spottiles { margin: 6px 0 10px; }
+main[data-view="match"] .mv-chain { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
+main[data-view="match"] .mv-chain-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+main[data-view="match"] .mv-chain-row:hover, main[data-view="match"] .mv-chain-row:focus-visible { background: var(--raise); outline: none; }
+main[data-view="match"] .mv-chain-row .num { font-family: var(--mono); font-size: 11px; color: var(--dim); min-width: 34px; }
+main[data-view="match"] .mv-chain-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+main[data-view="match"] .mv-est { font-size: 10.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; color: var(--soft);
+  border: 1px dashed var(--hair, var(--line)); white-space: nowrap; }
+main[data-view="match"] .mv-chain + .act { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .mv-sw.ring.pulse { animation: none; box-shadow: 0 0 0 3px rgba(250, 204, 21, .45); } }
+
 /* The export canvas while it records (Chromium only records canvases on the page). */
 canvas.mv-recording { position: fixed; left: 0; top: 0; width: 32px; height: 20px; opacity: .01; pointer-events: none; border: 0; aspect-ratio: auto; z-index: -1; }

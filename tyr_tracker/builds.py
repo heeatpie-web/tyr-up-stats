@@ -381,3 +381,93 @@ def saved(store, me, games, summarise):
              "from_replay": replayed.get(row["id"], 0),
              "match_ids": [g["match_id"] for g in groups.get(row["id"], []) if "match_id" in g],
              "record": summarise(groups[row["id"]]) if groups.get(row["id"]) else None} for row in rows]
+
+
+# ---------- Which build was behind your best matches ----------
+BEST_METRICS = ("damage", "blocked", "assist", "kills", "survival")
+BEST_TOP = 5          # matches listed per metric
+BEST_MIN_GAMES = 3    # a build's average is a hint below this many games
+
+
+def _parts(tank, keystone, components, shells):
+    return {"keystone": _part(tank, "talent", keystone)["name"] if keystone else None,
+            "components": [_part(tank, "component", c)["name"] for c in components],
+            "shells": [_part(tank, "shell", s)["name"] for s in shells]}
+
+
+def _best_build(game, saved_row, loadouts):
+    """(key, info) for the build behind one replay match: the saved build it counts for,
+    else the loadout the replay shows, else only the main talent. None when unknown."""
+    tank = game["tank"]
+    if saved_row:
+        d = saved_row["detail"]
+        keystone = last(d["keystone"]) if d["keystone"] else None
+        return f"saved:{saved_row['id']}", {"source": "saved", "saved_id": saved_row["id"], "label": saved_row["name"] or d["name"] or "Unnamed build",
+                                           **_parts(tank, keystone, d["components"], d["ammo"])}
+    found = own_loadout(loadouts, game)
+    if found:
+        key = f"replay:{tank}:{found['keystone']}:{','.join(found['talents'] or ['?'])}:{','.join(sorted(found['shells']))}:{','.join(found['components'])}"
+        info = {"source": "replay", "saved_id": None, **_parts(tank, found["keystone"], found["components"], found["shells"])}
+    elif played_keystone(game):
+        keystone = last(played_keystone(game))
+        key, info = f"keystone:{tank}:{keystone}", {"source": "keystone", "saved_id": None, **_parts(tank, keystone, [], [])}
+    else:
+        return None
+    info["label"] = " + ".join(info["components"] + info["shells"]) or info["keystone"] or "Unknown parts"
+    return key, info
+
+
+def bests(store, me, games, summarise):
+    """Your top matches per figure and the build behind each, plus every build's averages.
+    `games` are your games (analytics.all_games); only replay matches whose build is known
+    count. Survival ranks the longest you stayed alive; a build's survival is the share of
+    its games you outlived. `best` holds, per tank, the build with the best average for each
+    figure, preferring builds with at least BEST_MIN_GAMES games."""
+    rows = saved(store, me, games, summarise)
+    saved_of = {mid: row for row in rows for mid in row["match_ids"]}
+    loadouts, builds_, plays = replay_loadouts(store.db), {}, []
+    skipped = 0
+    for game in games:
+        if not game.get("detail") or not game.get("tank") or not game.get("match_id"):
+            continue
+        found = _best_build(game, saved_of.get(game["match_id"]), loadouts)
+        if not found:
+            skipped += 1
+            continue
+        key, info = found
+        alive = None if not game.get("duration_s") else (game["duration_s"] if game.get("died_at") is None else min(game["died_at"], game["duration_s"]))
+        play = {"match_id": game["match_id"], "started_at": game["started_at"], "map": game["map"], "won": game["won"], "tank": game["tank"],
+                "tank_name": game["tank_name"], "build": key, "survived": game.get("died_at") is None, "alive": alive,
+                **{m: game.get(m) for m in ("damage", "blocked", "assist", "kills")}}
+        plays.append(play)
+        b = builds_.setdefault(key, {"key": key, "tank": game["tank"], "tank_name": game["tank_name"], **info, "games": 0, "wins": 0, "losses": 0, "unknown": 0})
+        b["games"] += 1
+        b["wins" if game["won"] is True else "losses" if game["won"] is False else "unknown"] += 1
+    out = []
+    for key, b in builds_.items():
+        mine = [p for p in plays if p["build"] == key]
+        avg, n = {}, {}
+        for m in ("damage", "blocked", "assist", "kills"):
+            vals = [p[m] for p in mine if p[m] is not None]
+            avg[m], n[m] = (sum(vals) / len(vals) if vals else None), len(vals)
+        avg["survival"], n["survival"] = sum(p["survived"] for p in mine) / len(mine), len(mine)
+        out.append({**b, "avg": avg, "n": n, "few": b["games"] < BEST_MIN_GAMES})
+    top = {}
+    for m in BEST_METRICS:
+        field = "alive" if m == "survival" else m
+        ranked = sorted((p for p in plays if p[field]), key=lambda p: (-p[field], p["started_at"] or ""))
+        top[m] = [{**{k: p[k] for k in ("match_id", "started_at", "map", "won", "tank", "tank_name", "build", "survived")}, "value": p[field]} for p in ranked[:BEST_TOP]]
+    best = {}
+    for m in BEST_METRICS:
+        per_tank = []
+        for tank in sorted({b["tank"] for b in out}):
+            pool = [b for b in out if b["tank"] == tank and b["avg"][m] is not None]
+            solid = [b for b in pool if not b["few"] and b["n"][m] >= BEST_MIN_GAMES]
+            pick = max(solid or pool, key=lambda b: (b["avg"][m], b["games"]), default=None)
+            if pick:
+                per_tank.append({"tank": tank, "tank_name": pick["tank_name"], "build": pick["key"], "value": pick["avg"][m], "n": pick["n"][m],
+                                 "few": pick["n"][m] < BEST_MIN_GAMES, "builds": len([b for b in out if b["tank"] == tank]),
+                                 "games": sum(b["games"] for b in out if b["tank"] == tank)})
+        best[m] = sorted(per_tank, key=lambda r: (-r["games"], r["tank_name"]))
+    return {"min_games": BEST_MIN_GAMES, "metrics": list(BEST_METRICS), "builds": sorted(out, key=lambda b: (-b["games"], b["key"])),
+            "top": top, "best": best, "attributed": len(plays), "unattributed": skipped}

@@ -132,8 +132,11 @@ refreshButton.addEventListener('click', refreshNow);
 let audio;
 export function chime(won, force) {
   if (state.sound.sound === 'off' && !force) return;
+  // In the desktop app Windows plays it, the same way as the background match chime.
+  if (desktop?.chime) { desktop.chime(won, state.sound.sound, state.sound.volume).catch(() => {}); return; }
   try {
     audio ??= new AudioContext();
+    if (audio.state === 'suspended') audio.resume().catch(() => {});
     const notes = won === true ? [523, 659, 784] : won === false ? [440, 370, 294] : [587];
     const soft = state.sound.sound === 'soft', gain = (state.sound.volume / 100) * (soft ? 0.12 : 0.22);
     notes.forEach((hz, i) => {

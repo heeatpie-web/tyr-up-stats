@@ -70,17 +70,20 @@ def my_games(db, me):
                   for c in ("kills", "damage", "blocked", "assist")) +
         " p.damage_taken, p.main_talent,"
         " CASE WHEN m.winning_team IS NULL OR p.team IS NULL THEN NULL ELSE m.winning_team = p.team END AS won,"
-        " COALESCE(b.result, l.result) AS logged,"
+        " COALESCE(b.result, l.result, x.xp_result) AS logged, COALESCE(x.left_early, 0) AS left_early,"
+        " CASE WHEN b.result IS NOT NULL THEN 'battles' WHEN l.result IS NOT NULL THEN 'log' WHEN x.xp_result IS NOT NULL THEN 'xp' END AS logged_from,"
         " (SELECT MIN(t) FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name) AS died_at"
         " FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
         " LEFT JOIN log_matches l ON l.match_id = m.match_id LEFT JOIN battles b ON b.match_id = m.match_id"
+        " LEFT JOIN match_xp x ON x.match_id = m.match_id AND x.steam_id = p.steam_id"
         f" WHERE {REAL_MATCH} ORDER BY m.started_at DESC", (me,)).fetchall()
     out = []
     for r in rows:
         won = bool(r["won"]) if r["won"] is not None else {"win": True, "loss": False}.get(r["logged"])
-        game = {**dict(r), "won": won, "left": won is None and r["status"] == "no_scoreboard",
+        game = {**dict(r), "won": won, "left": bool(r["left_early"]) or (won is None and r["status"] == "no_scoreboard"),
+                "result_source": "replay" if r["won"] is not None else r["logged_from"] if won is not None else None,
                 "tank_name": tanks.display_name(r["tank"]) or "Unknown", "detail": True, "warnings": json.loads(r["warnings"])}
-        del game["logged"], game["status"]
+        del game["logged"], game["status"], game["logged_from"], game["left_early"]
         out.append(game)
     return out
 
@@ -88,12 +91,14 @@ def my_games(db, me):
 def log_games(db, me, known):
     """Matches with no replay: from the game's log, plus its Battles page where that
     was read. `won` is None when neither says."""
-    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "left": False, "detail": False, "main_talent": None,
+    return [{**dict(r), "died_at": None, "won": {"win": True, "loss": False}.get(r["result"]), "left": bool(r["left_early"]), "detail": False,
+             "result_source": r["result_from"], "main_talent": None,
              "tank_name": tanks.display_name(r["tank"]) or "Unknown", "warnings": []}
             for r in db.execute(
-                "SELECT l.match_id, l.started_at, l.duration_s, l.map, l.tank, l.steam_id, COALESCE(b.result, l.result) AS result,"
-                " b.kills, b.damage, b.blocked, b.assist FROM log_matches l LEFT JOIN battles b USING (match_id)"
-                " WHERE l.steam_id = ?", (me,)) if r["match_id"] not in known]
+                "SELECT l.match_id, l.started_at, l.duration_s, l.map, l.tank, l.steam_id, COALESCE(b.result, l.result, x.xp_result) AS result,"
+                " CASE WHEN b.result IS NOT NULL THEN 'battles' WHEN l.result IS NOT NULL THEN 'log' WHEN x.xp_result IS NOT NULL THEN 'xp' END AS result_from,"
+                " COALESCE(x.left_early, 0) AS left_early, b.kills, b.damage, b.blocked, b.assist FROM log_matches l LEFT JOIN battles b USING (match_id)"
+                " LEFT JOIN match_xp x ON x.match_id = l.match_id AND x.steam_id = l.steam_id WHERE l.steam_id = ?", (me,)) if r["match_id"] not in known]
 
 
 def summarise(rows):
@@ -206,12 +211,32 @@ def time_spent(track):
 
 
 def result_ids(db, me, result):
-    """Match ids you won ("win") or lost ("loss"), or None for no filter."""
+    """Match ids you won ("win"), lost ("loss") or have no known winner for ("none"),
+    all from the match_winner view; None for no filter."""
+    if result == "none":
+        return {r[0] for r in db.execute(
+            "SELECT p.match_id FROM match_players p JOIN match_winner w USING (match_id)"
+            " WHERE p.steam_id = ? AND (w.winner IS NULL OR p.team IS NULL)", (me,))}
     if result not in ("win", "loss"):
         return None
     return {r[0] for r in db.execute(
         "SELECT p.match_id FROM match_players p JOIN match_winner w USING (match_id)"
-        " WHERE p.steam_id = ? AND w.winner IS NOT NULL AND (w.winner = p.team) = ?", (me, result == "win"))}
+        " WHERE p.steam_id = ? AND w.winner IS NOT NULL AND p.team IS NOT NULL AND (w.winner = p.team) = ?", (me, result == "win"))}
+
+
+def heat_result_counts(db, me, map_name=None, tank=None):
+    """How many of your replay matches (on one map and tank when given) you won, lost, or
+    have no known winner for: {"all", "win", "loss", "none"}. Same winner logic as the
+    heatmap filter, so the counts match what each choice then draws."""
+    ids = [r[0] for r in db.execute(
+        f"SELECT m.match_id FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
+        f" WHERE {REAL_MATCH} AND m.replay_sha256 IS NOT NULL AND (? IS NULL OR m.map = ?) AND (? IS NULL OR p.tank = ?)",
+        (me, map_name or None, map_name or None, tank or None, tank or None))]
+    out = {"all": len(ids)}
+    for kind in ("win", "loss", "none"):
+        found = result_ids(db, me, kind)
+        out[kind] = sum(i in found for i in ids)
+    return out
 
 
 def death_map(db, me, map_name, fit=None, tank=None, result=None):
@@ -358,7 +383,36 @@ def match(db, me, match_id, shared=False):
     found = copy.deepcopy(_reviews[key])
     found["loadout"] = saved_builds.match_loadout(db, found)
     found["result"] = result(db, me, match_id)
+    found["result_note"] = result_note(db, me, match_id)
     return found
+
+
+def result_note(db, me, match_id):
+    """Plain words for where an XP-based result came from, and how long the server went on
+    after you left. None when there is nothing to add."""
+    r = db.execute(
+        "SELECT x.xp, x.xp_source, x.xp_result, x.score, x.score_exact, x.server_end_at, x.left_early, x.conflict,"
+        " m.winning_team, p.team, b.result AS battles, l.result AS logged, l.started_at, l.duration_s"
+        " FROM match_xp x LEFT JOIN matches m ON m.match_id = x.match_id LEFT JOIN match_players p ON p.match_id = x.match_id AND p.steam_id = x.steam_id"
+        " LEFT JOIN battles b ON b.match_id = x.match_id LEFT JOIN log_matches l ON l.match_id = x.match_id"
+        " WHERE x.match_id = ? AND x.steam_id = ?", (match_id, me)).fetchone()
+    if not r:
+        return None
+    known = ("the replay" if r["winning_team"] is not None and r["team"] is not None else "Tyr's Battles page" if r["battles"]
+             else "Tyr's log" if r["logged"] else None)
+    words = []
+    if r["xp_result"] and r["xp"] and r["score"]:
+        ratio = f"{r['xp'] / r['score']:.2f}"
+        if known and r["conflict"]:
+            words.append(f"Your XP ({r['xp']:,}, {ratio} x damage + assist) points to a {r['xp_result']}, but {known} says otherwise, so that is used.")
+        elif not known:
+            words.append(f"Result from your XP: {r['xp']:,} XP = {ratio} x {'' if r['score_exact'] else 'at least '}{r['score']:,} damage + assist, "
+                         f"which only a {r['xp_result']} gives.")
+    if r["left_early"] and r["server_end_at"] and r["started_at"] and r["duration_s"] is not None:
+        late = (datetime.fromisoformat(r["server_end_at"]) - datetime.fromisoformat(r["started_at"])).total_seconds() - r["duration_s"]
+        if 0 <= late <= 1800:
+            words.append(f"The server ended the match {round(late)} s after you left.")
+    return " ".join(words) or None
 
 
 def result(db, me, match_id):
@@ -464,6 +518,12 @@ def overview(db, me, days=None, tank=None, map_name=None, every=None):
 
 def my_builds(store, me):
     return saved_builds.saved(store, me, all_games(store.db, me), summarise)
+
+
+def build_bests(store, me, days=None, tank=None, map_name=None):
+    """Top matches per figure with the build behind each, and per-build averages."""
+    games = keep(all_games(store.db, me), days, tank, map_name)
+    return saved_builds.bests(store, me, games, summarise)
 
 
 def replay_builds(store, me):

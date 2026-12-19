@@ -32,12 +32,13 @@ CREATE TABLE IF NOT EXISTS timelines (
   name TEXT NOT NULL, health TEXT NOT NULL, track TEXT NOT NULL,
   PRIMARY KEY (match_id, name));
 CREATE VIEW IF NOT EXISTS match_winner AS
-  -- The replay's winner, or else your result from the Battles page or the log.
+  -- The replay's winner, or else your result from the Battles page, the log, or last your XP.
   SELECT m.match_id, COALESCE(m.winning_team, (
-    SELECT CASE COALESCE(b.result, l.result) WHEN 'win' THEN y.team WHEN 'loss' THEN 1 - y.team END
+    SELECT CASE COALESCE(b.result, l.result, x.xp_result) WHEN 'win' THEN y.team WHEN 'loss' THEN 1 - y.team END
     FROM match_players y LEFT JOIN battles b ON b.match_id = y.match_id AND b.steam_id = y.steam_id
     LEFT JOIN log_matches l ON l.match_id = y.match_id AND l.steam_id = y.steam_id
-    WHERE y.match_id = m.match_id AND y.team IS NOT NULL AND COALESCE(b.result, l.result) IS NOT NULL LIMIT 1)) AS winner
+    LEFT JOIN match_xp x ON x.match_id = y.match_id AND x.steam_id = y.steam_id
+    WHERE y.match_id = m.match_id AND y.team IS NOT NULL AND COALESCE(b.result, l.result, x.xp_result) IS NOT NULL LIMIT 1)) AS winner
   FROM matches m;
 CREATE TABLE IF NOT EXISTS battles (
     match_id TEXT PRIMARY KEY, steam_id TEXT, result TEXT, damage INTEGER, assist INTEGER,
@@ -45,6 +46,11 @@ CREATE TABLE IF NOT EXISTS battles (
 CREATE TABLE IF NOT EXISTS log_matches (
   match_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, duration_s REAL,
   map TEXT, tank TEXT, result TEXT, steam_id TEXT);
+-- XP of a match from Tyr's log (gamelog.resolve_xp rebuilds it on every import), the result it
+-- gives with damage + assist, and when the server ended the match. Your own numbers only.
+CREATE TABLE IF NOT EXISTS match_xp (
+  match_id TEXT PRIMARY KEY, steam_id TEXT, xp INTEGER, xp_source TEXT, server_end_at TEXT,
+  left_early INTEGER NOT NULL DEFAULT 0, xp_result TEXT, score INTEGER, score_exact INTEGER, conflict INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS accounts (steam_id TEXT PRIMARY KEY, name TEXT, last_seen TEXT);
 CREATE TABLE IF NOT EXISTS log_events (at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (at, kind));
 CREATE TABLE IF NOT EXISTS builds (
@@ -103,6 +109,9 @@ class Store:
         if not init:
             return
         self.db.execute("PRAGMA journal_mode = WAL")
+        view = self.db.execute("SELECT sql FROM sqlite_master WHERE name = 'match_winner'").fetchone()
+        if view and "match_xp" not in view[0]:  # a view is never updated by IF NOT EXISTS
+            self.db.execute("DROP VIEW match_winner")
         self.db.executescript(SCHEMA)
         for table, column, kind in (("log_matches", "steam_id", "TEXT"), ("match_players", "damage_taken", "INTEGER")):
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:

@@ -343,6 +343,8 @@ def add_extras(decoder, state, match):
     match["phase_start"] = phase_start(state)
     match["team_alive"] = {team: [list(p) for p in line] for team, line in collect_team_counts(decoder, state, table).items()}
     match["telemetry"] = collect_telemetry(decoder, state, match, table)
+    from . import spotting  # after the timelines it reads
+    match["telemetry"]["spotting"] = spotting.collect(stats, match)
     return stats
 
 
@@ -354,6 +356,8 @@ ZONE_CLASSES = {
     "BP_AbilityResourceZone_C": "ability",
 }
 PING_PREFIX = "Gameplay.Ping."
+DISABLE_TAGS = {"track": "Gameplay.Module.Track.Damaged", "gun": "Gameplay.Module.Gun.Damaged",
+                "engine": "Gameplay.Module.Engine.Damaged", "ability": "Gameplay.Module.Ability.Suppressed"}
 PLAYER_EVENT_TAGS = {
     "reloads": "Ammunition.Cooldown",
     "abilities": "Ability.CommanderAbility.Cooldown",
@@ -557,6 +561,13 @@ def collect_timelines(seq_by_player, deaths, duration_s):
         line = {"spotted": _windows(seq, "Gameplay.Vision.Spotted", end),
                 "abilities": [w[0] for w in _windows(seq, PLAYER_EVENT_TAGS["abilities"], end)],
                 "reloads": [w[0] for w in _windows(seq, PLAYER_EVENT_TAGS["reloads"], end)]}
+        # Seen through a proxy rather than a tank's own sight, and modules knocked out.
+        proxy = _windows(seq, "Gameplay.Vision.ProxySpotted", end)
+        disabled = {kind: ws for kind, tag in DISABLE_TAGS.items() for ws in [_windows(seq, tag, end)] if ws}
+        if proxy:
+            line["proxy"] = proxy
+        if disabled:
+            line["disabled"] = disabled
         if any(line.values()):
             out[name] = line
     return out

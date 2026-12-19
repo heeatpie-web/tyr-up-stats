@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('tyrDesktop', {
   moveData: () => call('move-data'),
   checkForUpdate: () => call('check-update'),
   refresh: () => call('refresh'),
+  chime: (won, style, volume) => call('chime', won, style, volume),
   feedbackPicture: () => call('feedback-picture'),
   feedback: (text, page) => call('feedback', text, page),
   onBuild: work => { ipcRenderer.on('build', (_event, text) => work(text)); },

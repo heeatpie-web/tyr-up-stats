@@ -12,10 +12,11 @@ export default async function meta() {
   const local = [...localSection(mine), versusCard(versus)].filter(Boolean);
   const credit = el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)', c?.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const turnOn = el('button', { class: 'act main', type: 'button', onclick: doing(async () => { await post('/api/settings', { community: true }); state.community = null; toast('Community data is on. It is fetched in the background, so give it a few minutes.'); await show('meta'); }) }, 'Fetch community data');
-  if (!c || !c.on) return [...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
+  const chip = playersChip(c);
+  if (!c || !c.on) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
     empty('Turn it on to see tank win rates and popular builds from TyrStats, Steam patch notes and players online.', 'Only public pages are read; nothing about you is sent.'), el('div', { class: 'tools', style: 'margin-top:16px' }, turnOn))];
   const fetched = c.fetched_at?.tyrstats || c.fetched_at?.news || c.fetched_at?.players;
-  if (!fetched) return [...local, card({ eyebrow: 'Meta', title: 'Community data' },
+  if (!fetched) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data' },
     empty('Not fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'The app fetches it in the background, a few minutes after starting and then every few hours. Check back soon.'), credit)];
 
   const tankName = key => catalog.tanks[key]?.name ?? key;
@@ -39,7 +40,7 @@ export default async function meta() {
     'TyrStats · update not stated', c.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const rateBadge = onUpd ? el('span', { class: 'update-badge current', title: `Only uploads from TyrStats' newest update filter, ${upd.tag}. ${c.modes ?? ''}` }, `TyrStats · update ${upd.label}`, upd.fetched_at ? ` · fetched ${ago(upd.fetched_at)}` : '') : tyrBadge;
   return [
-    ...local,
+    chip, ...local,
     el('div', { class: 'grid' },
       card({ eyebrow: 'Tank win rates · everyone', title: onUpd ? `Tanks on update ${upd.label}` : view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
         summary: [rateBadge, ' Matches other players uploaded to TyrStats. Bars grow from an even 50%; n is games behind each rate, and under 50 is drawn faint.', onUpd ? ' A new update has few uploads at first, so expect faint bars.' : ''],
@@ -61,11 +62,26 @@ export default async function meta() {
         b.code ? el('button', { class: 'act', type: 'button', onclick: () => copy(b.code) }, 'Copy code') : el('span', { class: 'note' }, 'No code')))) : empty('No popular builds fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : null), credit),
       c.sides?.length ? card({ eyebrow: 'Maps', title: 'Side balance', summary: [tyrBadge.cloneNode(true), ' How often the upper and lower spawn win on each map, from TyrStats uploads. n is games with a known winner on that side; maps under 50 games are drawn faint.'] },
         el('div', { class: 'sides' }, c.sides.map(sideRow)), legend([['ally', 'Upper side'], ['enemy', 'Lower side']]), credit) : null,
-      card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: [c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null, c.players != null ? ` ${num(c.players)} playing now${c.fetched_at?.players ? ` (${ago(c.fetched_at.players)})` : ''}.` : null] },
+      card({ eyebrow: 'News', title: 'Patch notes', cls: c.sides?.length ? null : 'span-2', summary: c.fetched_at?.news ? `From Steam, fetched ${ago(c.fetched_at.news)}.` : null },
         c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
           el('summary', {}, el('b', {}, n.title), el('small', {}, date(n.date * 1000))),
           el('div', { class: 'news-body' }, n.paragraphs.map(p => p.startsWith('• ') ? el('p', { class: 'bullet' }, p.slice(2)) : el('p', {}, p)))))) : empty('No patch notes fetched yet.'))),
     c.warnings?.length ? note(c.warnings.join(' ')) : null];
+}
+
+// "1,234 playing now on Steam" with the fetch time, from Steam's public player count (via community.py).
+// With community data off nothing is fetched, so a short note replaces it. A count older than
+// 90 minutes (the app refreshes it every 20) is shown as "last seen" rather than "now".
+const STALE_MS = 90 * 60 * 1000;
+function playersChip(c) {
+  if (!c || !c.on) return el('p', { class: 'note players-note' }, 'The Steam player count is hidden while community data is off.');
+  const at = c.fetched_at?.players, count = c.players;
+  if (count == null) return el('div', { class: 'players-chip none', role: 'status' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('b', {}, 'Steam player count'),
+    el('small', {}, c.errors?.find(e => e.startsWith('Players:')) ?? 'not fetched yet; it arrives with the next community fetch'));
+  const stale = at && Date.now() - new Date(at) > STALE_MS;
+  return el('div', { class: 'players-chip' + (stale ? ' stale' : ''), role: 'status', title: 'Steam\'s public count of players in Tyr right now. Refreshed about every 20 minutes while the app runs.' },
+    el('span', { class: 'dot', 'aria-hidden': 'true' }), el('b', {}, num(count)), el('span', {}, stale ? ' on Steam, last seen' : ' playing now on Steam'),
+    at ? el('small', {}, `fetched ${ago(at)}`) : null);
 }
 
 const pointsFrom50 = v => { const p = Math.round((v - .5) * 100); return p === 0 ? '±0 pts' : `${p > 0 ? '+' : '−'}${Math.abs(p)} pts`; };

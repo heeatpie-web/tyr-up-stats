@@ -67,9 +67,10 @@ const PERIOD = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' };
 // the matches, a drill-down, or a filter it came from.
 export default async function overview() {
   const d = state.data, t = d.total;
-  const [c, community, progress, health, mine, replay, nudge] = await Promise.all([
+  const [c, community, progress, health, mine, replay, nudge, bests] = await Promise.all([
     retry(() => get('/api/cockpit', state.filter)), getCommunity(), get('/api/progress').catch(() => null), get('/api/health').catch(() => null),
-    get('/api/my-builds').catch(() => null), get('/api/replay-builds').catch(() => null), startupNudge().catch(() => null)]);
+    get('/api/my-builds').catch(() => null), get('/api/replay-builds').catch(() => null), startupNudge().catch(() => null),
+    get('/api/build-bests', state.filter).catch(() => null)]);
   const bar = filterBar(d);
   if (!t.games) return [bar, nudge, replayWarning(health), card({ eyebrow: 'Overview', title: d.every ? 'No matches fit these filters' : 'No matches yet' },
     empty(d.every ? 'Nothing matches this period, tank and map.' : 'Play a match with this app open and it appears here.', d.every ? 'Remove a filter above to see more.' : 'Replays and Tyr\'s log are read in the background.'))].filter(Boolean);
@@ -179,8 +180,48 @@ export default async function overview() {
       el('span', { class: 'glyph', 'aria-hidden': 'true' }, TONE[b.tone] ?? '●'), el('span', {}, el('b', {}, b.title), el('span', {}, b.text)))))) : null;
 
   return [bar, nudge, replayWarning(health), c ? null : el('div', { class: 'banner' }, el('span', {}, 'Some charts couldn\'t load just now. They come back when the page refreshes after the next match, or when you open Overview again.')),
-    hero, focus, el('div', { class: 'grid' }, formCard, tanksCard, mapsCard, matrix, lengths, team, progressCard(progress), badges),
+    hero, focus, el('div', { class: 'grid' }, bestsCard(bests, openMatch), formCard, tanksCard, mapsCard, matrix, lengths, team, progressCard(progress), badges),
     note(`Damage, blocked and kills are averages over the ${games(t.scored)} where they're known; survival is from the ${games(t.detailed)} with a replay.`)].filter(Boolean);
+}
+
+// Your best matches per figure and the build behind each, then the build with the best average on
+// each tank. Follows the period, tank and map filters. Averages under 3 games are faded.
+const BEST = [['damage', 'Damage'], ['blocked', 'Blocked'], ['assist', 'Assist'], ['kills', 'Kills'], ['survival', 'Survival']];
+const BEST_TOP = { damage: 'Highest damage', blocked: 'Most blocked', assist: 'Most assist', kills: 'Most kills', survival: 'Longest alive' };
+const BEST_AVG = { damage: 'Best average damage', blocked: 'Best average blocked', assist: 'Best average assist', kills: 'Best average kills', survival: 'Best survival rate' };
+const partsText = b => [b.keystone, b.components?.join(' + '), b.shells?.join(' / ')].filter(Boolean).join(' · ') || 'Parts not shown in the replay';
+const buildName = b => b.source === 'saved' ? b.label : 'Unsaved loadout';
+
+function bestsCard(b, open) {
+  if (!b?.attributed) return null;
+  const byKey = new Map(b.builds.map(x => [x.key, x]));
+  let by = 'damage';
+  const actions = el('div', {}), body = el('div', { class: 'bests' });
+  const value = (m, v) => m === 'survival' ? clock(v) : m === 'kills' ? String(Math.round(v)) : num(v);
+  const average = (m, v) => m === 'survival' ? pct(v) : m === 'kills' ? one(v) : num(v);
+  const buildLine = (x, extra) => el('span', { class: 'best-build' }, el('b', {}, buildName(x)), el('small', {}, partsText(x)), extra);
+  const paint = () => {
+    actions.replaceChildren(segmented('Figure', BEST, by, v => { by = v; paint(); }, { small: true }));
+    const top = b.top[by] ?? [], best = b.best[by] ?? [];
+    body.replaceChildren(
+      el('div', { class: 'best-col' }, el('div', { class: 'eyebrow' }, `${BEST_TOP[by]} · your top ${top.length}`),
+        top.length ? top.map(r => { const x = byKey.get(r.build), click = () => open(r);
+          return el('button', { class: 'best-row', type: 'button', onclick: click, title: 'Open the match' },
+            el('b', { class: 'best-val' }, value(by, r.value)),
+            el('span', { class: 'best-main' }, el('span', { class: 'best-where' }, `${r.tank_name} · ${r.map ?? '?'} · ${date(r.started_at)}`, ' ', el('span', { class: 'chip-result ' + (r.won === true ? 'win' : r.won === false ? 'loss' : 'unknown') }, r.won === true ? 'Win' : r.won === false ? 'Loss' : 'No result'),
+              by === 'survival' && r.survived ? el('span', { class: 'chip-result win' }, 'Survived') : null), x ? buildLine(x) : null)); })
+          : el('p', { class: 'note' }, 'No matches with this figure yet.')),
+      el('div', { class: 'best-col' }, el('div', { class: 'eyebrow' }, `${BEST_AVG[by]} · per tank`),
+        best.length ? best.map(r => { const x = byKey.get(r.build), faded = r.few;
+          return el('div', { class: 'best-row static' + (faded ? ' is-few' : ''), tabindex: 0, ...tipOn([`${r.tank_name}: ${buildName(x)}`, partsText(x), `${average(by, r.value)} ${by === 'survival' ? 'survival rate' : 'on average'} over ${games(r.n)}`,
+            r.builds > 1 ? `Best of ${r.builds} builds on this tank` : 'Your only build on this tank', ...(faded ? [`Under ${b.min_games} games: a hint, not a pattern`] : [])]) },
+            el('b', { class: 'best-val' }, average(by, r.value)),
+            el('span', { class: 'best-main' }, el('span', { class: 'best-where' }, r.tank_name, el('small', { class: faded ? 'few' : 'n' }, ` n=${r.n}${faded ? ' · few games' : ''}${r.builds > 1 ? ` · of ${r.builds} builds` : ''}`)), buildLine(x))); })
+          : el('p', { class: 'note' }, 'No build averages yet.')));
+  };
+  paint();
+  return card({ eyebrow: 'Builds · your best matches', title: 'Which build was behind them', cls: 'span-2', actions,
+    summary: `The build in each of your best matches, and the build with the best average on each tank (n is games with that figure; faded under ${b.min_games}). ${plural(b.attributed, 'replay match', 'replay matches')} with a known build${b.unattributed ? `, ${b.unattributed} without` : ''}. Click a match to open it.` }, body);
 }
 
 function streakSummary(rows) {

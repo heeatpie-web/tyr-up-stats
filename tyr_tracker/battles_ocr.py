@@ -17,6 +17,7 @@ logged matches, no known result disagrees, and at least one damage number equals
 replay's scoreboard exactly (or a date line agrees). Otherwise nothing is saved.
 Nothing but your own results and numbers is stored.
 """
+import json
 import re
 from datetime import datetime, timedelta
 
@@ -214,3 +215,36 @@ def save(store, me, rows, at=None):
                 (match["match_id"], me, row["result"], row["damage"], row["assist"], row["blocked"], row["kills"], row["xp"]))
             saved += 1
     return saved
+
+
+# A past match's scoreboard. Clicking a row on the Battles page opens it, and Tyr's log
+# names that match's id just before ("LogTemp: MatchId: <id>"), so the desktop app knows
+# exactly which match the picture shows: no lining rows up by order. Only the result is
+# taken for now; the text is also kept (in the data folder, never shared) so the rest of
+# the scoreboard can be read once its layout is known.
+MATCH_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def scoreboard_result(lines):
+    """'win' or 'loss' when every result word on the screen agrees, else None."""
+    found = {r for r in (_result(l["text"]) for l in lines) if r}
+    return found.pop() if len(found) == 1 else None
+
+
+def save_scoreboard(store, me, match_id, lines, keep_dir=None):
+    """Store the result of the match whose scoreboard is shown. Returns the result saved."""
+    if not MATCH_ID.match(match_id or ""):
+        return None
+    known = store.db.execute("SELECT 1 FROM log_matches WHERE match_id=? UNION SELECT 1 FROM matches WHERE match_id=?",
+                             (match_id, match_id)).fetchone()
+    if keep_dir is not None:
+        keep_dir.mkdir(parents=True, exist_ok=True)
+        (keep_dir / f"{match_id}.json").write_text(json.dumps(lines), encoding="utf-8")
+    result = scoreboard_result(lines)
+    if not known or not result:
+        return None
+    with store.db:
+        store.db.execute(
+            "INSERT INTO battles (match_id, steam_id, result) VALUES (?,?,?)"
+            " ON CONFLICT(match_id) DO UPDATE SET result=excluded.result", (match_id, me, result))
+    return result

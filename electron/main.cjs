@@ -309,7 +309,26 @@ async function readBattles() {
   log(`battles: ${battlesStatus.last_result}`);
   return true;
 }
+// A past match's scoreboard (opened by clicking a Battles row): the log names the match,
+// so its result is tied to it exactly. A few tries each, since it may still be drawing.
+const scoreboardTries = new Map();
+async function readScoreboard(matchId) {
+  const shot = await captureTyr();
+  if (typeof shot === 'string') return shot;
+  const lines = await paddle.read(shot);
+  const answer = await (await api(`${address()}api/scoreboard-ocr`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tyr-Up-Stats': '1' },
+    body: JSON.stringify({ match_id: matchId, lines: lines.slice(0, 500) }) })).json();
+  log(`scoreboard: ${matchId.slice(0, 8)} ${answer.result ?? 'no result read'}`);
+  return answer.result ? true : 'no result read';
+}
 async function battlesLoop() {
+  const shown = tyrLog.scoreboardMatch;
+  if (shown && config.readHud && port && !battlesBusy && !reading && (scoreboardTries.get(shown) ?? 0) < 3) {
+    battlesBusy = true;
+    try { scoreboardTries.set(shown, (await readScoreboard(shown)) === true ? 99 : (scoreboardTries.get(shown) ?? 0) + 1); }
+    catch (error) { scoreboardTries.set(shown, 99); log(`scoreboard: ${error.message}`); }
+    finally { battlesBusy = false; }
+  }
   try {
     tyrLog.read();
     const open = (tyrLog.screen != null && BATTLES_SCREEN.test(tyrLog.screen)) || (Date.now() < battlesUntil && !tyrLog.inMatch());
@@ -349,8 +368,8 @@ async function watchMatches() {
     const status = await (await api(`${address()}api/status`)).json();
     if (knownMatches !== null && status.matches > knownMatches) {
       const l = status.latest, s = await (await api(`${address()}api/settings`)).json();
-      const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}` : 'A new match was imported';
-      chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).catch(() => {});
+      const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}${l.won == null ? ". Result unknown: click it on Tyr's Battles page and it is recorded" : ''}` : 'A new match was imported';
+      chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).then(played => { if (!played && s.sound !== 'off') log('sound: Windows could not play the tune'); }).catch(() => {});
       if (window) window.webContents.send('match', text);
       else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
     }
@@ -397,6 +416,10 @@ handle('open-data', async () => { const problem = await shell.openPath(dataDir()
 handle('move-data', chooseData);
 handle('check-update', checkForUpdate);
 handle('refresh', () => { readBattlesSoon(); });
+// The page's own sounds go through Windows too: Web Audio in the window was silent for some setups.
+handle('chime', (won, style, volume) => chime.play(path.join(app.getPath('userData'), 'sound'),
+  won === true || won === false ? won : null, ['chime', 'soft'].includes(style) ? style : 'chime',
+  Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : 60).then(played => { if (!played) log('sound: Windows could not play the tune'); return played; }));
 // Feedback for Claude: the message and a picture of this window, in the data folder.
 let feedbackPicture = null;
 handle('feedback-picture', async () => { feedbackPicture = window ? (await window.webContents.capturePage()).toPNG() : null; });

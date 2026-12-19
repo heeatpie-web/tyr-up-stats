@@ -288,7 +288,14 @@ METRICS = {  # key: (label, unit, which way winners lean is "better" for advice,
     "taken_pm": ("Damage taken a minute", "num", "lower", "all"),
     "died_early": ("Destroyed in the opening 1:30", "share", "lower", "all"),
     "react_share": ("Abilities used within 6 s of taking damage", "share", None, "team"),
+    # Spotting. Assist and enemies spotted come from the running totals the game sends for every
+    # player; enemies spotted and first spot are estimates (matched on time, see spotting.py).
+    "assist_pm": ("Spotting assist a minute", "num", "higher", "all"),
+    "spots_pm": ("Enemies spotted a minute (estimated)", "num", "higher", "all"),
+    "first_spot_s": ("First enemy spotted (estimated)", "clock", "lower", "all"),
+    "assisted_dmg_pm": ("Ally damage on your spotted targets a minute (estimated)", "num", "higher", "all"),
 }
+SPOTTING = ("spotted_share", "assist_pm", "spots_pm", "first_spot_s", "assisted_dmg_pm")
 
 
 def _spread(values):
@@ -362,6 +369,23 @@ def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
     return out
 
 
+def spotting_metrics(players, phase_start, name, assist, seconds):
+    """Spotting figures for one player-game. assist is the scoreboard number (None when the
+    replay had no scoreboard); the rest need the replay's spotting section."""
+    out = {"assist_pm": None, "spots_pm": None, "first_spot_s": None, "assisted_dmg_pm": None}
+    if not seconds or seconds < 60:
+        return out
+    if assist is not None:
+        out["assist_pm"] = round(60 * assist / seconds)
+    mine = players.get(name)
+    if mine:
+        out["spots_pm"] = round(60 * (mine.get("spots") or 0) / seconds, 2)
+        out["assisted_dmg_pm"] = round(60 * (mine.get("assisted_damage") or 0) / seconds)
+        if mine.get("first_spot_t") is not None:
+            out["first_spot_s"] = round(mine["first_spot_t"] - phase_start)
+    return out
+
+
 def _version(db):
     db_file = db.execute("PRAGMA database_list").fetchone()["file"]
     return (db_file or id(db),) + tuple(
@@ -381,9 +405,14 @@ def cross_rows(db):
     samples = {}
     for r in db.execute("SELECT key, t, x, y, hp, dealt, taken, spotted, fired, ability, ally FROM match_samples ORDER BY key, t"):
         samples.setdefault(r[0], []).append(tuple(r)[1:])
+    spotting = {}
+    for r in db.execute("SELECT match_id, json_extract(data, '$.telemetry.spotting.players') AS sp,"
+                        " json_extract(data, '$.phase_start') AS ps FROM match_extra"):
+        if r["sp"]:
+            spotting[r["match_id"]] = (json.loads(r["sp"]), r["ps"] or 0)
     out = []
     for r in db.execute(
-            "SELECT k.id, k.match_id, k.name, p.team, p.tank, p.steam_id, m.map, m.status, w.winner,"
+            "SELECT k.id, k.match_id, k.name, p.team, p.tank, p.steam_id, p.assist, m.map, m.status, w.winner,"
             " json_extract(e.data, '$.phase_start') AS ps, json_extract(e.data, '$.recorder') AS recorder,"
             " (SELECT q.team FROM match_players q WHERE q.match_id = k.match_id AND q.name = json_extract(e.data, '$.recorder')) AS rec_team"
             " FROM sample_keys k JOIN matches m USING (match_id) JOIN match_players p ON p.match_id = k.match_id AND p.name = k.name"
@@ -393,6 +422,7 @@ def cross_rows(db):
         metrics = player_metrics(samples.get(r["id"], []), r["ps"], died.get((r["match_id"], r["name"])), full_side)
         if not metrics:
             continue
+        metrics.update(spotting_metrics(*spotting.get(r["match_id"], ({}, 0)), r["name"], r["assist"], metrics["seconds"]))
         won = None if r["winner"] is None or r["team"] is None else r["winner"] == r["team"]
         out.append({"match_id": r["match_id"], "name": r["name"], "team": r["team"], "tank": r["tank"], "steam_id": r["steam_id"],
                     "map": r["map"], "won": won, "full_side": full_side, "full_length": r["status"] == "complete",
@@ -409,7 +439,7 @@ def _compare(rows, key, mine=()):
     you = pick([r["metrics"].get(key) for r in mine])
     label, unit, better, scope = METRICS[key]
     shown = winners["n"] >= CROSS_MIN and losers["n"] >= CROSS_MIN
-    return {"key": key, "label": label, "unit": unit if kind != "share" else "share", "better": better, "players": scope,
+    return {"key": key, "label": label, "group": "spotting" if key in SPOTTING else None, "unit": unit if kind != "share" else "share", "better": better, "players": scope,
             "winners": winners, "losers": losers, "you": you, "shown": shown,
             "thin": shown and min(winners["n"], losers["n"]) < CROSS_SOLID}
 

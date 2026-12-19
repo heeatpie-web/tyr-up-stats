@@ -151,6 +151,11 @@ def answer(store, path, query, saved=None):
         return analytics.my_builds(store, me)
     if path == "/api/replay-builds":
         return analytics.replay_builds(store, me)
+    if path == "/api/build-bests":
+        days = first("days")
+        return analytics.build_bests(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None)
+    if path == "/api/heat-results":
+        return analytics.heat_result_counts(store.db, me, first("map"), first("tank"))
     if path == "/api/catalog":
         return gamedata.catalog()
     if path == "/api/settings":
@@ -227,6 +232,19 @@ def act(store, path, body):
             return {"rows": 0, "saved": 0}
         rows = battles_ocr.parse(clean, width)
         return {"rows": len(rows), "saved": battles_ocr.save(store, me, rows, when)}
+    if path == "/api/scoreboard-ocr":
+        # Text of a past match's scoreboard, opened from the Battles page; the log named
+        # the match (see save_scoreboard in battles_ocr.py).
+        lines, match_id = body.get("lines"), body.get("match_id")
+        if not isinstance(lines, list) or len(lines) > 500 or not isinstance(match_id, str):
+            raise ValueError("Bad OCR lines.")
+        clean = [{"text": l["text"][:120], **{k: float(l[k]) for k in ("x", "y", "w", "h")}} for l in lines
+                 if isinstance(l, dict) and isinstance(l.get("text"), str)
+                 and all(isinstance(l.get(k), (int, float)) for k in ("x", "y", "w", "h"))]
+        me = store.me()
+        db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+        keep = Path(db_file).parent / "ocr" / "scoreboards" if db_file else None
+        return {"result": battles_ocr.save_scoreboard(store, me, match_id, clean, keep) if me else None}
     if path == "/api/refresh":
         # The watcher is another process: it sees this setting within a couple of seconds
         # and starts a pass early (see wait() in __main__.py), clearing it when done.
