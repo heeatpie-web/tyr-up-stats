@@ -60,6 +60,16 @@ def _group(rows, key):
     return groups
 
 
+def _in_progress(started_at, minutes=40):
+    """True while a match started within the last `minutes`: its replay has no scoreboard yet because it is still being played."""
+    try:
+        t = datetime.fromisoformat(started_at)
+    except (TypeError, ValueError):
+        return False
+    now = datetime.now(t.tzinfo)
+    return timedelta(0) <= now - t <= timedelta(minutes=minutes)
+
+
 def my_games(db, me):
     """Your replay matches, newest first. When the replay has no winner, the game's
     log may still know; if neither does and the replay never got the end-of-match
@@ -81,7 +91,7 @@ def my_games(db, me):
     out = []
     for r in rows:
         won = bool(r["won"]) if r["won"] is not None else {"win": True, "loss": False}.get(r["logged"])
-        game = {**dict(r), "won": won, "left": bool(r["left_early"]) or (won is None and r["status"] == "no_scoreboard"),
+        game = {**dict(r), "won": won, "left": bool(r["left_early"]) or (won is None and r["status"] == "no_scoreboard" and not _in_progress(r["started_at"])),
                 "result_source": "replay" if r["won"] is not None else r["logged_from"] if won is not None else None,
                 "tank_name": tanks.display_name(r["tank"]) or "Unknown", "detail": True, "warnings": json.loads(r["warnings"])}
         del game["logged"], game["status"], game["logged_from"], game["left_early"]

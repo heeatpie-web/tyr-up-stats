@@ -59,6 +59,10 @@ export default async function match(id, navCtx) {
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (T[mid] <= t) lo = mid; else hi = mid; }
     const i = lo, j = i + 1;
     if (T[j] - T[i] > GAP) return t - T[i] <= GAP ? { x: p.X[i], y: p.Y[i], age: t - T[i] } : null;
+    if (p.code === 'Blink') {   // Alecto's blink is an instant jump: the tank is at the start, then at the end, never between
+      const jump = Math.hypot(p.X[j] - p.X[i], p.Y[j] - p.Y[i]) / Math.max(0.05, T[j] - T[i]);
+      if (jump > (p.stats?.MaxSpeed || 57) / 3.6 * 100 * 2.2) { const k = t - T[i] < (T[j] - T[i]) * 0.5 ? i : j; return { x: p.X[k], y: p.Y[k], age: 0 }; }
+    }
     const f = clamp((t - T[i]) / (T[j] - T[i]), 0, 1), a = i > 0 && T[i] - T[i - 1] <= GAP ? i - 1 : i, b = j + 1 < n && T[j + 1] - T[j] <= GAP ? j + 1 : j;
     const cr = (p0, p1, p2, p3) => 0.5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
     return { x: cr(p.X[a], p.X[i], p.X[j], p.X[b]), y: cr(p.Y[a], p.Y[i], p.Y[j], p.Y[b]), age: 0 };
@@ -288,7 +292,7 @@ export default async function match(id, navCtx) {
 
   // ---------- The viewer ----------
   const saved = prefs();
-  const view = { layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
+  const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
     depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null };
   const cam = { z: 1, ox: 0, oy: 0 };
@@ -302,7 +306,11 @@ export default async function match(id, navCtx) {
   const zoomLabel = el('span', { class: 'num mv-zlabel' }, '1.0×');
   const zoomInBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in' }, '+');
   const zoomResetBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Reset zoom (double-click map)' }, 'Reset');
-  const zoomBox = el('span', { class: 'mv-zoom', role: 'group', 'aria-label': 'Map zoom' }, zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn);
+  const fullBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Full screen (Esc to leave)', 'aria-label': 'Full screen', onclick: () => {
+    if (document.fullscreenElement) document.exitFullscreen(); else (document.querySelector('.mv-viewer') ?? canvas.parentElement)?.requestFullscreen?.();
+  } }, '⛶');
+  const showAllBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Show every player again', onclick: () => { view.hidden.clear(); document.querySelectorAll('.mv-row.hidden').forEach(r => r.classList.remove('hidden')); showAllBtn.hidden = true; sideKey = -1; heatKey = null; render(); } }, 'Show all players');
+  const zoomBox = el('span', { class: 'mv-zoom', role: 'group', 'aria-label': 'Map zoom' }, zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn, fullBtn, showAllBtn);
   const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
   const allPoints = [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])];
   let V = null, spots = [], now = 0, raf = 0, lastFrame = 0, heatKey = null, collecting = false;
@@ -313,7 +321,7 @@ export default async function match(id, navCtx) {
   const ctx = canvas.getContext('2d');
 
   const clampCam = () => {
-    cam.z = clamp(cam.z, 1, 8);
+    cam.z = clamp(cam.z, 1, 24);
     if (!V || cam.z <= 1.001) { cam.z = 1; cam.ox = 0; cam.oy = 0; return; }
     const mx = (V.w * (cam.z - 1)) / 2, my = (V.h * (cam.z - 1)) / 2;
     cam.ox = clamp(cam.ox, -mx, mx); cam.oy = clamp(cam.oy, -my, my);
@@ -326,7 +334,7 @@ export default async function match(id, navCtx) {
   };
   const zoomAt = (factor, sx, sy) => {
     if (!V) return;
-    const prevZ = cam.z, nextZ = clamp(prevZ * factor, 1, 8);
+    const prevZ = cam.z, nextZ = clamp(prevZ * factor, 1, 24);
     if (Math.abs(nextZ - prevZ) < 0.001) return;
     const cx = sx ?? V.w / 2, cy = sy ?? V.h / 2;
     const bx = (cx - V.w / 2 - cam.ox) / prevZ, by = (cy - V.h / 2 - cam.oy) / prevZ;
@@ -578,7 +586,7 @@ export default async function match(id, navCtx) {
   }
   // Subtle dashed lines from whoever spotted a tank (solid when credited, dashed when likely).
   function drawSpotters(g, v, t) {
-    const shown = P.filter(p => (p.died == null || t < p.died) && spotWho(p, t) && pos(p, t)), few = shown.length <= 2;
+    const shown = P.filter(p => !view.hidden.has(p.name) && (p.died == null || t < p.died) && spotWho(p, t) && pos(p, t)), few = shown.length <= 2;
     font(g, Math.max(9.5, Math.min(11, v.w / 88)), 600);
     for (const p of shown) {
       const w = spotWho(p, t), here = pos(p, t), to = v.at(here.x, here.y), guess = !w.by.length;
@@ -756,7 +764,7 @@ export default async function match(id, navCtx) {
     font(g, labelFont, 600);
     const items = drawn.map((d, i) => {
       const win = view.abilities ? windowAt(d.p.wins, t) : null, fx = win && ABILITY_FX[win.kind], base = view.labels === 'player' ? (d.p.me ? 'You' : d.p.name) : d.p.tank, text = base + (fx ? ` · ${fx.short}` : ''), tw = g.measureText(text).width;
-      return { id: i, x: d.x + d.size + 3, y: d.y + 3.5 - labelFont, w: tw + 4, h: labelFont + 3, pri: d.p.me ? 1e6 : d.p.name === view.focus ? 9e5 : d.y, text, tw, fx, base };
+      return { id: i, x: d.x + d.size + 3, y: d.y + 3.5 - labelFont, w: tw + 4, h: labelFont + 3, pri: d.p.me ? 1e6 : d.p.name === view.focus ? 9e5 : 1000 - i, key: d.p.name, text, tw, fx, base };
     });
     const placed = layoutLabels(items, { gap: 1, bounds: [2, 2, v.w - 2, v.h - 2] }).map(l => ({ l, it: items[l.id] })).sort((a, b) => a.it.pri - b.it.pri);
     for (const { l, it } of placed) {
@@ -794,14 +802,14 @@ export default async function match(id, navCtx) {
   const isoCam = { ...ISO_DEFAULT };
   const isoMoved = () => Math.abs(isoCam.yaw - ISO_DEFAULT.yaw) > 0.5 || Math.abs(isoCam.tilt - ISO_DEFAULT.tilt) > 0.5 || Math.abs(isoCam.zoom - 1) > 0.01 || isoCam.panX || isoCam.panY;
   const resetIso = () => { Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
-  const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 4.5); busyIso(180); updateZoomUI(); render(); };
+  const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 14); busyIso(180); updateZoomUI(); render(); };
   let isoTerrain = null;
   const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); return isoTerrain; };
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
   function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
     }
@@ -1159,7 +1167,7 @@ export default async function match(id, navCtx) {
     const row = el('div', { class: `mv-row ${p.side}`, tabindex: 0, role: 'button', title: `${p.name} · ${p.tank}`,
       onclick: () => { view.focus = view.focus === p.name ? null : p.name; heatKey = null; sideKey = -1; render(); },
       onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } },
-    el('div', { class: 'mv-who' }, el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), abil, eyeBadge, hpText),
+    el('div', { class: 'mv-who' }, el('button', { class: 'mv-hide', type: 'button', title: 'Hide or show this player on the map', 'aria-label': `Hide ${p.name}`, onclick: e => { e.stopPropagation(); if (view.hidden.has(p.name)) view.hidden.delete(p.name); else view.hidden.add(p.name); row.classList.toggle('hidden', view.hidden.has(p.name)); showAllBtn.hidden = !view.hidden.size; heatKey = null; render(); } }, '◉'), el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), abil, eyeBadge, hpText),
     el('div', { class: 'mv-bars' }, el('div', { class: 'mv-hp' }, bar), enRow ?? el('div', { class: 'mv-enrow none' })), el('div', { class: 'mv-track' }, strip, cursor));
     strip.addEventListener('mousemove', e => {
       const box = strip.getBoundingClientRect(), t = (e.clientX - box.left) / box.width * end;

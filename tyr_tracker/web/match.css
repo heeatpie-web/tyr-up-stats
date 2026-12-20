@@ -256,3 +256,6 @@ main[data-view="match"] .mv-compbar { display: inline-flex; align-items: center;
 main[data-view="match"] .mv-compbar i { display: block; height: 6px; border-radius: 3px; background: #a78bfa; }
 main[data-view="match"] .mv-compbar small { color: var(--dim); font-size: var(--t1); }
 .mv-armor3d{display:grid;gap:8px;justify-items:start;margin:10px 0}
+.mv-hide { border: 0; background: none; color: var(--soft); cursor: pointer; padding: 0 4px 0 0; font-size: 12px; line-height: 1; }
+.mv-row.hidden { opacity: .4; } .mv-row.hidden .mv-hide { color: var(--dim); }
+.mv-viewer:fullscreen { background: var(--bg, #0b1220); padding: 12px; overflow: auto; }

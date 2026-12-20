@@ -82,6 +82,7 @@ export function depthRaster(points, cellCm, bounds, sigmaCells = 1.15) {
 // to the nearest free spot instead of being dropped, and the caller draws a leader line back to the tank.
 // items: [{ id, x, y, w, h, pri }] with x, y the preferred top-left of the box and a bigger `pri` claiming space first.
 // Returns [{ id, x, y, moved }] in the same order as the input. Pure, so a node test can check it.
+const lastSlot = new Map();   // a label keeps the slot it had last frame while that still fits, so names don't jump around
 export function layoutLabels(items, { gap = 2, bounds = null } = {}) {
   const out = new Array(items.length), placed = [];
   const order = items.map((it, i) => i).sort((a, b) => (items[b].pri ?? 0) - (items[a].pri ?? 0) || a - b);
@@ -91,15 +92,18 @@ export function layoutLabels(items, { gap = 2, bounds = null } = {}) {
     const it = items[idx], cands = [];
     for (let i = -3; i <= 3; i++) for (let j = -6; j <= 6; j++) cands.push([i, j, Math.abs(i) * it.w * 0.55 + Math.abs(j) * (it.h + gap) * (j < 0 ? 1 : 1.25)]);
     cands.sort((a, b) => a[2] - b[2]);
+    const prev = it.key != null ? lastSlot.get(it.key) : null;
+    if (prev) cands.unshift([prev[0], prev[1], -1]);
     let best = null, bestArea = Infinity;
     for (const [i, j] of cands) {
       let x = it.x + i * (it.w + gap), y = it.y + j * (it.h + gap);
       if (bounds) { x = Math.max(bounds[0], Math.min(bounds[2] - it.w, x)); y = Math.max(bounds[1], Math.min(bounds[3] - it.h, y)); }
       const box = [x, y, x + it.w, y + it.h]; let area = 0;
       for (const c of placed) if (hit(box, c)) area += overlap(box, c) + 1;
-      if (area === 0) { best = { x, y, box }; bestArea = 0; break; }
-      if (area < bestArea) { bestArea = area; best = { x, y, box }; }
+      if (area === 0) { best = { x, y, box, i, j }; bestArea = 0; break; }
+      if (area < bestArea) { bestArea = area; best = { x, y, box, i, j }; }
     }
+    if (it.key != null) lastSlot.set(it.key, [best.i, best.j]);
     placed.push(best.box);
     out[idx] = { id: it.id, x: best.x, y: best.y, moved: Math.abs(best.x - it.x) > 0.5 || Math.abs(best.y - it.y) > 0.5 };
   }
