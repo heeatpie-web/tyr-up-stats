@@ -20,7 +20,7 @@ async function main() {
   const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT, env: { ...process.env, TYR_UP_STATS_OFFLINE: '1' } });
   let app = await launch(), page = await app.firstWindow();
   const problems = [], step = text => console.log('ok', text);
-  const watch = () => { page.on('pageerror', e => problems.push(e.message)); page.on('console', m => m.type() === 'error' && problems.push(m.text())); page.on('dialog', d => d.accept()); };
+  const watch = () => { page.on('pageerror', e => { problems.push(e.message); console.error('page error:', e.message); }); page.on('console', m => { if (m.type() === 'error') { problems.push(m.text()); console.error('console error:', m.text()); } }); page.on('dialog', d => d.accept()); };
   watch();
   const open = async (view, text) => { await page.click(`nav [data-view=${view}]`); await page.waitForSelector(`main:has-text("${text}")`); };
   const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };

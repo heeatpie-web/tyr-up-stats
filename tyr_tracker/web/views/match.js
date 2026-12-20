@@ -309,7 +309,7 @@ export default async function match(id, navCtx) {
   const fullBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Full screen (Esc to leave)', 'aria-label': 'Full screen', onclick: () => {
     if (document.fullscreenElement) document.exitFullscreen(); else (document.querySelector('.mv-viewer') ?? canvas.parentElement)?.requestFullscreen?.();
   } }, '⛶');
-  const showAllBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Show every player again', onclick: () => { view.hidden.clear(); document.querySelectorAll('.mv-row.hidden').forEach(r => r.classList.remove('hidden')); showAllBtn.hidden = true; sideKey = -1; heatKey = null; render(); } }, 'Show all players');
+  const showAllBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Show every player again', onclick: () => { view.hidden.clear(); document.querySelectorAll('.mv-row.hidden').forEach(r => r.classList.remove('hidden')); showAllBtn.hidden = true; sideKey = -1; heatKey = null; render(); } }, 'Show everyone');
   const zoomBox = el('span', { class: 'mv-zoom', role: 'group', 'aria-label': 'Map zoom' }, zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn, fullBtn, showAllBtn);
   const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
   const allPoints = [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])];
@@ -1252,7 +1252,7 @@ export default async function match(id, navCtx) {
       s.bar.style.width = `${f * 100}%`; s.bar.className = f > .5 ? 'ok' : f > .25 ? 'mid' : 'low';
       s.hpText.textContent = dead ? 'destroyed' : hp == null ? '–' : num(hp); s.row.classList.toggle('dead', dead); s.row.classList.toggle('focus', view.focus === s.p.name);
       s.cursor.style.left = `${end ? t / end * 100 : 0}%`;
-      if (s.enBar) { const e = dead ? null : energyAt(s.p, t), ok = e != null && s.cost > 0 && e >= s.cost; s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ok ? 'ready' : ''; s.enRow.classList.toggle('ready', ok); s.enPct.textContent = e == null ? '' : `${Math.round(e * 100)}%`; }
+      if (s.enBar && s.enRow) { const e = dead ? null : energyAt(s.p, t), ok = e != null && s.cost > 0 && e >= s.cost; s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ok ? 'ready' : ''; s.enRow.classList.toggle('ready', ok); s.enPct.textContent = e == null ? '' : `${Math.round(e * 100)}%`; }
       const ab = dead ? null : abilityNow(s.p, t); s.abil.hidden = !ab; if (ab) { s.abil.textContent = ab.text; s.abil.title = ab.title; s.abil.style.setProperty('--c', ab.color); } s.row.classList.toggle('casting', !!ab); s.row.style.setProperty('--ab', ab?.color ?? 'transparent');
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);
       s.row.title = `${s.p.name} · ${s.p.tank}${dead ? ' · destroyed' : ''}${dead ? '' : (spotText(s.p, t) ?? (seen ? ' · spotted by the other team' : '')).replace(/^(?=\S)/, ' · ')}`;
