@@ -3,6 +3,7 @@
 import { el, svg, get, table, pct, num, plural, tipOn } from '../core.js';
 import { card, empty, tile, note, segmented } from '../ui.js';
 import { hbars, tableView } from '../charts.js';
+import { armorTank3d } from '../armor3d.js';
 
 const PERSP = [
   ['taken', 'Shots you took', 'Shells that hit or bounced off the tank you were driving'],
@@ -17,7 +18,7 @@ const ANGLE_SHORT = { straight: 'Straight on <18°', angled: 'Angled 18–31°',
 const RANGE_SHORT = { close: 'Close <80 m', mid: 'Mid 80–200 m', long: 'Long >200 m' };
 const FEW = 5;   // a zone with fewer shells than this is drawn faded
 
-const sel = { persp: null, tank: null, shade: 'imp' };
+const sel = { persp: null, tank: null, shade: 'imp', model: '3d' };
 
 const rate = (a, b) => a + b ? pct(b / (a + b)) : '–';
 const ofTank = (data, persp) => data?.perspectives?.[persp] ?? {};
@@ -110,6 +111,7 @@ function mapCard(data, redraw) {
       sel.persp = k; sel.tank = Object.keys(ofTank(data, k))[0] ?? null; redraw();
     }),
     tanks.length ? pick : null,
+    segmented('Model', [['3d', '3D (drag to turn)'], ['2d', 'Flat map']], sel.model, k => { sel.model = k; redraw(); }, { small: true }),
     segmented('Shade by', SHADE, sel.shade, k => { sel.shade = k; redraw(); }, { small: true }));
   const none = sel.persp === 'taken' ? 'No shells have hit a tank you drove yet.' : sel.persp === 'fired' ? 'None of your shells have reached a tank yet.' : 'No shell data yet.';
   if (!entry) return card({ eyebrow: 'Impact map', title, cls: 'span-2' }, head, empty(none, 'Reprocess your replays if you expected data here.'));
@@ -126,7 +128,7 @@ function mapCard(data, redraw) {
     summary: `${sel.tank}, ${sel.persp === 'fired' ? 'the tank your shells hit' : sel.persp === 'taken' ? 'the tank you drove' : 'every shell at this tank'}: ${plural(entry.n, 'shell')} (n=${entry.n}). A penetration means the shell did damage; a bounce means it was stopped without damage.` },
     head,
     el('div', { class: 'armor-body' },
-      el('div', { class: 'armor-figure' }, tankSvg(entry, sel.shade, sel.tank),
+      el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ cells: entry.cells, mode: sel.shade, label: sel.tank, width: 420, height: 330 }) : tankSvg(entry, sel.shade, sel.tank),
         el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 14%, var(--surface))` }), 'few'),
           el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 84%, var(--surface))` }), 'most'),
           el('span', { class: 'dim' }, sel.shade === 'imp' ? 'Number = shells in that zone' : `Number = ${sel.shade === 'hit' ? 'penetrations' : 'bounces'}`))),

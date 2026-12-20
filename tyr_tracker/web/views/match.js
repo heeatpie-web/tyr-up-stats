@@ -4,6 +4,7 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
+import { armorTank3d } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX } from '../viewmath.js';
 
 const timeTicks = end => Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => [i * 60, clock(i * 60)]);
@@ -876,6 +877,14 @@ export default async function match(id, navCtx) {
       impLine,
       s.outcomeNote].filter(Boolean);
   };
+  const hitZone3d = (imp, outcome) => {
+    if (!imp) return null;
+    const part = imp.trackHit ? 'lower' : imp.part;
+    const c = armorTank3d({ width: 190, height: 150, numbers: false, label: imp.label, hilite: part ? { part, zone: imp.zone } : null,
+      dots: [], cells: [] });
+    c.style.flex = 'none'; c.style.width = '190px'; c.title = `${imp.label} (${outcome === 'deflect' ? 'bounced' : 'penetrated'}). Drag to turn.`;
+    return c;
+  };
   const hitZoneSvg = (imp, outcome) => {
     if (!imp) return null;
     const col = outcome === 'deflect' ? '#fbbf24' : '#f87171';
@@ -938,7 +947,7 @@ export default async function match(id, navCtx) {
       el('button', { class: 'act ghost small', type: 'button', onclick: () => { view.focus = view.focus === pinned.tank.name ? null : pinned.tank.name; heatKey = null; render(); } }, view.focus === pinned.tank.name ? 'Unfollow' : 'Follow')) : null;
     popup.replaceChildren(
       el('div', { class: 'mv-pop-head' }, pinned.tank?.vid ? picture('vehicles', pinned.tank.vid, pinned.tank.tank) : null, el('span', { class: `mv-pop-badge ${pinned.kind} ${pinned.badge.toLowerCase()}` }, pinned.badge), el('b', {}, pinned.title), closeBtn),
-      pinned.shot?.impact ? el('div', { class: 'mv-pop-hz' }, hitZoneSvg(pinned.shot.impact, pinned.shot.outcome), el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))))
+      pinned.shot?.impact ? el('div', { class: 'mv-pop-hz' }, (localStorage.getItem('tyr.hz2d') === '1' ? hitZoneSvg(pinned.shot.impact, pinned.shot.outcome) : hitZone3d(pinned.shot.impact, pinned.shot.outcome)), el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))))
         : el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))),
       ...(acts ? [acts] : []));
     popup.hidden = false;
@@ -1777,6 +1786,30 @@ function verticalCard(P, hits, elev, me, orientAt, jump) {
     note('Toggle "Depth map" on the replay viewer to shade terrain elevation directly from tank positions driven in this match. Negative Δz means firing uphill; positive means firing downhill.'));
 }
 
+// 3D armor model for this match: every placed shell as a dot on its plate, shaded by count. Drag to turn it.
+function matchArmor3d(shots, me) {
+  const sets = [['all', 'Everyone', () => true], ['onme', 'Shots on you', s => me && s.targetTank === me.name], ['byme', 'Your shots', s => me && s.by === me.name]];
+  let pick = me ? 'onme' : 'all';
+  const holder = el('div', { class: 'mv-armor3d' });
+  const draw = () => {
+    const f = sets.find(x => x[0] === pick)[2], mine = shots.filter(s => s.impact && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
+    const cells = new Map(), dots = [];
+    for (const s of mine) {
+      const part = s.impact.trackHit ? 'lower' : s.impact.part, k = `${part}|${s.impact.zone}`;
+      const c = cells.get(k) ?? cells.set(k, { part, zone: s.impact.zone, hits: 0, bounces: 0 }).get(k);
+      if (s.outcome === 'hit') c.hits++; else c.bounces++;
+      dots.push({ part, zone: s.impact.zone, outcome: s.outcome });
+    }
+    holder.replaceChildren(
+      el('div', { class: 'armor-controls' }, segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true })),
+      mine.length ? armorTank3d({ cells: [...cells.values()], dots, label: 'this match', width: 420, height: 320 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
+      el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: 'background:#f87171' }), 'penetrated'), el('span', {}, el('i', { style: 'background:#fbbf24' }), 'bounced'),
+        el('span', { class: 'dim' }, 'Dots sit on the plate the shell was estimated to hit, not the exact spot.')));
+  };
+  draw();
+  return holder;
+}
+
 // Separate shot accuracy & incoming non-connecting fire. Clean scoreboard stats stay untouched.
 function shotsCard(P, shots, me) {
   if (!shots.length) return null;
@@ -1818,6 +1851,7 @@ function shotsCard(P, shots, me) {
       { head: 'Incoming deflected', num: true, cell: x => num(x.inDeflected) },
       { head: 'Incoming missed near', num: true, cell: x => num(x.inMissed) },
     ], rows, { mark: x => x.p.me, dense: true }),
+    zoneRows.length ? matchArmor3d(shots, me) : null,
     zoneRows.length ? [
       el('div', { class: 'eyebrow sub' }, 'Where shots hit vs. bounced (by armor panel: 3D impact height + turret/hull angle + track cues)'),
       table([

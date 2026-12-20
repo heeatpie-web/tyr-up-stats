@@ -473,6 +473,10 @@ else {
     event.preventDefault();
     stopBackend().then(() => { stopped = true; app.quit(); });
   });
+  // Leave a trail if a process dies or the GPU resets, so a crash can be traced from desktop.log.
+  app.on('render-process-gone', (_e, _wc, d) => log(`crash: window process gone (${d.reason}, code ${d.exitCode})`));
+  app.on('child-process-gone', (_e, d) => log(`crash: ${d.type} process gone (${d.reason}, code ${d.exitCode})`));
+  setInterval(() => { try { const m = process.memoryUsage().rss / 1048576; if (m > 1500) log(`memory: main process using ${Math.round(m)} MB`); } catch { /* ignore */ } }, 5 * 60_000).unref();
   app.whenReady().then(async () => {
     loadConfig();
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));

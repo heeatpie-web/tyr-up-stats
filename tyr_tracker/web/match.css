@@ -255,3 +255,4 @@ main[data-view="match"] .mv-comptl h4 { margin: 0 0 4px; font-size: var(--t2); c
 main[data-view="match"] .mv-compbar { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; min-width: 120px; }
 main[data-view="match"] .mv-compbar i { display: block; height: 6px; border-radius: 3px; background: #a78bfa; }
 main[data-view="match"] .mv-compbar small { color: var(--dim); font-size: var(--t1); }
+.mv-armor3d{display:grid;gap:8px;justify-items:start;margin:10px 0}
