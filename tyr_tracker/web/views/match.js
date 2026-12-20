@@ -440,7 +440,7 @@ export default async function match(id, navCtx) {
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
       if (a.kind === 'bubble' && a.end != null && t <= a.end) {
         // A dome sized in world units (an estimate: the radius is not in the replay), growing open, with a ripple, a rim in the owner's colour and a countdown.
-        const grow = Math.min(1, age / 1.2), e = grow * grow * (3 - 2 * grow), r0 = Math.max(9, BUBBLE_R * (a.scale ?? 1) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
+        const grow = Math.min(1, age / 1.2), e = grow * grow * (3 - 2 * grow), r0 = Math.max(9, BUBBLE_R * (a.scale ?? 1) * (.25 + .75 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
         const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(186,230,253,.10)'); gr.addColorStop(.75, 'rgba(56,189,248,.22)'); gr.addColorStop(1, 'rgba(14,165,233,.5)');
         g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
         ring(g, x, y, r0, '#7dd3fc', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
