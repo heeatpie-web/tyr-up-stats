@@ -528,7 +528,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const age = t - a.t, zz = a.z != null ? a.z / 100 : sampleZ(a.x, a.y);
       if (a.kind === 'bubble') {
         // A translucent dome: the top half of a circle over the ground ellipse, with ripples running across the floor.
-        const grow = clamp(age / 1.2, 0, 1), e = grow * grow * (3 - 2 * grow), rCm = BUBBLE_R * (a.scale ?? 1) * (0.25 + 0.75 * e), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
+        const grow = clamp(age / 1.2, 0, 1), e = grow * grow * (3 - 2 * grow), rCm = BUBBLE_R * (a.scale ?? 1), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
         const cp = proj(a.x, a.y, zz), R = Math.max(6, rCm * baseScale);
         g.save(); g.globalAlpha = fade;
         const gr = g.createRadialGradient(cp[0] - R * 0.3, cp[1] - R * 0.55, R * 0.08, cp[0], cp[1] - R * 0.25, R * 1.1); gr.addColorStop(0, 'rgba(224,242,254,.30)'); gr.addColorStop(0.7, 'rgba(56,189,248,.16)'); gr.addColorStop(1, 'rgba(14,165,233,.38)');
