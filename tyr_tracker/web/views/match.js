@@ -59,7 +59,7 @@ export default async function match(id, navCtx) {
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (T[mid] <= t) lo = mid; else hi = mid; }
     const i = lo, j = i + 1;
     if (T[j] - T[i] > GAP) return t - T[i] <= GAP ? { x: p.X[i], y: p.Y[i], age: t - T[i] } : null;
-    if (p.code === 'Blink') {   // Alecto's blink is an instant jump: the tank is at the start, then at the end, never between
+    if (p.code === 'Blink' || p.code === 'Recall') {   // Alecto's blink and Tempest's recall are instant jumps: the tank is at the start, then at the end, never between
       const jump = Math.hypot(p.X[j] - p.X[i], p.Y[j] - p.Y[i]) / Math.max(0.05, T[j] - T[i]);
       if (jump > (p.stats?.MaxSpeed || 57) / 3.6 * 100 * 2.2) { const k = t - T[i] < (T[j] - T[i]) * 0.5 ? i : j; return { x: p.X[k], y: p.Y[k], age: 0 }; }
     }
@@ -754,7 +754,12 @@ export default async function match(id, navCtx) {
       const ori = orientAt(p, t);
       if (ori) drawTankBody(g, p, x, y, ori, size, sScale, c, jet); else dot(g, x, y, size, c);
       const hp = hpAt(p, t);
-      if (hp != null && p.maxHp) { const f = clamp(hp / p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x - 10, y + size + 3, 20, 2.8); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(x - 10, y + size + 3, 20 * f, 2.8); }
+      if (hp != null && p.maxHp) {
+        const f = clamp(hp / p.maxHp, 0, 1), before = hpAt(p, t - 0.7), big = before != null && (before - hp) / p.maxHp >= 0.2;   // a big hit just landed: the bar flashes gently
+        const bw = 30, bh = 5, bx = x - bw / 2, by = y + size + 4;
+        if (big) { g.save(); g.globalAlpha = 0.35 + 0.25 * Math.sin(t * 14); g.fillStyle = '#fff'; g.fillRect(bx - 2, by - 2, bw + 4, bh + 4); g.restore(); }
+        g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(bx, by, bw, bh); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(bx, by, bw * f, bh);
+      }
       g.globalAlpha = 1;
       if (x > -4 && x < v.w + 4 && y > -4 && y < v.h + 4) drawn.push({ p, x, y, size, faded: here.age > 1.5 });   // off-screen tanks get no label
       mark({ px: x, py: y, tank: p });

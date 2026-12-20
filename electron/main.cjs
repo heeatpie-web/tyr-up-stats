@@ -279,7 +279,7 @@ async function captureTyr() {
 // the log says that page is open, look every few seconds (you may scroll), read its
 // text with PaddleOCR (Windows' own OCR as a fallback) and send the lines to the backend, which ties rows to
 // matches (battles_ocr.py). Only text leaves this function; the picture isn't kept.
-const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 6000, BATTLES_MOST = 20;
+const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 10_000, BATTLES_MOST = 20;
 const OCR_SCRIPT = fs.readFileSync(path.join(__dirname, 'ocr.ps1'), 'utf8');
 let battlesLooks = 0, battlesLast = null, battlesBusy = false, battlesUntil = 0;
 // The page's refresh button opens a minute in which the Battles page is read even if the

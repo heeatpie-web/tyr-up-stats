@@ -83,7 +83,7 @@ const loadModel = tank => {
  *  mode: 'imp' | 'hit' | 'bounce', which count shades the plates
  *  hilite: { part, zone } shows one plate lit up (for a single shell)
  */
-export function armorTank3d({ tank = null, cells = [], dots = [], mode = 'imp', tankClass = 'Medium', width = 380, height = 300, label = 'tank', hilite = null, numbers = true } = {}) {
+export function armorTank3d({ tank = null, cells = [], dots = [], mode = 'imp', tankClass = 'Medium', width = 380, height = 300, label = 'tank', hilite = null, numbers = true, pen = null, penLabel = '' } = {}) {
   const canvas = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = width * dpr; canvas.height = height * dpr;
@@ -191,6 +191,7 @@ export function armorTank3d({ tank = null, cells = [], dots = [], mode = 'imp', 
       g.beginPath(); g.moveTo(SX[a], SY[a]); g.lineTo(SX[b], SY[b]); g.lineTo(SX[c], SY[c]); g.closePath(); g.fill();
       const lit = hilite && hilite.part === PARTS[M.part[t]] && hilite.zone === ZONES[M.zone[t]];
       if (v || lit) { g.fillStyle = mix(accent, lit ? 0.7 : (0.25 + 0.6 * v / top) * (cl.hits + cl.bounces < 5 ? 0.7 : 1)); g.fill(); }
+      if (pen && th >= pen) { g.fillStyle = 'rgba(56,189,248,.5)'; g.fill(); }   // thicker than the shell's penetration: it should hold
       g.strokeStyle = g.fillStyle; g.lineWidth = 0.6; g.stroke();
       const ds = dotAt.get(t);
       if (ds) for (const [d, i] of ds) {
@@ -213,8 +214,9 @@ export function armorTank3d({ tank = null, cells = [], dots = [], mode = 'imp', 
     lg.addColorStop(0, 'rgb(38,74,128)'); lg.addColorStop(1, 'rgb(188,94,48)');
     g.fillStyle = lg; g.fillRect(width - 118, height - 20, 106, 7);
     g.fillStyle = ink; g.globalAlpha = 0.75; g.font = '600 10px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
-    g.fillText('thin', width - 118, height - 24); g.textAlign = 'right'; g.fillText(`thick (${M.maxT})`, width - 12, height - 24); g.textAlign = 'left';
-    g.fillText(`${M.name ?? label} armour plates · drag to turn`, 8, height - 8); g.globalAlpha = 1;
+    g.fillText('thin', width - 118, height - 24); g.textAlign = 'right'; g.fillText(`thick (${M.maxT} mm)`, width - 12, height - 24); g.textAlign = 'left';
+    g.fillText(`${M.name ?? label} armour plates (mm) · drag to turn`, 8, height - 8);
+    if (pen) { g.fillStyle = 'rgb(56,189,248)'; g.fillText(`Cyan: holds against ${penLabel} (${pen} mm pen)`, 8, height - 22); } g.globalAlpha = 1;
   }
   let drag = null, queued = false;
   const redraw = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; paint(); }); };

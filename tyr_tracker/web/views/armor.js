@@ -1,6 +1,6 @@
 // Armor: where shells land on each tank, what bounces, and what gets through.
 // Zones are estimated from the shell's end point and the target's hull and turret facing (see shots.py).
-import { el, svg, get, table, pct, num, plural, tipOn } from '../core.js';
+import { el, svg, get, getCatalog, table, pct, num, plural, tipOn } from '../core.js';
 import { card, empty, tile, note, segmented } from '../ui.js';
 import { hbars, tableView } from '../charts.js';
 import { armorTank3d } from '../armor3d.js';
@@ -18,7 +18,8 @@ const ANGLE_SHORT = { straight: 'Straight on <18°', angled: 'Angled 18–31°',
 const RANGE_SHORT = { close: 'Close <80 m', mid: 'Mid 80–200 m', long: 'Long >200 m' };
 const FEW = 5;   // a zone with fewer shells than this is drawn faded
 
-const sel = { persp: null, tank: null, shade: 'imp', model: '3d' };
+const sel = { persp: null, tank: null, shade: 'imp', model: '3d', shooter: '', shell: 'Standard' };
+let CAT = null;   // the tank and shell catalogue, for the penetration check
 
 const rate = (a, b) => a + b ? pct(b / (a + b)) : '–';
 const ofTank = (data, persp) => data?.perspectives?.[persp] ?? {};
@@ -32,6 +33,7 @@ export default async function armor() {
   if (!sel.persp || !Object.keys(ofTank(data, sel.persp)).length) sel.persp = Object.keys(ofTank(data, 'taken')).length ? 'taken' : 'all';
   if (!ofTank(data, sel.persp)[sel.tank]) sel.tank = Object.keys(ofTank(data, sel.persp))[0] ?? null;
 
+  CAT = await getCatalog().catch(() => null);
   let live = [];
   const build = () => [mapCard(data, redraw), outcomeCard(data), penCard(data)];
   function redraw() {
@@ -98,6 +100,23 @@ function tankSvg(entry, mode, who) {
   return g;
 }
 
+// Which plates hold against a shooter's shell: armour is in mm, and penetration is the tank's own value times the shell's modifier.
+function penOf() {
+  const t = CAT?.tanks?.[sel.shooter], base = t?.stats?.ShellPenetration;
+  if (!base) return {};
+  const shell = Object.values(CAT.ammo ?? {}).find(a => a.name === sel.shell), mod = shell?.modifiers?.penetration ?? 1;
+  return { pen: Math.round(base * mod), penLabel: `${t.name} ${sel.shell}` };
+}
+function penPick(redraw) {
+  const tanks = Object.entries(CAT.tanks).filter(([, t]) => t.stats?.ShellPenetration).sort((a, b) => a[1].name.localeCompare(b[1].name));
+  const shells = Object.values(CAT.ammo ?? {}).filter(a => a.selectable && a.modifiers).map(a => a.name);
+  if (!shells.includes('Standard')) shells.unshift('Standard');
+  return el('span', { class: 'armor-pen' },
+    el('select', { 'aria-label': 'Shooter tank', onchange: e => { sel.shooter = e.target.value; redraw(); } }, el('option', { value: '' }, 'Check against: no shooter'),
+      tanks.map(([code, t]) => el('option', { value: code, selected: code === sel.shooter }, `${t.name} · ${t.stats.ShellPenetration} mm`))),
+    sel.shooter ? el('select', { 'aria-label': 'Shell', onchange: e => { sel.shell = e.target.value; redraw(); } }, shells.map(n => el('option', { value: n, selected: n === sel.shell }, n))) : null);
+}
+
 // ---- Impact map card ------------------------------------------------------------------------
 function mapCard(data, redraw) {
   const group = ofTank(data, sel.persp);
@@ -112,6 +131,7 @@ function mapCard(data, redraw) {
     }),
     tanks.length ? pick : null,
     segmented('Model', [['3d', '3D (drag to turn)'], ['2d', 'Flat map']], sel.model, k => { sel.model = k; redraw(); }, { small: true }),
+    sel.model === '3d' && CAT ? penPick(redraw) : null,
     segmented('Shade by', SHADE, sel.shade, k => { sel.shade = k; redraw(); }, { small: true }));
   const none = sel.persp === 'taken' ? 'No shells have hit a tank you drove yet.' : sel.persp === 'fired' ? 'None of your shells have reached a tank yet.' : 'No shell data yet.';
   if (!entry) return card({ eyebrow: 'Impact map', title, cls: 'span-2' }, head, empty(none, 'Reprocess your replays if you expected data here.'));
@@ -128,7 +148,7 @@ function mapCard(data, redraw) {
     summary: `${sel.tank}, ${sel.persp === 'fired' ? 'the tank your shells hit' : sel.persp === 'taken' ? 'the tank you drove' : 'every shell at this tank'}: ${plural(entry.n, 'shell')} (n=${entry.n}). A penetration means the shell did damage; a bounce means it was stopped without damage.` },
     head,
     el('div', { class: 'armor-body' },
-      el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ tank: sel.tank, cells: entry.cells, mode: sel.shade, label: sel.tank, width: 420, height: 330 }) : tankSvg(entry, sel.shade, sel.tank),
+      el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ tank: sel.tank, ...penOf(), cells: entry.cells, mode: sel.shade, label: sel.tank, width: 420, height: 330 }) : tankSvg(entry, sel.shade, sel.tank),
         el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 14%, var(--surface))` }), 'few'),
           el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 84%, var(--surface))` }), 'most'),
           el('span', { class: 'dim' }, sel.shade === 'imp' ? 'Number = shells in that zone' : `Number = ${sel.shade === 'hit' ? 'penetrations' : 'bounces'}`))),
