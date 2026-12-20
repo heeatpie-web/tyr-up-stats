@@ -4,7 +4,7 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX } from '../viewmath.js';
 
 const timeTicks = end => Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => [i * 60, clock(i * 60)]);
 const PREFS = 'tyr.viewer';
@@ -15,9 +15,11 @@ const SPOT = '#facc15';  // the spotted colour: rings, eye, spotter lines
 const SHOT_TAIL = 1.2;  // seconds a shell's line stays after it lands
 const HIT_SHOW = 1.6;   // seconds a hit stays marked
 const ZONE = { heal: ['#4ade80', 'Heal zone'], ammo: ['#fbbf24', 'Ammo zone'], ability: ['#a78bfa', 'Energy zone'] };
-const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse' };
+const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse', mines: 'Mine' };
 const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? ''); return m ? (m[2] == null ? +m[1] : +m[1] * 60 + +m[2]) : null; };
 const lerp = (a, b, f) => a + (b - a) * f;
+const hashf = (a, i) => { const x = Math.sin(a * 91.7 + i * 12.9898) * 43758.5453; return x - Math.floor(x); };   // a steady pseudo-random 0..1, so a spark pattern does not flicker
+const BUBBLE_R = 2800;   // cm. Neither the replay nor GameData says how big a Repulsor bubble is, so this is an estimate.
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
@@ -258,6 +260,30 @@ export default async function match(id, navCtx) {
     return { ...a, owner, baseDur, end: effEnd, exactEnd, dur, extraPts, scale: a.kind === 'bubble' ? (fx?.scale ?? 1) : 1, keystoneNote: fx?.note ?? null };
   });
   const zoneUses = tel.zones ?? [];
+  // Ability windows per tank. The game's own cues say exactly when a jet, cloak, siege mode, raised turret and the like start and end;
+  // a bubble or smoke wall carries its own end. With no end cue a window is the ability's listed length (marked as an estimate).
+  const terrapin = new Map((m.ability_impact?.terrapin ?? []).map(e => [e.player, e.casts_detail ?? []]));
+  const cueEvents = new Map();
+  { const c = tel.cue_log; if (c?.ev) for (const [at, pi, ti] of c.ev) { const tag = c.tags[ti] ?? ''; if (!tag.startsWith('CommanderAbilities.')) continue; const who = c.players[pi]; if (!cueEvents.has(who)) cueEvents.set(who, []); cueEvents.get(who).push([at, tag.slice(19)]); } }
+  for (const p of P) {
+    p.wins = abilityWindows(cueEvents.get(p.name) ?? [], end);
+    const tc = terrapin.get(p.name);
+    if (tc) for (const w of p.wins) if (w.kind === 'shell') { const c = tc.find(x => Math.abs(x.t - w.t0) < 1.5); if (c?.end != null && c.end > w.t0 + 2) { w.t1 = c.end; w.exact = true; } }
+    for (const a of abilities) if (a.owner === p && (a.kind === 'bubble' || a.kind === 'smoke') && a.end != null) p.wins.push({ kind: a.kind, t0: a.t, t1: a.end, tForm: a.t, exact: a.exactEnd });
+    p.wins.sort((x, y) => x.t0 - y.t0);
+  }
+  const mines = tel.mines ?? [], missiles = tel.missiles ?? [];
+  for (const p of P) if (p.me) p.comps = groupComponents(tel.component_events?.[p.name]);
+  // What a tank's ability is doing at t, for the team list: a window from the cues, else a cast just now.
+  const abilityNow = (p, t) => {
+    const w = windowAt(p.wins, t);
+    if (w) {
+      const fx = ABILITY_FX[w.kind], left = w.t1 - t, long = w.t1 - w.t0 > 3.5;
+      return { kind: w.kind, color: fx.color, text: long ? `${fx.short} ${w.exact || w.kind === 'bubble' || w.kind === 'smoke' ? '' : '~'}${Math.max(1, Math.ceil(left))}s` : fx.short, title: `${fx.label}${long ? `, ${w.exact ? '' : 'about '}${Math.max(1, Math.ceil(left))} s left${w.exact ? '' : ' (estimated)'}` : ''}` };
+    }
+    const cast = [...(p.en?.casts ?? []), ...(p.line?.abilities ?? [])].some(c => c <= t && t - c < 2.5);
+    return cast ? { kind: 'cast', color: '#c4b5fd', text: p.ability ?? 'Ability', title: `${p.ability ?? 'Ability'} used just now` } : null;
+  };
 
   // ---------- The viewer ----------
   const saved = prefs();
@@ -279,6 +305,9 @@ export default async function match(id, navCtx) {
   const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
   const allPoints = [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])];
   let V = null, spots = [], now = 0, raf = 0, lastFrame = 0, heatKey = null, collecting = false;
+  // While the 3D camera is being dragged or the height slider moved, the ground is drawn at half detail; a moment after it stops it is redrawn in full.
+  let isoBusy = false, isoSettle = 0, frameMs = 0;
+  const busyIso = ms => { isoBusy = true; clearTimeout(isoSettle); isoSettle = setTimeout(() => { isoBusy = false; render(); }, ms); };
   const mark = s => { if (collecting) spots.push(s); };
   const ctx = canvas.getContext('2d');
 
@@ -401,23 +430,49 @@ export default async function match(id, navCtx) {
       if (a.t > t) continue;
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
       if (a.kind === 'bubble' && a.end != null && t <= a.end) {
-        const grow = Math.min(1, age / 1.2), r0 = (10 + 12 * grow) * (a.scale ?? 1) * Math.min(2.2, Math.sqrt(v.z ?? 1));
-        g.globalAlpha = .18; g.fillStyle = c; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
-        ring(g, x, y, r0, c, 2, .9); ring(g, x, y, r0 * (0.55 + 0.45 * ((age * 0.8) % 1)), c, 1, .5);
+        // A dome sized in world units (an estimate: the radius is not in the replay), growing open, with a ripple, a rim in the owner's colour and a countdown.
+        const grow = Math.min(1, age / 1.2), e = grow * grow * (3 - 2 * grow), r0 = Math.max(9, BUBBLE_R * (a.scale ?? 1) * (.25 + .75 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
+        const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(186,230,253,.10)'); gr.addColorStop(.75, 'rgba(56,189,248,.22)'); gr.addColorStop(1, 'rgba(14,165,233,.5)');
+        g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
+        ring(g, x, y, r0, '#7dd3fc', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
+        ring(g, x, y, r0 * (.35 + .65 * ((age * .6) % 1)), '#bae6fd', 1.3, .6 * (1 - ((age * .6) % 1)) * fade);
+        if (grow >= 1) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#bae6fd'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
         mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'smoke' && t <= (a.end ?? end)) {
         const left = (a.end ?? end) - t, fade = left < 3 ? Math.max(.25, left / 3) : 1, puff = Math.min(1, age / 1.5), zs = Math.min(2.2, Math.sqrt(v.z ?? 1));
         g.fillStyle = '#d4dce6';
-        for (const [dx, dy, rr] of [[-20, 3, 15], [-7, -6, 18], [9, 2, 17], [22, -3, 14], [0, 10, 14], [-14, 12, 11], [15, 12, 11]]) { g.globalAlpha = .34 * fade; g.beginPath(); g.arc(x + dx * puff * zs, y + dy * puff * zs, rr * (0.5 + 0.5 * puff) * zs, 0, 7); g.fill(); }
-        g.globalAlpha = 1; ring(g, x, y, 4, c, 2, .9 * fade); mark({ px: x, py: y, ability: a });
-      } else if (a.kind === 'bush') {
-        g.globalAlpha = age < 20 ? .9 : .35; g.fillStyle = '#65a30d'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); g.globalAlpha = 1;
+        for (const [dx, dy, rr] of [[-20, 3, 15], [-7, -6, 18], [9, 2, 17], [22, -3, 14], [0, 10, 14], [-14, 12, 11], [15, 12, 11]]) { g.globalAlpha = .38 * fade; g.beginPath(); g.arc(x + dx * puff * zs, y + dy * puff * zs, rr * (0.5 + 0.5 * puff) * zs, 0, 7); g.fill(); }
+        g.globalAlpha = 1; ring(g, x, y, 4, c, 2, .9 * fade); ring(g, x, y, 30 * puff * zs, '#cbd5e1', 1.2, .5 * fade, [5, 4]); mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'bush' && age < 25) {
+        g.globalAlpha = age < 18 ? .9 : .9 * (1 - (age - 18) / 7); g.fillStyle = '#65a30d'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); g.globalAlpha = 1;
         if (age < 1.5) ring(g, x, y, 4 + age * 8, '#a3e635', 1.5, 1 - age / 1.5);
         mark({ px: x, py: y, ability: a });
-      } else if ((a.kind === 'spot_pulse' && t <= (a.end ?? a.t + 3)) || (a.kind === 'mortar' && age < 3)) {
-        const span = a.kind === 'mortar' ? 3 : (a.end ?? a.t + 3) - a.t, c2 = a.kind === 'mortar' ? '#fb923c' : '#22d3ee';
-        ring(g, x, y, 5 + 18 * ((age % 1.5) / 1.5), c2, 2, .9 - .6 * (age / span)); dot(g, x, y, 3, c2); mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'spot_pulse' && t <= (a.end ?? a.t + 3)) {
+        const span = (a.end ?? a.t + 3) - a.t;
+        ring(g, x, y, 5 + 18 * (age / span), '#22d3ee', 2, .9 * (1 - age / span)); ring(g, x, y, 3 + 11 * (age / span), '#a5f3fc', 1.2, .6 * (1 - age / span)); dot(g, x, y, 3, '#22d3ee'); mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'mortar' && age < 3.2) {
+        // The bomb's flight is not in the replay: a dashed guide from its owner to where it was first seen, and a ring there.
+        const o = a.owner && pos(a.owner, a.t), fd = 1 - age / 3.2;
+        if (o) { const [ox, oy] = v.at(o.x, o.y), mx = (ox + x) / 2, my = (oy + y) / 2 - Math.hypot(x - ox, y - oy) * .18; g.globalAlpha = .7 * fd; g.strokeStyle = '#fb923c'; g.lineWidth = 1.5; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(ox, oy); g.quadraticCurveTo(mx, my, x, y); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; }
+        ring(g, x, y, 5 + 16 * (age / 3.2), '#fb923c', 2.4, fd); ring(g, x, y, 3 + 8 * (age / 3.2), '#fde68a', 1.5, fd); dot(g, x, y, 3, '#fb923c'); mark({ px: x, py: y, ability: a });
       }
+    }
+    // Mines: a small dark marker with a blinking light. The replay lists where each was dropped but not when it went off, so they stay for the 90 s the game keeps them armed (estimated).
+    for (let n = 0; n < mines.length; n++) {
+      const mn = mines[n], age = t - mn.t; if (age < .4 || age > 90 || mn.x == null) continue;
+      const [x, y] = v.at(mn.x, mn.y), own = mn.owner && PB.get(mn.owner), fade = clamp((90 - age) / 10, .3, 1), blink = .5 + .5 * Math.sin(t * 6 + n);
+      g.globalAlpha = fade; g.fillStyle = '#1f2937'; g.strokeStyle = own ? color(own) : '#ef4444'; g.lineWidth = 1.4; g.beginPath(); g.moveTo(x, y - 3.6); g.lineTo(x + 3.6, y); g.lineTo(x, y + 3.6); g.lineTo(x - 3.6, y); g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = `rgba(239,68,68,${(.4 + .6 * blink).toFixed(2)})`; g.beginPath(); g.arc(x, y, 1.3, 0, 7); g.fill(); g.globalAlpha = 1;
+      mark({ px: x, py: y, ability: { kind: 'mines', t: mn.t, x: mn.x, y: mn.y, owner: own || null, end: mn.t + 90, estimated: true } });
+    }
+    // Missiles: a bright head with a fading trail, and a pop where it lands.
+    for (const ms of missiles) {
+      if (t < ms.t || t > ms.end + .7) continue;
+      const a0 = v.at(ms.x0, ms.y0), a1 = v.at(ms.x1, ms.y1), fr = clamp((t - ms.t) / Math.max(.3, ms.end - ms.t), 0, 1), at = u => [lerp(a0[0], a1[0], u), lerp(a0[1], a1[1], u)];
+      if (fr < 1) {
+        const u0 = Math.max(0, fr - .4); for (let n = 0; n < 6; n++) line(g, at(lerp(u0, fr, n / 6)), at(lerp(u0, fr, (n + 1) / 6)), '#fb923c', 1 + 2.4 * (n + 1) / 6, .15 + .8 * (n + 1) / 6);
+        const hd = at(fr); dot(g, hd[0], hd[1], 2.4, '#fff7ed');
+      } else { const age = t - ms.end, hd = at(1); ring(g, hd[0], hd[1], 3 + age * 24, '#fb923c', 2, 1 - age / .7); }
     }
   }
   // High-damage threshold: top ~30% of hits in this match (at least 220 dmg) or any kill shot.
@@ -436,40 +491,51 @@ export default async function match(id, navCtx) {
     for (const s of shots) {
       if (s.t > t || t > s.end + SHOT_TAIL) continue;
       const c = s.shooter ? color(s.shooter) : C.soft, start = v.at(s.x0, s.y0), stop = v.at(s.x1, s.y1);
-      const f = s.end > s.t ? clamp((t - s.t) / (s.end - s.t), 0, 1) : 1, head = [lerp(start[0], stop[0], f), lerp(start[1], stop[1], f)];
-      const fade = t > s.end ? 1 - (t - s.end) / SHOT_TAIL : 1;
+      const f = s.end > s.t ? clamp((t - s.t) / (s.end - s.t), 0, 1) : 1, landed = t >= s.end, since = t - s.end;
+      const fade = landed ? 1 - since / SHOT_TAIL : 1, at = u => [lerp(start[0], stop[0], u), lerp(start[1], stop[1], u)], head = at(f);
       const isHit = s.outcome === 'hit', isDef = s.outcome === 'deflect', big = isBigShot(s);
+      const glow = isHit ? (big ? '#fbbf24' : '#f97316') : isDef ? '#fbbf24' : '#94a3b8', core = isHit ? '#fff7ed' : isDef ? '#fefce8' : '#e2e8f0';
       const gun = s.shooter && pos(s.shooter, s.t);
       if (s.rec) ring(g, start[0], start[1], 5, REC, 1.6, fade);
       if (gun) line(g, v.at(gun.x, gun.y), start, c, isHit ? 1.8 : 1.2, (isHit ? .65 : isDef ? .5 : .3) * fade, s.exact ? null : [4, 4]);
-      // High-damage shots get glowing thick gold/crimson tracers; deflect = dashed silver/amber; miss = dotted muted.
-      if (big && isHit) line(g, start, head, '#fbbf24', 6.5, .28 * fade);
-      line(g, start, head, big && isHit ? '#fb7185' : isHit ? '#ff6b6b' : isDef ? '#e2e8f0' : c, big && isHit ? 3.8 : isHit ? 2.6 : isDef ? 2.0 : 1.2, (isHit ? 1 : isDef ? .85 : .42) * fade, isDef ? [5, 3] : !isHit ? [2, 4] : null);
-      if (f < 1) dot(g, head[0], head[1], big ? 4.4 : isHit ? 3.0 : 2.3, big ? '#fef08a' : '#fff');
-      if (f >= 1) {
+      // The whole path lingers and fades, so a shell that flew for a tenth of a second can still be seen.
+      line(g, start, landed ? stop : head, isHit ? '#fb7185' : isDef ? '#e2e8f0' : c, isHit ? 2 : 1.3, (isHit ? .6 : isDef ? .5 : .3) * fade, isDef ? [5, 3] : isHit ? null : [2, 4]);
+      // The tracer: a bright head with a short trail that thickens toward it.
+      const u1 = landed ? 1 : f, u0 = Math.max(0, u1 - (landed ? .3 * Math.max(0, 1 - since / .25) : .4));
+      if (u1 > u0) for (let n = 0; n < 6; n++) {
+        const a0 = at(lerp(u0, u1, n / 6)), a1 = at(lerp(u0, u1, (n + 1) / 6)), k = (n + 1) / 6, al = (.15 + .85 * k) * (s.outcome === 'miss' ? .8 : 1);
+        line(g, a0, a1, glow, (big ? 7 : 5.5) * k, al * .55); line(g, a0, a1, core, (big ? 3.4 : 2.4) * k, al);
+      }
+      if (!landed) { const gr = g.createRadialGradient(head[0], head[1], 0, head[0], head[1], 8); gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(.4, isHit ? 'rgba(251,146,60,.55)' : 'rgba(250,204,21,.4)'); gr.addColorStop(1, 'rgba(251,146,60,0)'); g.fillStyle = gr; g.beginPath(); g.arc(head[0], head[1], 8, 0, 7); g.fill(); }
+      if (t - s.t < .2) { const m = 1 - (t - s.t) / .2, r = 9 * m + 3, gr = g.createRadialGradient(start[0], start[1], 0, start[0], start[1], r); gr.addColorStop(0, `rgba(255,251,235,${m.toFixed(2)})`); gr.addColorStop(1, 'rgba(253,186,116,0)'); g.fillStyle = gr; g.beginPath(); g.arc(start[0], start[1], r, 0, 7); g.fill(); }
+      if (landed) {
+        const q = clamp(since / .8, 0, 1), sparks = (n, len, up, col) => {
+          g.lineWidth = 1.6; g.strokeStyle = col; g.globalAlpha = 1 - q;
+          for (let i = 0; i < n; i++) { const a = hashf(s.t, i) * 6.283, sp = (len + len * hashf(s.t, i + 9)) * (.3 + q), dx = Math.cos(a) * sp, dy = Math.sin(a) * sp * .8 - up * 10 * q; g.beginPath(); g.moveTo(stop[0] + dx * .55, stop[1] + dy * .55); g.lineTo(stop[0] + dx, stop[1] + dy); g.stroke(); }
+          g.globalAlpha = 1;
+        };
         if (isHit) {
-          const boost = big ? 1.7 : 1;
-          g.globalAlpha = (big ? .36 : .28) * fade; g.fillStyle = big ? '#fbbf24' : '#f87171'; g.beginPath(); g.arc(stop[0], stop[1], (7 + 10 * (1 - fade)) * boost, 0, 7); g.fill(); g.globalAlpha = 1;
-          ring(g, stop[0], stop[1], (5 + 10 * (1 - fade)) * boost, big ? '#fde047' : '#f87171', big ? 3.2 : 2.4, fade);
-          if (big) ring(g, stop[0], stop[1], (10 + 18 * (1 - fade)), '#f87171', 2.2, fade * .85);
-          dot(g, stop[0], stop[1], big ? 4.2 : 3, '#fff');
+          const r = (big ? 17 : 12) * (.5 + q), gr = g.createRadialGradient(stop[0], stop[1], 0, stop[0], stop[1], r);
+          gr.addColorStop(0, `rgba(255,255,255,${(1 - q).toFixed(2)})`); gr.addColorStop(.45, `rgba(249,115,22,${(.8 * (1 - q)).toFixed(2)})`); gr.addColorStop(1, 'rgba(239,68,68,0)');
+          g.fillStyle = gr; g.beginPath(); g.arc(stop[0], stop[1], r, 0, 7); g.fill();
+          ring(g, stop[0], stop[1], 4 + 16 * q, big ? '#fde047' : '#f87171', big ? 3 : 2.2, 1 - q);
+          if (big) ring(g, stop[0], stop[1], 8 + 22 * q, '#f87171', 2, (1 - q) * .8);
+          sparks(7, 9, 0, 'rgba(254,215,170,1)');
           if (big && s.hit?.amount) {
             font(g, 13, 800);
             const label = `−${num(s.hit.amount)}!`;
-            g.globalAlpha = fade; g.lineWidth = 3.5; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(label, stop[0] + 10, stop[1] - 10 - (1 - fade) * 10);
-            g.fillStyle = '#fde047'; g.fillText(label, stop[0] + 10, stop[1] - 10 - (1 - fade) * 10); g.globalAlpha = 1;
+            g.globalAlpha = fade; g.lineWidth = 3.5; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(label, stop[0] + 10, stop[1] - 10 - q * 10);
+            g.fillStyle = '#fde047'; g.fillText(label, stop[0] + 10, stop[1] - 10 - q * 10); g.globalAlpha = 1;
           }
         } else if (isDef) {
-          // Ricochet chevron + diamond ring for blocked/bounced shells.
-          const ang = Math.atan2(stop[1] - start[1], stop[0] - start[0]), r0 = 6 + 4 * (1 - fade);
+          // A bounce: a chevron pointing back along the shell's path and sparks thrown up and away.
+          const ang = Math.atan2(stop[1] - start[1], stop[0] - start[0]), r0 = 6 + 4 * q;
           g.save(); g.globalAlpha = fade; g.translate(stop[0], stop[1]); g.rotate(ang);
-          g.strokeStyle = '#fbbf24'; g.lineWidth = 2;
-          g.beginPath(); g.moveTo(-4, -r0); g.lineTo(3, 0); g.lineTo(-4, r0); g.stroke();
-          g.strokeStyle = '#f8fafc'; g.lineWidth = 1.6;
-          g.beginPath(); g.moveTo(2, 0); g.lineTo(9, -7); g.moveTo(2, 0); g.lineTo(9, 7); g.stroke();
-          g.restore();
+          g.strokeStyle = '#fbbf24'; g.lineWidth = 2; g.beginPath(); g.moveTo(-4, -r0); g.lineTo(3, 0); g.lineTo(-4, r0); g.stroke();
+          g.strokeStyle = '#f8fafc'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(2, 0); g.lineTo(9, -7); g.moveTo(2, 0); g.lineTo(9, 7); g.stroke();
+          g.restore(); sparks(5, 10, 1, 'rgba(253,224,71,1)');
         } else {
-          g.globalAlpha = .55 * fade; cross(g, stop[0], stop[1], 3.5, C.soft); g.globalAlpha = 1;
+          g.globalAlpha = .5 * fade; g.fillStyle = '#94a3b8'; g.beginPath(); g.arc(stop[0], stop[1], 2.5 + 5 * q, 0, 7); g.fill(); g.globalAlpha = .55 * fade; cross(g, stop[0], stop[1], 3.5, C.soft); g.globalAlpha = 1;
         }
         mark({ px: stop[0], py: stop[1], shot: s });
       }
@@ -525,13 +591,13 @@ export default async function match(id, navCtx) {
     }
   }
   // Specific top-down silhouettes for all 20 Tyr tanks (hull + distinct turret/barrel/feature).
-  function drawTankBody(g, p, x, y, ori, size, sScale, c) {
+  function drawTankBody(g, p, x, y, ori, size, sScale, c, jet = false, wreck = false) {
     const hr = ori.hull * Math.PI / 180, code = p.code, tc = p.tclass;
     const L = (size + (tc === 'Heavy' ? 2.6 : tc === 'Light' ? 1.8 : 2.1)) * sScale;
     const W = (size + (tc === 'Heavy' ? 1.2 : tc === 'Light' ? -0.9 : 0.0)) * sScale;
     g.save(); g.translate(x, y); g.rotate(hr);
-    // Tracks for tracked ground tanks (skip Ikarus VTOL).
-    if (code !== 'Vtol') {
+    // Tracks for tracked ground tanks (not in the jet form).
+    if (!jet) {
       g.fillStyle = 'rgba(0,0,0,.62)';
       const tw = tc === 'Heavy' ? W * 0.34 : tc === 'Light' ? W * 0.22 : W * 0.26;
       g.fillRect(-L * 0.85, -W - tw * 0.25, L * 1.66, tw);
@@ -539,8 +605,8 @@ export default async function match(id, navCtx) {
     }
     g.fillStyle = c; g.strokeStyle = C.ground; g.lineWidth = 1.25;
     g.beginPath();
-    if (code === 'Vtol') {
-      // Ikarus: sleek VTOL jet with swept wings and rear twin fins.
+    if (jet) {
+      // Ikarus in jet form (only while its VTOL ability is flying it): sleek jet with swept wings and rear twin fins.
       g.moveTo(L * 1.15, 0); g.lineTo(L * 0.25, W * 0.55); g.lineTo(-L * 0.15, W * 1.75);
       g.lineTo(-L * 0.6, W * 1.45); g.lineTo(-L * 0.45, W * 0.5); g.lineTo(-L * 0.98, W * 0.95);
       g.lineTo(-L * 0.98, -W * 0.95); g.lineTo(-L * 0.45, -W * 0.5); g.lineTo(-L * 0.6, -W * 1.45);
@@ -572,7 +638,7 @@ export default async function match(id, navCtx) {
       g.moveTo(L * 0.95, -W * 0.45); g.lineTo(L * 0.95, W * 0.45); g.lineTo(L * 0.42, W * 1.02);
       g.lineTo(-L * 0.45, W * 1.02); g.lineTo(-L * 0.92, W * 0.45); g.lineTo(-L * 0.92, -W * 0.45);
       g.lineTo(-L * 0.45, -W * 1.02); g.lineTo(L * 0.42, -W * 1.02);
-    } else if (code === 'Vanguard' || code === 'Seeker' || code === 'Drone') {
+    } else if (code === 'Vanguard' || code === 'Seeker' || code === 'Drone' || code === 'Vtol') {
       // Light recon/missile chassis.
       g.moveTo(L * 1.02, 0); g.lineTo(L * 0.28, W * 0.92); g.lineTo(-L * 0.84, W * 0.82);
       g.lineTo(-L * 0.84, -W * 0.82); g.lineTo(L * 0.28, -W * 0.92);
@@ -588,7 +654,8 @@ export default async function match(id, navCtx) {
     g.closePath(); g.fill(); g.stroke();
     // Signature hull accents.
     g.strokeStyle = 'rgba(255,255,255,.78)'; g.lineWidth = 1.2;
-    if (code === 'Wall') { g.beginPath(); g.moveTo(L * 0.96, -W * 1.05); g.lineTo(L * 0.96, W * 1.05); g.stroke(); }
+    if (wreck) { /* charred: no markings */ }
+    else if (code === 'Wall') { g.beginPath(); g.moveTo(L * 0.96, -W * 1.05); g.lineTo(L * 0.96, W * 1.05); g.stroke(); }
     else if (code === 'Ranger') { g.beginPath(); g.moveTo(-L * 0.82, -W * 0.72); g.lineTo(-L * 0.82, W * 0.72); g.stroke(); }
     else if (code === 'Vanguard') { g.fillStyle = '#fff'; g.fillRect(L * 0.1, -W * 1.02, L * 0.35, 2); g.fillRect(L * 0.1, W * 1.02 - 2, L * 0.35, 2); }
     else if (code === 'Burn') { g.fillStyle = '#fb923c'; g.fillRect(-L * 0.65, -W * 0.9, L * 0.4, 2); g.fillRect(-L * 0.65, W * 0.9 - 2, L * 0.4, 2); }
@@ -603,7 +670,7 @@ export default async function match(id, navCtx) {
     const isSniper = code === 'Deadeye' || code === 'CanOpener';
     const BL = (size + (isSniper ? 11.5 : code === 'Ram' || code === 'Vanguard' ? 5.5 : tc === 'Heavy' ? 8.5 : tc === 'Light' ? 6.0 : 7.5)) * sScale;
     const trRad = Math.max(2.3, (tc === 'Heavy' ? size * 0.56 : tc === 'Light' ? size * 0.4 : size * 0.48) * sScale);
-    if (ori.turret != null && code !== 'Vtol') {
+    if (ori.turret != null && !jet) {
       g.save(); g.translate(x, y); g.rotate(tr);
       g.strokeStyle = C.ground; g.lineWidth = isSniper ? 2.8 : tc === 'Heavy' ? 3.8 : 3.0; g.lineCap = 'round';
       g.beginPath(); g.moveTo(0, 0); g.lineTo(BL, 0); g.stroke();
@@ -612,7 +679,7 @@ export default async function match(id, navCtx) {
       if (code === 'Brawler' || code === 'CanOpener') { g.fillStyle = '#fff'; g.fillRect(BL - 1.5, -2.0, 2.4, 4.0); }
       g.restore();
     }
-    if (code === 'Vtol') {
+    if (jet) {
       dot(g, x, y, trRad * 0.8, '#fff');
       return;
     }
@@ -622,6 +689,7 @@ export default async function match(id, navCtx) {
     else if (code === 'Stealth') { g.moveTo(x + trRad * 0.9, y); g.lineTo(x - trRad * 0.55, y + trRad * 0.7); g.lineTo(x - trRad * 0.55, y - trRad * 0.7); g.closePath(); }
     else { g.arc(x, y, trRad, 0, 7); }
     g.fill(); g.stroke();
+    if (wreck) return;
     // Signature turret markings (tiny & crisp).
     if (code === 'Healer') {
       g.strokeStyle = '#fff'; g.lineWidth = 1.2;
@@ -638,37 +706,65 @@ export default async function match(id, navCtx) {
     }
   }
   function drawTanks(g, v, t) {
-    const labelFont = Math.max(10.5, Math.min(12, v.w / 72)), sk = clamp(v.w / 900, 0.9, 1.35), drawn = [];
+    const labelFont = Math.max(10.5, Math.min(12, v.w / 72)), sk = clamp(v.w / 900, 0.9, 1.35), drawn = [], sScale = Math.min(1.45, 0.96 + ((v.z ?? 1) - 1) * 0.12);
     for (const p of P) {
       const c = color(p);
-      if (p.died != null && t >= p.died) { if (p.death?.x != null) { cross(g, ...v.at(p.death.x, p.death.y), (p.me ? 6 : 4.5) * sk, c); } continue; }
+      if (p.died != null && t >= p.died) {
+        // A burnt-out wreck stays where the tank died: a dark hull, an X in the team colour, an ember and a thread of smoke.
+        const at = p.death?.x != null ? { x: p.death.x, y: p.death.y } : (pos(p, p.died - 0.05) ?? null); if (!at) continue;
+        const [x, y] = v.at(at.x, at.y), size = (p.me ? 7.8 : 6.4) * sk, ori = orientAt(p, p.died - 0.05) ?? orientAt(p, p.died);
+        g.globalAlpha = .92; if (ori) drawTankBody(g, p, x, y, { hull: ori.hull, turret: null, z: null, pitch: null }, size, sScale, '#2b2724', false, true); else dot(g, x, y, size, '#2b2724');
+        g.globalAlpha = 1; cross(g, x, y, (p.me ? 6 : 4.5) * sk, c);
+        const fl = .5 + .5 * Math.sin(t * 7 + p.name.length); g.fillStyle = `rgba(251,146,60,${(.4 + .5 * fl).toFixed(2)})`; g.beginPath(); g.arc(x + size * .3, y - size * .25, 1.3 + fl, 0, 7); g.fill();
+        for (let n = 0; n < 3; n++) { const ph = (t * .3 + n / 3) % 1; g.fillStyle = `rgba(60,60,64,${(.32 * (1 - ph)).toFixed(3)})`; g.beginPath(); g.arc(x + 3 + ph * 7 + n, y - size * .6 - ph * 15, 2 + ph * 4.5, 0, 7); g.fill(); }
+        mark({ px: x, py: y, tank: p }); continue;
+      }
       const here = pos(p, t); if (!here) continue;
       const [x, y] = v.at(here.x, here.y), size = (p.me ? 7.8 : 6.4) * sk;
-      g.globalAlpha = here.age > 1.5 ? .45 : 1;
+      const jetWin = p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
+      const cloak = windowAt(p.wins, t, 'cloak', .6);
+      g.globalAlpha = here.age > 1.5 ? .45 : cloak ? (t <= cloak.t1 ? .42 : .8) : 1;
       // A calm dashed amber ring marks a tank the other team can see right now (nothing pulses, so a paused frame stays still).
       if (inWindow(p.line?.spotted, t)) ring(g, x, y, size + 4.5, SPOT, 1.4, .76, [3.5, 2.5]);
       for (const at of p.line?.abilities ?? []) if (at <= t && t - at < 1.8) ring(g, x, y, size + 5 + (t - at) * 8, '#e9d5ff', 1.4, (1 - (t - at) / 1.8) * .8);
+      if (view.abilities) for (const w of p.wins ?? []) {
+        if (t < w.t0 || t > w.t1 + .3 || w.kind === 'bubble' || w.kind === 'smoke') continue;
+        const fx = ABILITY_FX[w.kind], age = t - w.t0, left = clamp((w.t1 + .3 - t) / .4, 0, 1);
+        if (w.kind === 'shell') { g.globalAlpha = .16 * left; g.fillStyle = fx.color; g.beginPath(); g.arc(x, y, size + 6, 0, 7); g.fill(); g.globalAlpha = 1; ring(g, x, y, size + 6, fx.color, 2.2, .95 * left); }
+        else if (w.kind === 'heal') ring(g, x, y, size + 3 + 14 * ((age * .9) % 1), fx.color, 2, .9 * (1 - ((age * .9) % 1)) * left);
+        else if (w.kind === 'sonar') ring(g, x, y, size + 4 + 40 * (age / Math.max(.5, w.t1 - w.t0)), fx.color, 2, .9 * (1 - age / Math.max(.5, w.t1 - w.t0)));
+        else if (w.kind === 'cloak') ring(g, x, y, size + 4 + 3 * Math.sin(t * 7), fx.color, 1.3, .8 * left, [2, 3]);
+        else if (w.kind === 'jet') { if (t < w.tForm) ring(g, x, y, size + 14 - 9 * (age / Math.max(.3, w.tForm - w.t0)), fx.color, 2, .9); }
+        else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['siege', 'raise'].includes(w.kind) ? [4, 3] : undefined);
+      }
       if (p.name === view.focus) ring(g, x, y, size + 7, C.ink, 1.6, .88);
-      const ori = orientAt(p, t), sScale = Math.min(1.45, 0.96 + ((v.z ?? 1) - 1) * 0.12);
-      if (ori) drawTankBody(g, p, x, y, ori, size, sScale, c);
-      else dot(g, x, y, size, c);
+      if (view.abilities) for (const cg of p.comps ?? []) {   // a small tag over your tank when one of your components fires
+        const age = t - cg.t; if (age < 0 || age > 2.2) continue;
+        font(g, 10, 700); g.textAlign = 'center'; g.globalAlpha = Math.min(1, (2.2 - age) / .8); const txt = cg.names.join(' + '), yy = y - size - 22 - age * 5; g.lineWidth = 3; g.strokeStyle = 'rgba(30,20,50,.85)'; g.strokeText(txt, x, yy); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, yy); g.textAlign = 'left'; g.globalAlpha = 1;
+      }
+      const ori = orientAt(p, t);
+      if (ori) drawTankBody(g, p, x, y, ori, size, sScale, c, jet); else dot(g, x, y, size, c);
       const hp = hpAt(p, t);
       if (hp != null && p.maxHp) { const f = clamp(hp / p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x - 10, y + size + 3, 20, 2.8); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(x - 10, y + size + 3, 20 * f, 2.8); }
       g.globalAlpha = 1;
-      drawn.push({ p, x, y, size, faded: here.age > 1.5 });
+      if (x > -4 && x < v.w + 4 && y > -4 && y < v.h + 4) drawn.push({ p, x, y, size, faded: here.age > 1.5 });   // off-screen tanks get no label
       mark({ px: x, py: y, tank: p });
     }
-    // Labels last. You and the followed tank claim space first; a label that would sit on another is skipped (hover names it).
+    // Labels last. Every tank keeps its label: one that would sit on another moves up, sideways or down with a thin line back to its tank.
     if (view.labels === 'none') return;
     font(g, labelFont, 600);
-    const placed = [];
-    drawn.sort((a, b) => (b.p.me - a.p.me) || ((b.p.name === view.focus) - (a.p.name === view.focus)));
-    for (const d of drawn) {
-      const text = view.labels === 'player' ? d.p.name : d.p.tank, tw = g.measureText(text).width, bx = d.x + d.size + 5, by = d.y + 3.5;
-      const box = [bx - 2, by - labelFont, bx + tw + 2, by + 3];
-      if (placed.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
-      placed.push(box); g.globalAlpha = d.faded ? .6 : 1;
-      g.lineWidth = 2.8; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(text, bx, by); g.fillStyle = v.pictured ? '#fff' : C.ink; g.fillText(text, bx, by); g.globalAlpha = 1;
+    const items = drawn.map((d, i) => {
+      const win = view.abilities ? windowAt(d.p.wins, t) : null, fx = win && ABILITY_FX[win.kind], base = view.labels === 'player' ? (d.p.me ? 'You' : d.p.name) : d.p.tank, text = base + (fx ? ` · ${fx.short}` : ''), tw = g.measureText(text).width;
+      return { id: i, x: d.x + d.size + 3, y: d.y + 3.5 - labelFont, w: tw + 4, h: labelFont + 3, pri: d.p.me ? 1e6 : d.p.name === view.focus ? 9e5 : d.y, text, tw, fx, base };
+    });
+    const placed = layoutLabels(items, { gap: 1, bounds: [2, 2, v.w - 2, v.h - 2] }).map(l => ({ l, it: items[l.id] })).sort((a, b) => a.it.pri - b.it.pri);
+    for (const { l, it } of placed) {
+      const d = drawn[it.id];
+      if (l.moved) { const bx = clamp(d.x, l.x, l.x + it.w), by = clamp(d.y, l.y, l.y + it.h); line(g, [bx, by], [d.x, d.y], '#fff', 1, .5); }
+      g.globalAlpha = d.faded ? .6 : 1; g.lineWidth = 2.8; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(it.text, l.x + 2, l.y + labelFont);
+      g.fillStyle = v.pictured ? '#fff' : C.ink; g.fillText(it.text, l.x + 2, l.y + labelFont);
+      if (it.fx) { const sw = g.measureText(it.fx.short).width; g.fillStyle = it.fx.color; g.fillText(it.fx.short, l.x + 2 + it.tw - sw, l.y + labelFont); }
+      g.globalAlpha = 1;
     }
   }
   const chosenHit = h => view.who === 'all' || (view.who === 'me' ? h.victim === me?.name : teamSide(h.team) === view.who && h.victim !== me?.name || (view.who === 'ally' && h.victim === me?.name));
@@ -697,14 +793,14 @@ export default async function match(id, navCtx) {
   const isoCam = { ...ISO_DEFAULT };
   const isoMoved = () => Math.abs(isoCam.yaw - ISO_DEFAULT.yaw) > 0.5 || Math.abs(isoCam.tilt - ISO_DEFAULT.tilt) > 0.5 || Math.abs(isoCam.zoom - 1) > 0.01 || isoCam.panX || isoCam.panY;
   const resetIso = () => { Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
-  const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 4.5); updateZoomUI(); render(); };
+  const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 4.5); busyIso(180); updateZoomUI(); render(); };
   let isoTerrain = null;
   const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); return isoTerrain; };
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
   function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
     }
@@ -730,7 +826,8 @@ export default async function match(id, navCtx) {
     const t = now, zv = camView(V);
     time.textContent = `${clock(t)} / ${clock(end)}`; time.title = matchLeft(t) != null ? `The in-game timer reads ${clock(matchLeft(t))} left` : 'Time into the replay'; slider.value = t; updateSide(t);
     if (view.layer !== 'replay' && view.layer !== 'iso') { const key = `${view.layer}|${view.who}|${view.shots}|${Math.floor(t)}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
-    spots = []; drawFrame(ctx, zv, t, { hover: true }); collecting = false;
+    spots = []; const t0 = performance.now(); drawFrame(ctx, zv, t, { hover: true }); collecting = false;
+    frameMs = frameMs ? frameMs * .85 + (performance.now() - t0) * .15 : performance.now() - t0; canvas.dataset.frameMs = frameMs.toFixed(1);   // how long drawing a frame takes, averaged
     if (pinned) positionPopup(zv);
   };
   const seek = t => { now = clamp(t, 0, end); render(); };
@@ -806,7 +903,7 @@ export default async function match(id, navCtx) {
       a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
       durLine,
       a.keystoneNote,
-      a.kind === 'bubble' || a.kind === 'smoke' ? 'Exact shape/size isn\'t in the replay: marker shows placement' : null].filter(Boolean);
+      a.kind === 'bubble' ? 'Where and when are exact; the size drawn is an estimate (the replay doesn\'t record it)' : a.kind === 'smoke' ? 'Exact shape/size isn\'t in the replay: marker shows placement' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
   };
   const describeHit = hit => {
     if (hit.tank) return { kind: 'tank', badge: hit.tank.side === 'enemy' ? 'Enemy' : hit.tank.me ? 'You' : 'Ally', title: `${hit.tank.me ? 'You' : hit.tank.name}${hit.tank.clan ? ` [${hit.tank.clan}]` : ''}`, lines: tankText(hit.tank, now).slice(1), wx: pos(hit.tank, now)?.x, wy: pos(hit.tank, now)?.y, tank: hit.tank };
@@ -875,7 +972,7 @@ export default async function match(id, navCtx) {
     if (drag.iso && drag.moved) {
       if (drag.pan) { isoCam.panX = drag.px + dx; isoCam.panY = drag.py + dy; }
       else { isoCam.yaw = drag.yaw + dx * 0.45; isoCam.tilt = clamp(drag.tilt + dy * 0.32, 16, 80); }
-      updateZoomUI(); render();
+      busyIso(160); updateZoomUI(); render();
       return;
     }
     if (drag.moved && cam.z > 1.001) { cam.ox = drag.ox + dx; cam.oy = drag.oy + dy; clampCam(); heatKey = null; render(); }
@@ -969,7 +1066,7 @@ export default async function match(id, navCtx) {
     else if (e.key === '0') view.layer === 'iso' ? resetIso() : resetZoom();
   });
   let exporting = null;
-  nav.cleanup = () => { stop(); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
+  nav.cleanup = () => { stop(); clearTimeout(isoSettle); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && value !== 'iso' && now === 0) now = end; closePopup(); updateZoomUI(); redrawControls(); } render(); };
   const layers = [['replay', 'Tanks'], ['iso', '3D view'], ['damage', 'Damage'], ['contact', 'Where teams met'], ['fights', 'Fights']];
@@ -1004,14 +1101,14 @@ export default async function match(id, navCtx) {
   const labelPick = () => el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Labels'), segmented('Labels', [['tank', 'Tank'], ['player', 'Name'], ['none', 'None']], view.labels, v => { set('labels')(v); fillLayers(); }, { small: true }));
   const fillLayers = () => {
     const l = view.layer, kids = [];
-    if (l === 'replay') kids.push(opt('shots', 'Shots and hits', 'Shell paths: red hit, amber bounced, grey missed'), opt('abilities', 'Abilities', 'Bubbles, smoke, bushes and pulses'),
+    if (l === 'replay') kids.push(opt('shots', 'Shots and hits', 'Shell paths: red hit, amber bounced, grey missed'), opt('abilities', 'Abilities', 'Bubbles, smoke, bushes, mines, missiles, and each tank\'s ability'),
       critList.length ? opt('crits', 'Module breaks', 'Engine, gun, turret or track knocked out') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones'),
       elev?.points?.length ? opt('depth', 'Depth map', 'Ground height from where tanks drove: blue low, amber high') : null,
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
       spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), labelPick());
-    else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Shell arcs'), opt('abilities', 'Abilities', 'Bubbles and smoke'),
+    else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
-        el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; render(); } })),
+        el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
       labelPick(), el('p', { class: 'mv-opt-note' }, 'Grey raised blocks are ground no tank drove on but tanks drove around. They are estimated, not measured.'));
     else if (l === 'damage') kids.push(el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Whose damage'), segmented('Whose damage', whose, view.who, v => { set('who')(v); fillLayers(); }, { small: true })), opt('shots', 'Lines to the shooter', 'Solid lines are killing blows the replay names exactly'));
     layersPop.replaceChildren(...kids.filter(Boolean));
@@ -1043,15 +1140,18 @@ export default async function match(id, navCtx) {
   // ---------- Side bars: every tank's health now and when it took damage, and from whom ----------
   const eyeIcon = () => svg('svg', { viewBox: '0 0 24 24', class: 'mv-eye-ico', 'aria-hidden': 'true' }, svg('path', { d: 'M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z' }), svg('circle', { cx: 12, cy: 12, r: 3.6 }));
   const rowsFor = list => list.map(p => {
-    const enBar = el('i'), enRow = p.en?.max ? el('div', { class: 'mv-en', title: `Ability energy${p.en.cost ? ` (a cast costs about ${Math.round(100 * p.en.cost / p.en.max)}%)` : ''}` }, enBar) : null;
+    // Energy gets its own bar and percentage; the notch marks what one cast costs, and the bar lights up once it is enough.
+    const enBar = el('i'), enPct = el('small', { class: 'num mv-enpct' }), cost = p.en?.max && p.en.cost ? p.en.cost / p.en.max : 0;
+    const enRow = p.en?.max ? el('div', { class: 'mv-enrow', title: `Ability energy${cost ? ` (a cast costs about ${Math.round(100 * cost)}%)` : ''}` }, el('div', { class: 'mv-en' }, enBar, cost ? el('b', { class: 'mv-en-cost', style: `left:${(cost * 100).toFixed(1)}%` }) : null), enPct) : null;
+    const abil = el('span', { class: 'mv-abil', hidden: true });
     const bar = el('i'), hpText = el('small', { class: 'num' }), cursor = el('b', { class: 'mv-cursor' }), strip = el('canvas', { class: 'mv-strip', 'aria-hidden': 'true' });
     const eyeBadge = el('span', { class: 'mv-eye', hidden: true, title: 'Spotted by the other team right now' }, eyeIcon());
     const name = el('span', { class: 'mv-name' }); name.textContent = p.me ? 'You' : p.name;
     const row = el('div', { class: `mv-row ${p.side}`, tabindex: 0, role: 'button', title: `${p.name} · ${p.tank}`,
       onclick: () => { view.focus = view.focus === p.name ? null : p.name; heatKey = null; sideKey = -1; render(); },
       onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } },
-    el('div', { class: 'mv-who' }, el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), eyeBadge, hpText),
-    el('div', { class: 'mv-bars' }, el('div', { class: 'mv-hp' }, bar), enRow ?? el('div', { class: 'mv-en none' })), el('div', { class: 'mv-track' }, strip, cursor));
+    el('div', { class: 'mv-who' }, el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), abil, eyeBadge, hpText),
+    el('div', { class: 'mv-bars' }, el('div', { class: 'mv-hp' }, bar), enRow ?? el('div', { class: 'mv-enrow none' })), el('div', { class: 'mv-track' }, strip, cursor));
     strip.addEventListener('mousemove', e => {
       const box = strip.getBoundingClientRect(), t = (e.clientX - box.left) / box.width * end;
       const near = hits.filter(h => h.victim === p.name && Math.abs(h.t - t) < end / 80);
@@ -1062,7 +1162,7 @@ export default async function match(id, navCtx) {
     });
     strip.addEventListener('mouseleave', hideTip);
     strip.addEventListener('click', e => { e.stopPropagation(); const box = strip.getBoundingClientRect(); seek((e.clientX - box.left) / box.width * end); });
-    return { p, row, bar, enBar, hpText, cursor, strip, eye: eyeBadge };
+    return { p, row, bar, enBar, enRow, enPct, cost, abil, hpText, cursor, strip, eye: eyeBadge };
   });
   const sideRows = [...rowsFor(P.filter(p => p.side !== 'enemy')), ...rowsFor(P.filter(p => p.side === 'enemy'))];
   const feed = el('ol', { class: 'mv-feed' });
@@ -1122,7 +1222,8 @@ export default async function match(id, navCtx) {
       s.bar.style.width = `${f * 100}%`; s.bar.className = f > .5 ? 'ok' : f > .25 ? 'mid' : 'low';
       s.hpText.textContent = dead ? 'destroyed' : hp == null ? '–' : num(hp); s.row.classList.toggle('dead', dead); s.row.classList.toggle('focus', view.focus === s.p.name);
       s.cursor.style.left = `${end ? t / end * 100 : 0}%`;
-      if (s.enBar) { const e = dead ? null : energyAt(s.p, t); s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ''; }
+      if (s.enBar) { const e = dead ? null : energyAt(s.p, t), ok = e != null && s.cost > 0 && e >= s.cost; s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ok ? 'ready' : ''; s.enRow.classList.toggle('ready', ok); s.enPct.textContent = e == null ? '' : `${Math.round(e * 100)}%`; }
+      const ab = dead ? null : abilityNow(s.p, t); s.abil.hidden = !ab; if (ab) { s.abil.textContent = ab.text; s.abil.title = ab.title; s.abil.style.setProperty('--c', ab.color); } s.row.classList.toggle('casting', !!ab); s.row.style.setProperty('--ab', ab?.color ?? 'transparent');
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);
       s.row.title = `${s.p.name} · ${s.p.tank}${dead ? ' · destroyed' : ''}${dead ? '' : (spotText(s.p, t) ?? (seen ? ' · spotted by the other team' : '')).replace(/^(?=\S)/, ' · ')}`;
     }
@@ -1241,7 +1342,7 @@ export default async function match(id, navCtx) {
       fightsCard)];
   builders.board = () => [cardGrid(loadoutCard(P, me), buildCard(m.loadout, me, catalog), effectiveBuildCard(P, me, catalog))];
   builders.spot = () => [cardGrid(spotBox ? card({ eyebrow: 'Spotting', title: 'Enemies spotted over time', cls: 'mv-wide' }, spotBox) : null, spottingCard(m, tel, me, end, jump),
-    shotsCard(P, shots, me), trajectoryCard(m.shot_analysis), abilityImpactCard(m.ability_impact, me), verticalCard(P, hits, elev, me, orientAt, jump), matchActivationsCard(P, tel, me))];
+    shotsCard(P, shots, me), trajectoryCard(m.shot_analysis), abilityImpactCard(m.ability_impact, me), verticalCard(P, hits, elev, me, orientAt, jump), matchActivationsCard(P, tel, me, jump))];
   builders.adv = () => [cardGrid(stateCard(P, tel, end, me), telemetryCard(tel, m.players, me, end), winnersCard(m.match_id))];
 
   const tabBar = el('div', { class: 'mv-tabs', role: 'tablist', 'aria-label': 'Match sections' });
@@ -1867,8 +1968,19 @@ function abilityImpactCard(ab, me) {
     note('Arbalest Siege shots and Terrapin Armored Shell active-to-cooldown durations come directly from replay cues and tags. Fortis mine hits are estimated by matching unmatched enemy damage within 12 m of an armed mine (replays do not log a separate detonation event).'));
 }
 
+// Component triggers that land at the same moment (one cast can fire several) become one row.
+function groupComponents(events) {
+  const out = [];
+  for (const e of events ?? []) {
+    const last = out[out.length - 1];
+    if (last && e.t - last.t < 0.35) { if (!last.names.includes(e.component)) last.names.push(e.component); if (e.end != null) last.end = Math.max(last.end ?? 0, e.end); }
+    else out.push({ t: e.t, end: e.end ?? null, names: [e.component], how: e.how });
+  }
+  return out;
+}
+
 // Separate per-match category: abilities & components activated across both teams.
-function matchActivationsCard(P, tel, me) {
+function matchActivationsCard(P, tel, me, jump) {
   const cues = tel?.cues ?? {}, compTrig = cues.component_triggers ?? {};
   const AB_NAMES = {
     'ForcePush.Spawn': 'Repulsor bubble', 'BurnDrone.Launch': 'Burn mortar', 'Drone.Launch': 'Scout drone',
@@ -1880,17 +1992,19 @@ function matchActivationsCard(P, tel, me) {
   const rows = new Map(P.map(p => [p.name, { p, abilities: 0, comps: 0, compList: [] }]));
   const compCounts = new Map(), abCounts = new Map();
   const bump = (map, k, side) => {
-    const e = map.get(k) ?? { name: k, total: 0, ally: 0, enemy: 0 };
-    e.total++; if (side === 'enemy') e.enemy++; else e.ally++; map.set(k, e);
+    const e = map.get(k) ?? { name: k, total: 0, you: 0, ally: 0, enemy: 0 };
+    e.total++; if (side === 'me') e.you++; else if (side === 'enemy') e.enemy++; else e.ally++; map.set(k, e);
   };
-  let allyAb = 0, enemyAb = 0, allyComp = 0, enemyComp = 0;
+  let allyAb = 0, enemyAb = 0, allyComp = 0, enemyComp = 0, meComp = 0;
+  const ownEvents = me ? tel?.component_events?.[me.name] : null, haveEvents = !!tel?.component_events, groups = groupComponents(ownEvents);
   for (const [who, cmap] of Object.entries(compTrig)) {
     const p = byName.get(who), row = rows.get(who);
     for (const [k, v] of Object.entries(cmap)) {
       if (!v) continue;
       if (row) { row.comps += v; row.compList.push(`${k} ×${v}`); }
-      if (p?.side === 'enemy') enemyComp += v; else allyComp += v;
-      for (let i = 0; i < v; i++) bump(compCounts, k, p?.side);
+      const side = p?.me ? 'me' : p?.side === 'enemy' ? 'enemy' : 'ally';
+      if (side === 'me') meComp += v; else if (side === 'enemy') enemyComp += v; else allyComp += v;
+      for (let i = 0; i < v; i++) bump(compCounts, k, side);
     }
   }
   for (const item of cues.ability_cues ?? []) {
@@ -1900,26 +2014,36 @@ function matchActivationsCard(P, tel, me) {
     if (p?.side === 'enemy') enemyAb++; else allyAb++;
     bump(abCounts, name, p?.side);
   }
-  if (!allyAb && !enemyAb && !allyComp && !enemyComp) return null;
+  if (!allyAb && !enemyAb && !allyComp && !enemyComp && !meComp && !groups.length) return null;
   const activeRows = [...rows.values()].filter(x => x.abilities || x.comps)
     .sort((a, b) => (a.p.side === 'enemy' ? 1 : 0) - (b.p.side === 'enemy' ? 1 : 0) || (b.abilities + b.comps) - (a.abilities + a.comps));
   const bars = [...[...compCounts.values()].map(x => ({ ...x, kind: 'Component' })), ...[...abCounts.values()].map(x => ({ ...x, kind: 'Ability' }))]
     .sort((a, b) => b.total - a.total);
   return card({ eyebrow: 'Separate · both teams', title: 'Component & ability activations', cls: 'mv-wide',
-    summary: `Your team: ${allyAb} ability casts · ${allyComp} component triggers. Enemy team: ${enemyAb} ability casts · ${enemyComp} component triggers. Kept separate from clean scoreboard stats.` },
+    summary: `Ability casts: ${allyAb} on your team, ${enemyAb} on the enemy team. Components: ${meComp} for you (exact), ${allyComp} for teammates and ${enemyComp} for the enemy (only when the game shows a cue or tag, so not a full count). Kept separate from clean scoreboard stats.` },
   bars.length ? hbars(bars.slice(0, 10).map(x => ({
     label: `${x.name} (${x.kind})`, value: x.total,
-    text: `${x.total} (${x.ally} yours / ${x.enemy} enemy)`,
-    cls: x.ally >= x.enemy ? 'ally' : 'enemy',
+    text: `${x.total} (${x.you} you · ${x.ally} team · ${x.enemy} enemy)`,
+    cls: x.ally + x.you >= x.enemy ? 'ally' : 'enemy',
   }))) : null,
   activeRows.length ? table([
     { head: 'Player', cell: x => el('span', {}, x.p.me ? 'You' : x.p.name, el('small', { class: 'few' }, ` ${x.p.tank}`)) },
     { head: 'Team', cell: x => x.p.side === 'enemy' ? 'Enemy' : 'Yours' },
+    { head: 'Component source', cell: x => x.p.me ? 'Exact (your tank\'s effects)' : 'Cue or tag only' },
     { head: 'Ability casts', num: true, cell: x => num(x.abilities) },
     { head: 'Component triggers', num: true, cell: x => num(x.comps) },
     { head: 'Triggered components', cell: x => x.compList.join(', ') || '–' },
   ], activeRows, { mark: x => x.p.me, dense: true }) : null,
-  note('Passive components do not send activation cues in replays, so only components that visibly trigger show counts here.'));
+  groups.length ? el('div', { class: 'mv-comptl' },
+    el('h4', {}, 'Your component timeline'),
+    el('ol', { class: 'mv-chain' }, groups.map(gp => {
+      const dur = gp.end != null && gp.end > gp.t ? gp.end - gp.t : null, go = () => jump?.(Math.max(0, gp.t - 2));
+      return el('li', { class: 'mv-chain-row', tabindex: 0, title: 'Jump to this moment on the map', onclick: go, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } },
+        el('span', { class: 'num' }, clock(gp.t)), el('span', { class: 'mv-chain-text' }, gp.names.join(' + ')),
+        dur != null ? el('span', { class: 'mv-compbar', title: `Effect lasted ${dur.toFixed(1)} s` }, el('i', { style: `width:${Math.round(clamp(dur / 30, .06, 1) * 100)}%` }), el('small', { class: 'num' }, `${dur.toFixed(1)} s`)) : null);
+    }))) : null,
+  haveEvents ? null : note('Reprocess this replay to see exact component timings.'),
+  note('Your own components are read exactly from your tank\'s active effects. Other players\' components only show when the game sends a visible cue or tag. Always-on stat components (for example EnergyExpander) have no trigger to show.'));
 }
 
 // The plain-English match report: the headline, the key numbers pulled out, then short sections.

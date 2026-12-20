@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, abilities, analytics, backup, battles_ocr, briefing, buildcode, builds, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
+from . import __version__, abilities, analytics, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -135,6 +135,9 @@ def answer(store, path, query, saved=None):
         if found["build"]:
             found["lines"].append(f"Build: {found['build']['name']}, the {found['build']['why']}.")
         return found
+    if path == "/api/session":  # a day's sittings, and one of them in full
+        number = first("session")
+        return briefing.day_sessions(store.db, me, MAP_FIT, first("day") or None, int(number) if number.isdigit() else None) if me else None
     if path == "/api/status":
         return status(store, me, saved)
     if path == "/api/meta-local":
@@ -185,6 +188,8 @@ def answer(store, path, query, saved=None):
         return analytics.activations(store.db, me)
     if path == "/api/shots-analytics":
         return shots.cross_summary(store.db, me)
+    if path == "/api/armor":
+        return shots.armor_summary(store.db, me)
     if path == "/api/ability-impact":
         return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":
@@ -447,11 +452,58 @@ def health(store, saved=None):
             "backups": backup.summary(db_file) if db_file else None}
 
 
+def _render(work, store, label):
+    """(status, JSON bytes) for one request's work."""
+    try:
+        data, status = work(store), 200
+        if data is None:
+            status = 404
+    except ValueError as error:
+        data, status = {"error": str(error)}, 400
+    except Exception as error:
+        print(f"{label}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        data, status = {"error": "Something went wrong reading your data."}, 500
+    return status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+
+
+def data_version(store, answers):
+    """A short code that changes when anything the answers are built from does (cache.py)."""
+    return cache.signature(store.db, cache.data_dir_of(store.db), answers.generation)
+
+
+def cached_get(answers, store, path, query, saved=None):
+    """(status, JSON bytes, data version) for a GET. The slow answers (cache.CACHED) are
+    worked out once and kept until the data changes; the version also goes to the page, so
+    it can drop what it kept at the same moment."""
+    version = data_version(store, answers)
+    make = lambda: _render(lambda s: answer(s, path, query, saved), store, path)
+    if path not in cache.CACHED:
+        return (*make(), version)
+    # The overview carries when the importer last looked, which changes every few seconds.
+    key = (*cache.query_key(path, query), store.setting("last_check") if path == "/api/overview" else None)
+    return (*answers.fetch(version, key, make), version)
+
+
+def start_warming(server, db_path, saved=None):
+    """Work out the slow pages' answers in the background after a start or an import, so the
+    first visit to each is as quick as the next one."""
+    def work(path):
+        store = Store(db_path, init=False)
+        try:
+            if path is None:
+                return data_version(store, server.answers)
+            cached_get(server.answers, store, path, {}, saved)
+        finally:
+            store.close()
+    return cache.keep_warm(work)
+
+
 def make_server(db_path, port=PORT, saved=None, token=None):
     """token: when given, /api/ answers only requests carrying it (the app's cookie or the
     X-Tyr-Token header), so other programs on this PC can't read or change your data."""
     # Run schema setup, WAL mode and stub cleanup once at startup instead of on every request.
     Store(db_path).close()
+    answers = cache.Answers()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15  # a client that stops sending can't hold a thread for ever
@@ -495,7 +547,7 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 path = gamedata.image(*url.path[5:].removesuffix(".png").split("/"))
                 return self.reply(200, path.read_bytes(), "image/png", "max-age=86400") if path else self.reply(404, b"", "text/plain")
             query = parse_qs(url.query)
-            self.run(lambda store: answer(store, url.path, query, saved))
+            self.run(lambda store: answer(store, url.path, query, saved), get=(url.path, query) if url.path.startswith("/api/") else None)
 
         def do_POST(self):
             # A page on another site can't add this header without our permission.
@@ -513,24 +565,24 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 body = None
             if not isinstance(body, dict):
                 return self.reply(400, b"", "text/plain")
-            self.run(lambda store: act(store, urlsplit(self.path).path, body))
+            self.run(lambda store: act(store, urlsplit(self.path).path, body), post=True)
 
-        def run(self, work):
+        def run(self, work, get=None, post=False):
+            """get: (path, query) of an API read, answered from the kept answers when it can be."""
             store = Store(db_path, init=False)
+            version = None
             try:
-                data, status = work(store), 200
-                if data is None:
-                    status = 404
-            except ValueError as error:
-                data, status = {"error": str(error)}, 400
-            except Exception as error:
-                print(f"{self.path}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
-                data, status = {"error": "Something went wrong reading your data."}, 500
+                if get:
+                    status, body, version = cached_get(answers, store, get[0], get[1], saved)
+                else:
+                    status, body = _render(work, store, self.path)
+                    if post and status < 400 and urlsplit(self.path).path not in ("/api/refresh", "/api/backup"):
+                        answers.changed()  # whatever was changed here, nothing kept is still right
             finally:
                 store.close()
-            self.reply(status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode(), "application/json")
+            self.reply(status, body, "application/json", version=version)
 
-        def reply(self, status, body, kind, cache="no-store"):
+        def reply(self, status, body, kind, cache="no-store", version=None):
             compressed = False
             if len(body) >= 1024 and not kind.startswith("image/") and "gzip" in (self.headers.get("Accept-Encoding") or ""):
                 body = gzip.compress(body, compresslevel=5)
@@ -542,6 +594,8 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            if version:
+                self.send_header("X-Data-Version", version)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none';"
                              " base-uri 'none'; form-action 'none'; object-src 'none'")
@@ -556,7 +610,9 @@ def make_server(db_path, port=PORT, saved=None, token=None):
         request_queue_size = 64
         daemon_threads = True
 
-    return _Server(("127.0.0.1", port), Handler)
+    server = _Server(("127.0.0.1", port), Handler)
+    server.answers = answers
+    return server
 
 
 def start_watcher(data_dir, saved):
@@ -606,6 +662,7 @@ def serve(data_dir, saved, port=0, watch=True):
     watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
     print(json.dumps({"port": server.server_port, "token": token, "watching": watcher is not None}), flush=True)
     keep_community_fresh(data_dir / "tyr.db")
+    start_warming(server, data_dir / "tyr.db", saved)
     server.serve_forever()
 
 
@@ -622,6 +679,7 @@ def run(data_dir, saved, window=True, watch=True):
     url = f"http://127.0.0.1:{server.server_port}/?token={token}"
     watcher = start_watcher(data_dir, saved) if watch else None
     keep_community_fresh(data_dir / "tyr.db")
+    start_warming(server, data_dir / "tyr.db", saved)
     try:
         edge = find_edge() if window else None
         if edge:

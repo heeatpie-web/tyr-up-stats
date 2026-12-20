@@ -4,7 +4,9 @@ Covers three signature tank abilities with verified replay signals (no guessing)
 - Arbalest (CanOpener) Siege Shot: `SiegeMode.*` cues + `BP_Ammunition_Siege_C` shots matched
   to victim damage (`review.hits` / HP drop).
 - Fortis (Brawler) Mines: `Minefield.Cast` cues + `BP_SentinelMine_C` 3D positions matched to
-  unmatched enemy damage/track-breaks within MINE_HIT_CM after arming. Marked estimated.
+  unexplained enemy damage ticks, counted only when that enemy's track passes over an armed mine
+  (within MINE_TRIGGER_CM) at the moment of the damage. Mines trigger only when driven over, so
+  nearby damage alone never counts. Marked estimated.
 - Terrapin Armored Shell: `TurtleShell.Active` -> next `Ability.CommanderAbility.Cooldown`
   (exact end time; full timer is ~16.6-17.2 s, shorter means all charges broke early) +
   damage taken while active.
@@ -17,7 +19,11 @@ from . import shots, tanks
 from .store import REAL_MATCH
 
 MINE_ARM_S = 0.5        # seconds after drop before a mine can trigger
-MINE_HIT_CM = 1200.0    # 12 m proximity for estimating a mine hit on an enemy
+# Trigger radius is an assumption: the published GameData has no mine radius. 2.5 m is roughly
+# half a tank's width plus tracking error, so the path must really cross the mine.
+MINE_TRIGGER_CM = 250.0
+MINE_PASS_BEFORE_S = 1.0  # the pass-over may be up to this long before the damage tick (1 s track samples)
+MINE_PASS_AFTER_S = 0.4
 MINE_LIFE_S = 90.0      # how long a deployed mine stays armed without a detonation signal
 TERRAPIN_FULL_S = 15.0  # casts shorter than this ended early (charges absorbed by fire)
 
@@ -31,6 +37,14 @@ def _cue_events(tel):
         if len(ev) >= 3 and 0 <= ev[1] < len(players) and 0 <= ev[2] < len(tags):
             out.append((ev[0], players[ev[1]], tags[ev[2]]))
     return sorted(out, key=lambda r: r[0])
+
+
+def _seg_dist(a, b, px, py):
+    """Distance from point (px, py) to the segment a-b (all in cm)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    f = 0.0 if L <= 0 else max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / L))
+    return math.hypot(px - (a[0] + f * dx), py - (a[1] + f * dy))
 
 
 def _hp_drop_amount(health, t, window_before=0.15, window_after=0.6):
@@ -145,6 +159,18 @@ def _mines_summary(match, cues, classified):
     tracks = {p["name"]: (p.get("track") or [], [r[0] for r in (p.get("track") or ())]) for p in players}
     used_mines = set()
 
+    def path_near(tr, t0, t1):
+        """Track points from t0 to t1 (interpolated ends plus every sample between)."""
+        pts = []
+        a = shots._interp_track(tr[0], tr[1], t0)
+        if a:
+            pts.append(a)
+        pts.extend((x, y) for ts, x, y in tr[0] if t0 < ts < t1)
+        b = shots._interp_track(tr[0], tr[1], t1)
+        if b:
+            pts.append(b)
+        return pts
+
     def try_match_mine(victim, t, dmg):
         vp = pmap.get(victim)
         if not vp or not dmg:
@@ -153,17 +179,24 @@ def _mines_summary(match, cues, classified):
         if any(abs(st - t) <= 0.6 for st in shell_hit_times.get(victim, ())):
             return
         tr = tracks.get(victim)
-        xy = shots._interp_track(tr[0], tr[1], t) if tr else None
-        if not xy:
+        pts = path_near(tr, t - MINE_PASS_BEFORE_S, t + MINE_PASS_AFTER_S) if tr else []
+        if not pts:
             return
         best = None
         for idx, m in enumerate(armed):
             if idx in used_mines or m.get("team") == vp.get("team"):
                 continue
+            # The replay's mine actor closes ~1 s after it opens whether or not it was triggered, so its
+            # `end` says nothing about when the mine went off: assume it stays armed for MINE_LIFE_S.
             if not (m["t"] + MINE_ARM_S <= t <= m["t"] + MINE_LIFE_S):
                 continue
-            d = math.hypot(xy[0] - m["x"], xy[1] - m["y"])
-            if d <= MINE_HIT_CM and (best is None or d < best[0]):
+            if m.get("owner") == victim:
+                continue
+            if len(pts) == 1:
+                d = math.hypot(pts[0][0] - m["x"], pts[0][1] - m["y"])
+            else:
+                d = min(_seg_dist(a, b, m["x"], m["y"]) for a, b in zip(pts, pts[1:]))
+            if d <= MINE_TRIGGER_CM and (best is None or d < best[0]):
                 best = (d, idx, m)
         if best is None:
             return

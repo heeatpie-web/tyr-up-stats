@@ -77,3 +77,95 @@ export function depthRaster(points, cellCm, bounds, sigmaCells = 1.15) {
   for (let k = 0; k < n * n; k++) { cover[k] = bw[k]; z[k] = bw[k] > 1e-4 ? bz[k] / bw[k] : NaN; }
   return { z, cover, n, x0, y0, step };
 }
+
+// ---- Labels: every tank keeps its label. A label that would sit on another moves (up first, then sideways or down)
+// to the nearest free spot instead of being dropped, and the caller draws a leader line back to the tank.
+// items: [{ id, x, y, w, h, pri }] with x, y the preferred top-left of the box and a bigger `pri` claiming space first.
+// Returns [{ id, x, y, moved }] in the same order as the input. Pure, so a node test can check it.
+export function layoutLabels(items, { gap = 2, bounds = null } = {}) {
+  const out = new Array(items.length), placed = [];
+  const order = items.map((it, i) => i).sort((a, b) => (items[b].pri ?? 0) - (items[a].pri ?? 0) || a - b);
+  const hit = (b, c) => b[0] < c[2] + gap && b[2] + gap > c[0] && b[1] < c[3] + gap && b[3] + gap > c[1];
+  const overlap = (b, c) => Math.max(0, Math.min(b[2], c[2]) - Math.max(b[0], c[0])) * Math.max(0, Math.min(b[3], c[3]) - Math.max(b[1], c[1]));
+  for (const idx of order) {
+    const it = items[idx], cands = [];
+    for (let i = -3; i <= 3; i++) for (let j = -6; j <= 6; j++) cands.push([i, j, Math.abs(i) * it.w * 0.55 + Math.abs(j) * (it.h + gap) * (j < 0 ? 1 : 1.25)]);
+    cands.sort((a, b) => a[2] - b[2]);
+    let best = null, bestArea = Infinity;
+    for (const [i, j] of cands) {
+      let x = it.x + i * (it.w + gap), y = it.y + j * (it.h + gap);
+      if (bounds) { x = Math.max(bounds[0], Math.min(bounds[2] - it.w, x)); y = Math.max(bounds[1], Math.min(bounds[3] - it.h, y)); }
+      const box = [x, y, x + it.w, y + it.h]; let area = 0;
+      for (const c of placed) if (hit(box, c)) area += overlap(box, c) + 1;
+      if (area === 0) { best = { x, y, box }; bestArea = 0; break; }
+      if (area < bestArea) { bestArea = area; best = { x, y, box }; }
+    }
+    placed.push(best.box);
+    out[idx] = { id: it.id, x: best.x, y: best.y, moved: Math.abs(best.x - it.x) > 0.5 || Math.abs(best.y - it.y) > 0.5 };
+  }
+  return out;
+}
+
+// ---- Ability effects: one table of colours and names the HUD, the 2D map and the 3D view all share.
+export const ABILITY_FX = {
+  bubble: { label: 'Repulsor bubble', short: 'Bubble', color: '#38bdf8' },
+  smoke: { label: 'Smoke wall', short: 'Smoke', color: '#cbd5e1' },
+  jet: { label: 'Jet form', short: 'Jet', color: '#fde047' },
+  cloak: { label: 'Cloaked', short: 'Cloak', color: '#c084fc' },
+  shell: { label: 'Armored shell', short: 'Shell', color: '#22d3ee' },
+  raise: { label: 'Turret raised', short: 'Raised', color: '#f472b6' },
+  siege: { label: 'Siege mode', short: 'Siege', color: '#f59e0b' },
+  heal: { label: 'Healing shot', short: 'Heal', color: '#4ade80' },
+  ram: { label: 'Ram charge', short: 'Ram', color: '#fb923c' },
+  sonar: { label: 'Sonar ping', short: 'Sonar', color: '#60a5fa' },
+  wall: { label: 'Wall', short: 'Wall', color: '#d6d3d1' },
+  teleport: { label: 'Teleport', short: 'Teleport', color: '#a78bfa' },
+  mines: { label: 'Mines', short: 'Mines', color: '#ef4444' },
+  missile: { label: 'Missile', short: 'Missile', color: '#f97316' },
+  mortar: { label: 'Mortar', short: 'Mortar', color: '#fb923c' },
+  spot_pulse: { label: 'Spotting pulse', short: 'Pulse', color: '#22d3ee' },
+  bush: { label: 'Bush', short: 'Bush', color: '#84cc16' },
+};
+
+// Which game cues start and end each ability. `end` lists the cues that close it (exact); without one the window
+// is `dur` seconds long (an estimate). `form` is the cue where the body changes shape (the jet).
+const FAMILIES = [
+  { kind: 'jet', start: 'VTOL.Windup', form: 'VTOL.Thrust', end: ['VTOL.Complete', 'VTOL.ErrorOut'], max: 45, dur: 8 },
+  { kind: 'cloak', start: 'Stealth.Windup', form: 'Stealth.BodyEffect', end: ['Stealth.End'], max: 15 },
+  { kind: 'shell', start: 'TurtleShell.Active', end: [], dur: 15 },
+  { kind: 'raise', start: 'TurretRaise.Windup', end: ['TurretRaise.End'], max: 15, dur: 8 },
+  { kind: 'siege', start: 'SiegeMode.Windup', end: ['SiegeMode.Cancel'], max: 20, dur: 10 },
+  { kind: 'heal', start: 'HealingShot.Load', end: [], dur: 6 },
+  { kind: 'teleport', start: 'Teleport.Cast', end: ['Teleport.Depart'], max: 8, dur: 6 },
+  { kind: 'missile', start: 'Missile.Duration', end: ['Missile.Pop'], max: 12, dur: 8 },
+  { kind: 'ram', start: 'Ram', end: [], dur: 1.8 },
+  { kind: 'sonar', start: 'Sonar.Cast', end: [], dur: 3 },
+  { kind: 'wall', start: 'Wall.Cast', end: [], dur: 2 },
+  { kind: 'mines', start: 'Minefield.Cast', end: [], dur: 2 },
+];
+// events: [[t, 'Family.Step'], ...] for one player (the part after "CommanderAbilities."), any order.
+// Returns [{ kind, t0, t1, tForm, exact }] sorted by start; `exact` means an end cue closed it.
+export function abilityWindows(events, matchEnd = Infinity) {
+  const ev = [...events].sort((a, b) => a[0] - b[0]), out = [];
+  for (const f of FAMILIES) {
+    let lastStart = -Infinity;
+    for (const [t, tag] of ev) {
+      if (tag !== f.start || t - lastStart < 0.3) continue;
+      lastStart = t;
+      const nextStart = ev.find(([t2, tag2]) => tag2 === f.start && t2 > t + 0.3)?.[0] ?? Infinity;
+      const close = f.end.length ? ev.find(([t2, tag2]) => t2 > t && t2 < nextStart && t2 <= t + (f.max ?? Infinity) && f.end.includes(tag2)) : null;
+      const exact = !!close, limit = f.max ?? f.dur;
+      const t1 = Math.min(matchEnd, close ? close[0] : Math.min(nextStart, t + (f.dur ?? limit)));
+      const form = f.form ? ev.find(([t2, tag2]) => t2 >= t && t2 <= t1 && tag2 === f.form)?.[0] ?? t : t;
+      out.push({ kind: f.kind, t0: t, t1, tForm: form, exact });
+    }
+  }
+  return out.sort((a, b) => a.t0 - b.t0);
+}
+// The window of a kind (or any kind) that is running at t, newest first. `grace` keeps it a little after it ends.
+export function windowAt(list, t, kind = null, grace = 0) {
+  if (!list) return null;
+  let best = null;
+  for (const w of list) if ((!kind || w.kind === kind) && t >= w.t0 && t <= w.t1 + grace && (!best || w.t0 > best.t0)) best = w;
+  return best;
+}

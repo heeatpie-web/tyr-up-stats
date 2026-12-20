@@ -107,6 +107,35 @@ class AbilityImpactTests(unittest.TestCase):
         self.assertEqual(row["events"][0]["dist_m"], 1.0)
         self.assertTrue(row["events"][0]["track_break"])
 
+    def test_mine_only_counts_when_enemy_track_drives_over_it(self):
+        # Foe drives along y=0 at 10 m/s, sampled once a second (x in cm).
+        foe_track = [[float(t), 1000.0 * t, 0.0] for t in range(0, 31)]
+        base = {
+            "duration_s": 100,
+            "players": [
+                {"name": "Fort", "me": True, "team": 0, "tank": "Fortis", "track": [[float(t), 0.0, 5000.0] for t in range(0, 31)], "health": [[0, 1500]]},
+                {"name": "Foe", "me": False, "team": 1, "tank": "Scout", "track": foe_track, "health": [[0, 1000]]},
+            ],
+            "deaths": [],
+            "review": {"hits": [{"t": 10.5, "source": None, "victim": "Foe", "amount": 90}]},
+        }
+
+        def run(mine_x, mine_y):
+            m = dict(base, telemetry={
+                "cue_log": _cue_log([(2.0, "Fort", "CommanderAbilities.Minefield.Cast")]),
+                "mines": [{"t": 2.0, "x": mine_x, "y": mine_y, "owner": "Fort", "team": 0}],
+            })
+            return abilities.summarize_match(m, classified=[])["mines"][0]
+
+        # Mine 6 m beside the road: within the old 12 m proximity, but the tank never drives over it.
+        self.assertEqual(run(10500.0, 600.0)["est_hits"], 0)
+        # Mine on the road, crossed between two 1 s samples (tick at 10.5 s, crossing at 10.2 s).
+        on = run(10200.0, 100.0)
+        self.assertEqual(on["est_hits"], 1)
+        self.assertEqual(on["est_damage"], 90)
+        # Crossed long before the damage tick: not the same event.
+        self.assertEqual(run(3000.0, 0.0)["est_hits"], 0)
+
     def test_terrapin_shell_duration_and_early_break(self):
         match = {
             "duration_s": 200,

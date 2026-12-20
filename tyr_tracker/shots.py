@@ -294,6 +294,7 @@ def classify_match(match):
             "spotted_firing": None, "ally_near": None,
             "me_fired": bool(me and s.get("by") == me["name"]),
             "me_target": False, "damage": 0, "miss_vert_m": None,
+            "by_tank": (pmap.get(s.get("by")) or {}).get("tank"), "target_tank": None,
         })
 
     # Step 1: match confirmed damage hits 1:1 to closest opposing shell in 3D (or 2D fallback).
@@ -381,6 +382,7 @@ def classify_match(match):
     # Step 3: enrich with armor angle, elevation fallback (from shooter vs target z), spotted & ally context.
     for sh in shots:
         sh["me_target"] = bool(me and sh["target"] == me["name"])
+        sh["target_tank"] = (pmap.get(sh["target"]) or {}).get("tank") if sh["target"] else None
         if sh["target"] and sh["outcome"] in ("hit", "deflect"):
             tx, ty, oz = tank_pos_z(sh["target"], sh["end"])
             if tx is not None and oz is not None:
@@ -561,15 +563,15 @@ def summarize_match(match):
     return out
 
 
-def cross_summary(db, me=None):
-    """Aggregate 3D shot, trajectory, armor-angle, and context stats across all matches."""
+def _collect_all(db, me=None):
+    """Classify every shell in every replay: (all_shots, matches_total, matches_3d, exact_blocked, mines, missiles)."""
     rows = db.execute(
         f"SELECT m.match_id, m.map, m.duration_s, m.status, w.winner, e.data"
         f" FROM matches m JOIN match_extra e USING (match_id) LEFT JOIN match_winner w USING (match_id)"
         f" WHERE {REAL_MATCH} AND json_extract(e.data, '$.telemetry.shots') IS NOT NULL"
     ).fetchall()
     if not rows:
-        return None
+        return [], 0, 0, 0, 0, 0
     players_by_match = defaultdict(list)
     for r in db.execute(
         "SELECT p.match_id, p.name, p.steam_id, p.team, p.tank, t.health, t.track"
@@ -607,6 +609,12 @@ def cross_summary(db, me=None):
         total_missiles += len(tel.get("missiles") or ())
         all_shots.extend(classified)
 
+    return all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles
+
+
+def cross_summary(db, me=None):
+    """Aggregate 3D shot, trajectory, armor-angle, and context stats across all matches."""
+    all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles = _collect_all(db, me)
     if not all_shots:
         return None
     mine = [s for s in all_shots if s["me_fired"]]
@@ -646,4 +654,83 @@ def cross_summary(db, me=None):
         "missiles": total_missiles,
     }
     out["insights"] = _holistic_insights(out)
+    return out
+
+
+# ---- Armor page: where shells land on each tank ------------------------------------------------
+ZONE_KEYS = ("Front", "Left side", "Right side", "Rear")
+PART_KEYS = ("turret", "hull", "lower")
+PERSPECTIVES = ("taken", "fired", "all")
+
+
+def _armor_entry(rows, perspective):
+    """One tank's armor picture from shells that landed on it (hit = damaged it, bounce = deflected)."""
+    on = [r for r in rows if r["outcome"] in ("hit", "deflect")]
+    cells = defaultdict(lambda: [0, 0, 0])
+    unplaced = 0
+    for r in on:
+        if r["part"] is None or r["zone"] is None:
+            unplaced += 1
+            continue
+        c = cells[(r["part"], r["zone"])]
+        c[0 if r["outcome"] == "hit" else 1] += 1
+        c[2] += bool(r["exact_panel"])
+    hits = sum(r["outcome"] == "hit" for r in on)
+
+    def band(key_fn, order):
+        return [
+            {"key": k, "label": label, "hits": b["hits"], "bounces": b["bounces"], "n": b["hits"] + b["bounces"],
+             "bounce_on_target": b["bounce_on_target"]}
+            for k, label in order
+            if (b := _bucket([r for r in on if key_fn(r) == k])) and (b["hits"] + b["bounces"])
+        ]
+
+    pens = defaultdict(lambda: [0, 0])
+    for r in on:
+        if r["panel"] is None:
+            continue
+        other = r["by_tank"] if perspective != "fired" else None
+        pens[(r["panel"], other, r["ammo"])][0 if r["outcome"] == "hit" else 1] += 1
+    pen_top = sorted(
+        ({"panel": k[0], "tank": k[1], "ammo": k[2], "hits": v[0], "bounces": v[1]} for k, v in pens.items() if v[0]),
+        key=lambda x: (-x["hits"], -x["bounces"], x["panel"]))[:10]
+    return {
+        "n": len(on), "hits": hits, "bounces": len(on) - hits,
+        "exact_bounces": sum(r["blocked_exact"] for r in on if r["outcome"] == "deflect"),
+        "exact_panels": sum(bool(r["exact_panel"]) for r in on),
+        "unplaced": unplaced,
+        "cells": [{"part": p, "zone": z, "hits": v[0], "bounces": v[1], "exact": v[2]} for (p, z), v in sorted(cells.items())],
+        "by_angle": band(lambda r: r["angle_band"], ANGLE_BANDS),
+        "by_range": band(lambda r: r["range_band"], RANGE_BANDS),
+        "by_ammo": [{"label": x["label"], "hits": x["hits"], "bounces": x["bounces"], "n": x["hits"] + x["bounces"]}
+                    for x in _group_dynamic(on, lambda r: r["ammo"])[:8]],
+        "pen_top": pen_top,
+    }
+
+
+def armor_summary(db, me=None):
+    """Armor impact data for the Armor page, per tank and per point of view.
+
+    taken: shells that hit YOU, grouped by the tank you drove. fired: shells YOU fired that reached a
+    tank, grouped by the tank you hit. all: every shell at every player, grouped by the tank hit.
+    Zones and parts are estimated from the impact point against the target's hull and turret facing."""
+    all_shots, matches_total, matches_3d, *_ = _collect_all(db, me)
+    if not all_shots:
+        return None
+    groups = {p: defaultdict(list) for p in PERSPECTIVES}
+    my_games = defaultdict(set)
+    for s in all_shots:
+        if not s["target_tank"] or s["outcome"] not in ("hit", "deflect"):
+            continue
+        groups["all"][s["target_tank"]].append(s)
+        if s["me_target"]:
+            groups["taken"][s["target_tank"]].append(s)
+        if s["me_fired"]:
+            groups["fired"][s["target_tank"]].append(s)
+    out = {"matches": matches_total, "matches_3d": matches_3d, "total": len(all_shots), "perspectives": {}}
+    for p in PERSPECTIVES:
+        out["perspectives"][p] = {
+            tank: _armor_entry(rows, p)
+            for tank, rows in sorted(groups[p].items(), key=lambda kv: -len(kv[1]))
+        }
     return out

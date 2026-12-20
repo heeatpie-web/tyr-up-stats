@@ -3,12 +3,17 @@ import { el, get, state, show, drill, copy, games, num, plural, honest, table } 
 import { card, picker, empty, note } from '../ui.js';
 import { rangeRows, hbars } from '../charts.js';
 import { loadImage, plot, drawSquares, shadeSquares } from '../maps.js';
+import { sessionCard } from './session.js';
+
+const picked = {};  // the day and session chosen on the session card; kept while you change map or tank
 
 export default async function briefing({ map, tank } = {}) {
   const d = state.data;
+  if (map === undefined && tank === undefined) delete picked.day, delete picked.number;  // coming in from the sidebar: start from today again
+  const session = get('/api/session', picked).catch(() => null);  // asked for now, so it loads beside the map briefing
   map ??= d.played_maps.includes(d.death_maps[0]) ? d.death_maps[0] : d.played_maps[0];
   if (!map) return [card({ eyebrow: 'Briefing', title: 'Briefing' }, empty('Play a match and a briefing for its map appears here.'))];
-  const b = await get('/api/briefing', { map, tank: tank ?? '' }), pos = b.positions, image = b.fit && await loadImage(b.fit.image);
+  const [b, today] = await Promise.all([get('/api/briefing', { map, tank: tank ?? '' }), session]), pos = b.positions, image = b.fit && await loadImage(b.fit.image);
   const tankChoices = [...b.tanks.map(t => ({ key: t.key, name: `${t.name} (${games(t.games)})` })), ...d.all_tanks.filter(t => !b.tanks.some(x => x.key === t.key))];
   const canvas = pos && b.fit ? el('canvas', { role: 'img', 'aria-label': `${b.tank_name} on ${map}: squares shaded by damage dealt minus taken a minute` }) : null;
   const draw = () => {
@@ -19,6 +24,7 @@ export default async function briefing({ map, tank } = {}) {
   };
   const base = honest(d.total)?.mid;
   return [
+    today ? sessionCard(today, picked) : null,
     el('div', { class: 'tools filterbar' }, picker('Map', d.played_maps.map(m => ({ key: m, name: m })), map, m => show('briefing', { map: m })),
       b.tank ? picker('Tank', tankChoices, b.tank, t => show('briefing', { map, tank: t })) : null,
       el('button', { class: 'act ghost', type: 'button', onclick: () => drill('map', map) }, `All ${map} numbers`)),

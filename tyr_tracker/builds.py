@@ -4,6 +4,7 @@ A replay shows which talents (not how many points), components and shells you to
 (see loadout.py), so a match goes on the saved build that has exactly those talents.
 Otherwise HUD reads decide, or the build you marked as in use, or your main talent.
 """
+import copy
 import json
 from datetime import datetime, timedelta
 from itertools import permutations
@@ -211,13 +212,20 @@ def extra(db, match_id):
     return json.loads(row["data"]) if row else {}
 
 
+_loadouts = {}  # (database file, match id, size of its extra data) -> loadout or None
+
+
 def replay_loadouts(db):
-    """match id -> the loadout the replay shows for its recording player."""
-    out = {}
-    for row in db.execute("SELECT match_id, data FROM match_extra"):
-        found = json.loads(row["data"]).get("loadout")
-        if found:
-            out[row["match_id"]] = found
+    """match id -> the loadout the replay shows for its recording player. A match's extra
+    data is megabytes of telemetry, so it is read once; only a changed size reads it again."""
+    out, where = {}, db.execute("PRAGMA database_list").fetchone()["file"] or id(db)
+    for row in db.execute("SELECT match_id, LENGTH(CAST(data AS BLOB)) AS size FROM match_extra").fetchall():
+        key = (where, row["match_id"], row["size"])
+        if key not in _loadouts:
+            found = db.execute("SELECT json_extract(data, '$.loadout') FROM match_extra WHERE match_id = ?", (row["match_id"],)).fetchone()[0]
+            _loadouts[key] = json.loads(found) if found else None
+        if _loadouts[key]:
+            out[row["match_id"]] = copy.deepcopy(_loadouts[key])
     return out
 
 

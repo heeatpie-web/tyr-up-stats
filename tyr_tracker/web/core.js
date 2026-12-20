@@ -36,16 +36,32 @@ function add(node, props, kids) {
 export const el = (tag, props, ...kids) => add(document.createElement(tag), props, kids);
 export const svg = (tag, props, ...kids) => add(document.createElementNS(SVG, tag), props, kids);
 
+// The slow answers are kept (as text, so each caller gets its own copy to change) until the
+// server says your data changed. Every API reply carries X-Data-Version, and each page
+// opening asks the overview first, so what is kept is dropped before a page reads it.
+// Never kept: status, health, settings and the overview, which carry what the importer is doing.
+const KEEP = new Set(['/api/cockpit', '/api/my-builds', '/api/replay-builds', '/api/build-bests', '/api/builds', '/api/briefing', '/api/tips',
+  '/api/session', '/api/insights', '/api/cross', '/api/activations', '/api/shots-analytics', '/api/armor', '/api/ability-impact', '/api/heat-maps',
+  '/api/death-summary', '/api/heat-results', '/api/deaths', '/api/positions', '/api/team-map', '/api/match-compare', '/api/map-elevation']);
+let kept = new Map(), keptVersion = null;
+export const forgetAnswers = () => { kept = new Map(); keptVersion = null; };
 export const get = async (path, params) => {
   const clean = params && Object.fromEntries(Object.entries(params).filter(([, v]) => v != null && v !== ''));
-  const reply = await fetch(path + (clean && Object.keys(clean).length ? '?' + new URLSearchParams(clean) : ''));
+  const url = path + (clean && Object.keys(clean).length ? '?' + new URLSearchParams(clean) : '');
+  if (KEEP.has(path) && kept.has(url)) return JSON.parse(kept.get(url));
+  const reply = await fetch(url);
   if (!reply.ok) throw new Error(`Couldn't load ${path} (${reply.status})`);
-  return reply.json();
+  const version = reply.headers.get('X-Data-Version');
+  if (version && version !== keptVersion) { kept = new Map(); keptVersion = version; }
+  const text = await reply.text();
+  if (KEEP.has(path) && version && version === keptVersion) kept.set(url, text);
+  return JSON.parse(text);
 };
 export const post = async (path, body) => {
   const reply = await fetch(path, { method: 'POST', headers: { 'X-Tyr-Up-Stats': '1' }, body: JSON.stringify(body ?? {}) });
   const found = await reply.json().catch(() => null);
   if (!reply.ok) throw new Error(found?.error ?? `That didn't work (${reply.status})`);
+  forgetAnswers();  // whatever this changed, what was kept may no longer be right
   return found;
 };
 

@@ -11,14 +11,19 @@ import { builds, edit } from './views/builds.js';
 import people from './views/people.js';
 import meta from './views/meta.js';
 import insights from './views/insights.js';
+import armor from './views/armor.js';
 import settings, { updateText } from './views/settings.js';
 
-const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, settings };
+const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, armor, settings };
 const parent = { match: 'matches', edit: 'builds' };
 const view = $('#view');
 
 export const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
 state.setTheme = setTheme;
+
+// A grey outline of a page, shown while a slow one loads so a click is answered at once.
+const skeleton = () => el('div', { class: 'skel', 'aria-hidden': 'true' }, el('i', { class: 'skel-head' }), el('i', { class: 'skel-line' }),
+  el('div', { class: 'skel-grid' }, [0, 1, 2, 3].map(() => el('i', { class: 'skel-block' }))), el('i', { class: 'skel-tall' }));
 
 let turn = 0, redraw = null, current = ['record'];
 async function show(name, arg) {
@@ -28,6 +33,7 @@ async function show(name, arg) {
   }
   view.setAttribute('aria-busy', 'true');
   disposeCharts();  // the old page's charts; the new page's are made below
+  const wait = view.dataset.view !== name ? setTimeout(() => { if (mine === turn) view.replaceChildren(skeleton()); }, 120) : null;  // only if it is slow
   try {
     if (name !== 'match' && name !== 'edit') await load(name === 'record');  // new matches may have been imported
     if (mine !== turn) return;
@@ -37,7 +43,7 @@ async function show(name, arg) {
     view.replaceChildren(...parts.filter(p => p instanceof Node)); redraw?.();
   } catch (error) {
     if (mine === turn) view.replaceChildren(el('section', { class: 'card' }, el('div', { class: 'eyebrow' }, 'Problem'), el('h2', {}, 'That didn\'t load'), el('p', {}, error.message)));
-  } finally { if (mine === turn) view.removeAttribute('aria-busy'); }
+  } finally { clearTimeout(wait); if (mine === turn) view.removeAttribute('aria-busy'); }
   scrollTo(0, 0);
 }
 nav.show = show;
@@ -86,8 +92,10 @@ async function watchStatus() {
       if (!desktop) toast(l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${num(l.damage)} damage, ${l.kills ?? 0} kills` : ''}.${n > 1 ? ` ${n} new matches in all.` : ''}`
         : n === 1 ? 'A new match was imported.' : `${n} new matches were imported.`);
       if (!desktop) chime(l?.won);
+      // Refresh only the list pages. The sidebar keeps "Matches" lit while a single match is
+      // open, so read the page actually showing: reloading would throw you out of a replay.
       const here = document.querySelector('nav [aria-current]')?.dataset.view;
-      if (['record', 'insights', 'matches', 'deaths', 'people'].includes(here) && !$('#drill').open) show(here);
+      if (current[0] === here && ['record', 'insights', 'matches', 'deaths', 'people'].includes(here) && !$('#drill').open) show(here);
     }
     lastCount = s.matches;
     const t = statusText(s);

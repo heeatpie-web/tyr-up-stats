@@ -13,6 +13,7 @@ COMPONENTS = "Gameplay.Components."
 PLAYER_STATE = "BP_TyrPlayerState_C"
 TAG_PROPERTY = "MinimalReplicationTags"
 WRECK_WINDOW = 1.0  # seconds between a death and its wreck appearing
+HEALTH_NOW = 3      # TyrAttributeSetHealth handle of current health (1 is the maximum)
 
 
 def capture_everything(decoder):
@@ -65,10 +66,19 @@ def collect_tags(decoder, state, table):
 
 
 def collect_health(state):
-    """actor -> [(seconds, health)], only where the value changed."""
+    """actor -> [(seconds, health)], only where the value changed.
+
+    The health attribute set replicates several attributes that are all named
+    CurrentValue: handle 1 is the maximum (it grows when a talent or component
+    raises it) and handle 3 is the health the tank has now. Reading every
+    CurrentValue mixed the two, so each rise in maximum health looked like a hit,
+    so only handle 3 is read when handles are known."""
     series = {}
-    for t, _, actor, bits, payload in state.raw_prop_samples.get(
-            ("TyrAttributeSetHealth", "CurrentValue"), []):
+    handled = getattr(state, "handle_rows", None) or {}
+    rows = handled.get(("TyrAttributeSetHealth", HEALTH_NOW))
+    if rows is None:
+        rows = state.raw_prop_samples.get(("TyrAttributeSetHealth", "CurrentValue"), [])
+    for t, _, actor, bits, payload in (r[:5] for r in rows):
         value = struct.unpack("<f", payload)[0] if bits == 32 else math.nan
         if math.isfinite(value):
             points = series.setdefault(actor, [])

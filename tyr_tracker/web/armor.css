@@ -1,0 +1,22 @@
+/* Armor page: the top-down impact map and its controls. */
+.armor-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 4px 0 14px; }
+.armor-controls select { min-width: 190px; }
+.armor-body { display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); gap: 28px; align-items: start; }
+.armor-figure { display: grid; gap: 8px; justify-items: center; }
+.armor-tank { width: 100%; max-width: 380px; height: auto; }
+.armor-tank .az-lbl { fill: var(--dim); font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+.armor-tank .az path { stroke: var(--line); stroke-width: 1.5; stroke-linejoin: round; transition: stroke .15s; }
+.armor-tank .az:hover path, .armor-tank .az:focus-visible path { stroke: var(--ink); stroke-width: 2.2; }
+.armor-tank .az { outline: none; cursor: default; }
+.armor-tank .az-n { fill: var(--ink); font-size: 17px; font-weight: 700; text-anchor: middle; pointer-events: none; font-variant-numeric: tabular-nums; }
+.armor-tank .az-n.tiny { font-size: 13px; }
+.armor-tank .az.none .az-n { fill: var(--dim); font-weight: 400; }
+.armor-tank .az.few path { opacity: .55; stroke-dasharray: 4 3; }
+.armor-tank .az-ring { fill: none; stroke: var(--soft); stroke-width: 2; pointer-events: none; }
+.armor-tank .az-gun { fill: var(--raise); stroke: var(--soft); stroke-width: 1.5; pointer-events: none; }
+.armor-key { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; color: var(--soft); }
+.armor-key span { display: inline-flex; align-items: center; gap: 6px; }
+.armor-key i { display: inline-block; width: 22px; height: 10px; border-radius: 3px; border: 1px solid var(--line); }
+.armor-key .dim { color: var(--dim); }
+.armor-side { display: grid; gap: 14px; min-width: 0; }
+@media (max-width: 900px) { .armor-body { grid-template-columns: 1fr; } }

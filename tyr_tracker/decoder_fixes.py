@@ -27,6 +27,9 @@ EXTRA_RPCS = frozenset({
     "StatTags", "TeamTags",
     "NetMulticast_InvokeGameplayCueExecuted_WithParams", "NetMulticast_InvokeGameplayCueAdded_WithParams",
     "MulticastExecuteGameplayCueOnOwner", "MulticastStartVisualTrail",
+    # Since extractor version 14: your own active effects (a fast array) and the effect behind an effect-spec cue.
+    "ActiveGameplayEffects", "NetMulticast_InvokeGameplayCueExecuted_FromSpec",
+    "NetMulticast_InvokeGameplayCueAddedAndWhileActive_FromSpec", "NetMulticast_InvokeGameplayCueAdded_FromSpec",
 })
 RPC_CAP = 60000  # per RPC name; the decoder's own 5000 cuts long matches short
 

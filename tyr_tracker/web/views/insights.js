@@ -1,5 +1,5 @@
 // Patterns across matches: when you play best, how sessions and losses change you, how you fight.
-import { el, get, state, getCommunity, table, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
+import { el, get, show, state, getCommunity, table, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
 import { spreadRows, spreadKey, tipList } from '../spread.js';
@@ -89,7 +89,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, findings, shotStatsCard(shotStats), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, findings, armorLinkCard(shotStats), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function abilityImpactCard(ab) {
@@ -123,46 +123,15 @@ function abilityImpactCard(ab) {
           tile('Full / broken early', `${num(t.full_timer)} / ${num(t.broken_early)}`, `${num(t.casts)} casts`),
           tile('HP lost active', num(t.damage_taken_active), `${num(t.hits_taken_active)} hits taken`))
           : empty('No Terrapin casts yet.'))),
-    note('Arbalest Siege damage and Terrapin Armored Shell active-to-cooldown duration come directly from replay cues and tags. Fortis mine hits are proximity estimates (unmatched enemy damage within 12 m of an armed mine).'));
+    note('Arbalest Siege damage and Terrapin Armored Shell active-to-cooldown duration come directly from replay cues and tags. Fortis mine hits are estimates: mines only go off when an enemy drives over one, so a hit counts only when an enemy\'s path crosses an armed mine (assumed trigger radius 2.5 m, which the game data doesn\'t state) at the moment of a damage tick no shell explains.'));
 }
 
-function shotStatsCard(sa) {
+// The shell and armor panels moved to the Armor page; this is the pointer to it.
+function armorLinkCard(sa) {
   if (!sa?.total) return null;
-  const ov = sa.overall ?? {};
-  const cols = [
-    { head: 'Group', cell: r => r.label },
-    { head: 'Fired', num: true, cell: r => num(r.fired) },
-    { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
-    { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
-    { head: 'Avg range', num: true, cell: r => r.avg_dist_m != null ? `${r.avg_dist_m} m` : '–' },
-  ];
-  return card({ eyebrow: '3D ballistics · holistic view', title: 'Shells, elevation, angle & context', cls: 'span-2',
-    summary: `Across ${plural(sa.matches, 'match', 'matches')} (${sa.matches_3d} with full 3D trajectory, ${num(sa.total)} shells, ${num(sa.exact_blocked)} exact shell-matched blocks, ${num(sa.mines)} mines, ${num(sa.missiles)} missiles).` },
-    el('div', { class: 'tiles four' },
-      tile('Overall hit rate', pct(ov.hit_rate), `${num(ov.hits)} / ${num(ov.fired)}`),
-      tile('Bounce rate', ov.bounce_on_target != null ? pct(ov.bounce_on_target) : '–', `${num(ov.bounces)} blocked/stopped`),
-      tile('Over/under misses', num(sa.over_miss_count), '≥3 m vertical gap'),
-      tile('Your shells', sa.you?.fired ? pct(sa.you.hit_rate) : '–', sa.you?.fired ? `${sa.you.hits} / ${sa.you.fired}` : 'reprocess for 3D')),
-    sa.insights?.length ? el('ul', { class: 'lessons' }, sa.insights.map(t => el('li', {}, t))) : null,
-    el('div', { class: 'two', style: 'margin-top:14px' },
-      sa.by_part?.length ? el('div', {}, el('h3', {}, 'Turret vs. Hull vs. Tracks'), table(cols, sa.by_part, { dense: true })) : null,
-      sa.by_panel?.length ? el('div', {}, el('h3', {}, 'By individual armor panel'), table(cols, sa.by_panel.slice(0, 10), { dense: true })) : null),
-    el('div', { class: 'two', style: 'margin-top:14px' },
-      sa.by_elevation?.length ? el('div', {}, el('h3', {}, 'By elevation'), table(cols, sa.by_elevation, { dense: true })) : null,
-      sa.by_angle?.length ? el('div', {}, el('h3', {}, 'By armor angle'), table(cols, sa.by_angle, { dense: true })) : null),
-    el('div', { class: 'two', style: 'margin-top:14px' },
-      sa.by_ammo?.length ? el('div', {}, el('h3', {}, 'By shell type'), table(cols, sa.by_ammo.slice(0, 8), { dense: true })) : null,
-      sa.by_spotted?.length ? el('div', {}, el('h3', {}, 'Spotted vs. unspotted'), table(cols, sa.by_spotted, { dense: true })) : null),
-    sa.panel_elev?.length ? tableView([
-      { head: 'Armor part', cell: r => r.part }, { head: 'Elevation', cell: r => r.elev },
-      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
-      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
-    ], sa.panel_elev, 'Armor part × elevation matrix') : null,
-    sa.elev_range?.length ? tableView([
-      { head: 'Elevation', cell: r => r.elev }, { head: 'Range', cell: r => r.range },
-      { head: 'Fired', num: true, cell: r => num(r.fired) }, { head: 'Hit %', num: true, cell: r => pct(r.hit_rate) },
-      { head: 'Bounce %', num: true, cell: r => r.bounce_on_target != null ? pct(r.bounce_on_target) : '–' },
-    ], sa.elev_range, 'Elevation × range matrix') : null);
+  return card({ eyebrow: 'Armor & shells', title: 'Impact maps, bounces and penetrations are on the Armor page', cls: 'span-2',
+    summary: `${num(sa.total)} shells across ${plural(sa.matches, 'match', 'matches')}: where they land on each tank, what bounces, and what gets through.` },
+    el('button', { class: 'act main', type: 'button', onclick: () => show('armor') }, 'Open Armor'));
 }
 
 function whenSummary(grid, base) {

@@ -17,12 +17,20 @@ How each stream was read (all checked on real replays, see AGENTS.md):
   bits, a flag, then a packed tag index. A module crit is cued on the player whose module broke.
 - Loose tags: TyrAbilitySystemComponent.ReplicatedLooseTags, the same list format as
   MinimalReplicationTags, sent for every player including the recorder.
+- Component triggers: the recorder's own TyrAbilitySystemComponent.ActiveGameplayEffects (a fast
+  array, see parse_active_effects) names every effect that is active on you, with the time it
+  arrived, so a component that applies an effect when it fires (CascadeGate, CoreAmp, HotChamber,
+  ExtendedGearing's speed buff, ...) shows exactly when. Everyone's NetMulticast_InvokeGameplayCue*_FromSpec
+  RPCs name the effect behind a cue (the effect class is at bit 17), and everyone's
+  MinimalReplicationTags carry short-lived component tags (Gameplay.Components.CoreAmp.Buff, ...).
+  See collect_component_events.
 - Turret: BPC_TurretBaseComponent_C.ReplicatedPitchAndYaw, low 12 bits only: turret yaw
   relative to the hull, 2048 = straight ahead. World aim = hull yaw + relative yaw (median
   error 0.8 degrees over 147 traced shells). The high 12 bits are not validated and unused.
 """
 import bisect
 import math
+import re
 import struct
 from collections import defaultdict
 
@@ -391,6 +399,291 @@ def collect_cues(decoder, ctx):
             "crits": {n: dict(c) for n, c in sorted(crits.items())}, "counts": {n: dict(c) for n, c in sorted(counts.items())}}
 
 
+# --- Component triggers ------------------------------------------------------------------------
+
+ACTIVE_EFFECTS = "ActiveGameplayEffects"
+SPEC_CUES = ("NetMulticast_InvokeGameplayCueExecuted_FromSpec", "NetMulticast_InvokeGameplayCueAddedAndWhileActive_FromSpec",
+             "NetMulticast_InvokeGameplayCueAdded_FromSpec")
+SPEC_EFFECT_BIT = 17      # an effect-spec cue RPC: 17 header bits, then the effect class as a packed net guid
+EFFECT_DEF_HANDLE, EFFECT_DURATION_HANDLE, EFFECT_START_HANDLE = 27, 34, 52   # properties of an active effect: its class, its duration (-1 = until removed), the server time it was applied
+EFFECT_PREFIX = "GE_Components_"
+START_SAME = 0.05        # seconds: the same application listed again
+LOADOUT_WINDOW = 1.0      # seconds after the first effect list: those are the permanent loadout effects
+MAX_EVENTS = 300          # per player
+# Effects that stay on you or refresh every second are state, not a trigger.
+PASSIVE_EFFECT = re.compile(r"(Timer|Tracker|Remover|PeriodicBuff)$|^(ExtendedGearing|OverflowShunt)$")
+# effect class -> (component, how, counted). counted events are what the per-player count adds up;
+# the others (a payoff after the trigger) are only listed. Everything below was seen in real
+# replays; an effect not listed falls back to its name (GE_Components_<Component><What>).
+EFFECT_TRIGGERS = {
+    "GE_Components_CascadeGateActivationEffect": ("CascadeGate", "ability used", True),
+    "GE_Components_CascadeGateBuff": ("CascadeGate", "energy boost", False),
+    "GE_Components_CoreAmpBuff": ("CoreAmp", "next shot armed", True),
+    "GE_AmmunitionHit_CoreAmpAbilityResourceGrant": ("CoreAmp", "energy from the armed shot", False),
+    "GE_Components_ExtendedGearing_SpeedBuff": ("ExtendedGearing", "speed buff", True),
+    "GE_Components_SenseOverdrive": ("SenseOverdrive", "spotted", True),
+    "GE_Components_AdaptiveHardeningPeriodicApplier": ("AdaptiveHardening", "spotted", True),
+    "GE_Components_ShellDamagePercentTimed_2secs": ("HotChamber", "reload complete, 2 s damage window", True),
+    "GE_Components_RedirectorGearBuff": ("RedirectorGear", "reloading", True),
+    "GE_Components_HullBellowsHeal": ("HullBellows", "ram heal", True),
+    "GE_Components_HullBellowsStackTracker": ("HullBellows", "stack gained", False),  # the heal is the trigger
+    "GE_Components_CalibrationAgitatorActiveBuff": ("Agitator", "bounce or hit", True),
+    "GE_Components_AdvancedRepairGearEnergyGain": ("RepairMechanism", "repair finished", True),
+    "GE_Components_DriftSparker_OverflowTrigger": ("DriftSparker", "drift boost", True),
+}
+# Short-lived component tags on a player (MinimalReplicationTags), seen when the tag appears.
+TAG_TRIGGERS = {
+    "CoreAmp.Buff": ("CoreAmp", "next shot armed", True),
+    "HullBellows.Stack": ("HullBellows", "stack gained", False),
+    "WeaknessAnalyzer.Cooldown": ("WeaknessAnalyzer", "module damaged", True),
+}
+COMPONENT_TAG = "Gameplay.Components."
+HEAL_COMPONENT, HEAL_WINDOW, HEAL_SHARE = "PowerConverter", (-0.3, 0.9), 0.6   # seconds around a cast; of the ability cost
+SOURCE_ORDER = ("cue", "effect", "spec", "tag", "health")   # which source wins when two report the same component of one player
+
+
+def _leaf(path):
+    """'Default__GE_Components_CoreAmpBuff_C' -> 'GE_Components_CoreAmpBuff'."""
+    leaf = (path or "").rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+    leaf = leaf[len("Default__"):] if leaf.startswith("Default__") else leaf
+    return leaf[:-2] if leaf.endswith("_C") else leaf
+
+
+def component_names(table):
+    """Names of the components the replay's tag table knows ('CoreAmp'), longest first."""
+    names = {t[len(COMPONENT_TAG):] for t in table.values() if t.startswith(COMPONENT_TAG) and t.count(".") == 2}
+    return sorted(names, key=len, reverse=True)
+
+
+def classify_effect(leaf, names):
+    """(component, how, counted) for an effect class that a component applies when it fires, or
+    None for the permanent loadout and tracking effects."""
+    if leaf in EFFECT_TRIGGERS:
+        return EFFECT_TRIGGERS[leaf]
+    if not leaf.startswith(EFFECT_PREFIX):
+        return None
+    rest = leaf[len(EFFECT_PREFIX):]
+    if PASSIVE_EFFECT.search(rest):
+        return None
+    comp = next((n for n in names if rest.startswith(n)), None)
+    return (comp, "effect applied", True) if comp else None
+
+
+def parse_active_effects(decoder, payload, bits, paths):
+    """([removed ids], [{id, effect, duration, start}]) from one ActiveGameplayEffects update, or None
+    when it does not read cleanly. The update is a fast-array delta behind one flag bit:
+    key, base key, removed count, changed count, the removed ids, then per changed effect its id
+    and its properties as (packed handle, packed bit size, value) until handle 0. The effect's
+    class is a packed net guid; `paths` names it (Default__GE_..._C)."""
+    try:
+        reader = decoder.BitReader(payload, bits)
+        reader.read_bit()
+        reader.u32(), reader.u32()
+        removed_n, changed_n = reader.u32(), reader.u32()
+        if removed_n > 500 or changed_n > 500:
+            return None
+        removed = [reader.u32() for _ in range(removed_n)]
+        items = []
+        for _ in range(changed_n):
+            item = {"id": reader.u32(), "effect": None, "duration": None, "start": None}
+            while True:
+                handle = reader.int_packed()
+                if handle == 0:
+                    break
+                size = reader.int_packed()
+                if size > reader.bits_left():
+                    return None
+                value = reader.read_bits_bytes(size) if size else b""
+                if handle == EFFECT_DEF_HANDLE and size:
+                    item["effect"] = _leaf(paths.get(decoder.BitReader(value, size).int_packed()))
+                elif handle == EFFECT_DURATION_HANDLE and size == 32:
+                    item["duration"] = struct.unpack("<f", value)[0]
+                elif handle == EFFECT_START_HANDLE and size == 32:
+                    item["start"] = struct.unpack("<f", value)[0]
+            items.append(item)
+        return removed, items
+    except Exception:  # the decoder raises its own error type on short data
+        return None
+
+
+def _effect_events(decoder, ctx, names):
+    """[(t, who, component, how, counted, end)] for the recorder's own effects, from the
+    ActiveGameplayEffects updates. An effect first listed within LOADOUT_WINDOW of the first list,
+    or one a component applies when your loadout is applied, is permanent state, not a trigger.
+    An id listed again with a new start time (or another class) is a new application. `end` is
+    when the effect was removed again (None when it never was)."""
+    paths = getattr(ctx.state, "guid_paths", {})
+    permanent = {p.rsplit("/", 1)[-1] for p in gamedata.effects()["loadout"]} - set(EFFECT_TRIGGERS)
+    rows = sorted(ctx.state.event_rpcs.get(ACTIVE_EFFECTS, ()), key=lambda r: r[0])
+    out, live, first = [], {}, {}
+    for t, _, actor, _, bits, payload in rows:
+        who = ctx.name_of.get(actor)
+        parsed = parse_active_effects(decoder, payload, bits, paths) if who else None
+        if parsed is None:
+            continue
+        removed, items = parsed
+        first.setdefault(who, t)
+        for key in removed:
+            if (who, key) in live:
+                out[live.pop((who, key))[0]][5] = round(t, 2)
+        for item in items:
+            key, known = (who, item["id"]), live.get((who, item["id"]))
+            if known and known[1] == item["effect"] and (item["start"] is None or known[2] is None or abs(item["start"] - known[2]) < START_SAME):
+                continue
+            if known:                                   # the same id applied again: the old one is over
+                out[known[0]][5] = round(t, 2)
+                live.pop(key)
+            if t - first[who] <= LOADOUT_WINDOW or item["effect"] in permanent:
+                continue
+            found = classify_effect(item["effect"] or "", names)
+            if found:
+                live[key] = (len(out), item["effect"], item["start"])
+                out.append([t, who, *found, None])
+    return out
+
+
+def _spec_events(decoder, ctx, names):
+    """[(t, who, component, how, counted, None)] from cues that name the effect behind them (any player)."""
+    paths, out = getattr(ctx.state, "guid_paths", {}), []
+    for rpc in SPEC_CUES:
+        for t, _, actor, _, bits, payload in ctx.state.event_rpcs.get(rpc, ()):
+            who = ctx.name_of.get(actor)
+            try:
+                reader = decoder.BitReader(payload, bits)
+                reader.pos = SPEC_EFFECT_BIT
+                leaf = _leaf(paths.get(reader.int_packed()))
+            except Exception:  # the decoder raises its own error type on short data
+                continue
+            found = classify_effect(leaf, names) if who else None
+            if found:
+                out.append([t, who, *found, None])
+    return out
+
+
+def _cue_events(decoder, ctx):
+    """[(t, who, component, how, True, None)] from GameplayCue.Components.* cues (every player but you)."""
+    out = []
+    for rpc in CUE_RPCS:
+        for t, _, actor, _, bits, payload in ctx.state.event_rpcs.get(rpc, ()):
+            who = ctx.name_of.get(actor)
+            try:
+                reader = decoder.BitReader(payload, bits)
+                reader.pos = CUE_HEADER
+                reader.read_bit()
+                tag = ctx.table.get(reader.int_packed(), "")
+            except Exception:  # the decoder raises its own error type on short data
+                continue
+            if who and tag.startswith(CUE_PREFIX + COMPONENT_TAG[len("Gameplay."):]):
+                out.append([t, who, tag[len(CUE_PREFIX + COMPONENT_TAG[len("Gameplay."):]):], "cue", True, None])
+    return out
+
+
+def _tag_events(seqs):
+    """[(t, who, component, how, True, end)] when a short-lived component tag appears on a player.
+    seqs is detail._tag_sequences."""
+    out = []
+    for who, seq in seqs.items():
+        open_, prev = {}, set()
+        for t, tags in seq:
+            for tag in tags - prev:
+                short = tag[len(COMPONENT_TAG):] if tag.startswith(COMPONENT_TAG) else None
+                if short in TAG_TRIGGERS:
+                    comp, how, counted = TAG_TRIGGERS[short]
+                    open_[tag] = len(out)
+                    out.append([t, who, comp, how, counted, None])
+            for tag in prev - tags:
+                if tag in open_:
+                    out[open_.pop(tag)][5] = round(t, 2)
+            prev = tags
+    return out
+
+
+def owned_components(ctx, seqs):
+    """{player: {component}}: the components a player carries. Everyone else's are in their tags
+    (Gameplay.Components.X, no deeper); yours are read from the effects sent at spawn."""
+    out = {who: {tag[len(COMPONENT_TAG):] for _, tags in seq for tag in tags
+                 if tag.startswith(COMPONENT_TAG) and tag.count(".") == 2} for who, seq in seqs.items()}
+    mine = loadout.collect(ctx.state, ctx.match.get("players") or []) if hasattr(ctx.state, "guid_paths") else None
+    if mine:
+        out.setdefault(mine["player"], set()).update(mine.get("components") or ())
+    return out
+
+
+def _heal_events(ctx, energy, owners):
+    """[(t, who, 'PowerConverter', how, True, None)]: the component heals you for the energy an
+    ability cost, which shows as a health rise of about that much within a second of the cast.
+    Only read for the recorder: over 7 casts it was exact (+28 or +29 for a cost of 28.5, about
+    0.2 s after each cast), while another player's health is only sampled now and then, so a
+    heal zone could pass for it."""
+    health = detail.collect_health(ctx.state)
+    actor_of = {name: actor for actor, name in ctx.name_of.items()}
+    out = []
+    for who, line in energy.items():
+        if who != ctx.recorder or HEAL_COMPONENT not in owners.get(who, ()) or not line.get("cost"):
+            continue
+        points = health.get(actor_of.get(who), [])
+        for cast in line["casts"]:
+            for (_, before), (t, after) in zip(points, points[1:]):
+                if cast + HEAL_WINDOW[0] <= t <= cast + HEAL_WINDOW[1] and after - before >= HEAL_SHARE * line["cost"]:
+                    out.append([t, who, HEAL_COMPONENT, "healed for the ability's energy cost", True, None])
+                    break
+    return out
+
+
+def collect_component_events(decoder, ctx, energy=None):
+    """{events: {player: [{t, component, how, end?}]}, counts: {player: {component: n}}, sources}.
+    Five readings of "this component just fired", each exact in time:
+      cue    GameplayCue.Components.* on any player but you (DriftSparker, FrictionCapacitor);
+      effect the recorder's own ActiveGameplayEffects list: the effect a component applies when it fires;
+      spec   the effect class behind an effect-spec cue, any player;
+      tag    a short-lived component tag on any player;
+      health PowerConverter, recorder only: a health rise of about the ability's cost right after a cast.
+    When two sources report the same component of one player only the best one is kept (SOURCE_ORDER),
+    so nothing is counted twice. Passive components (a stat on your tank for the whole match) leave
+    no trace and are never listed. counts only add events marked counted, not a payoff after one."""
+    names = component_names(ctx.table)
+    seqs = detail._tag_sequences(decoder, ctx.state, ctx.table, ctx.name_of)
+    by_source = {"cue": _cue_events(decoder, ctx), "effect": _effect_events(decoder, ctx, names),
+                 "spec": _spec_events(decoder, ctx, names), "tag": _tag_events(seqs),
+                 "health": _heal_events(ctx, energy or {}, owned_components(ctx, seqs))}
+    best = {}
+    for rank, source in enumerate(SOURCE_ORDER):
+        for t, who, comp, how, counted, end in by_source[source]:
+            if counted:
+                best.setdefault((who, comp), rank)
+    events, counts = defaultdict(list), defaultdict(lambda: defaultdict(int))
+    sources = defaultdict(set)
+    for rank, source in enumerate(SOURCE_ORDER):
+        for t, who, comp, how, counted, end in by_source[source]:
+            if counted and best.get((who, comp), rank) != rank:
+                continue
+            stop = ctx.last(who)
+            if stop is not None and t > stop + 1:
+                continue
+            row = {"t": round(t, 2), "component": comp, "how": how}
+            if end is not None:
+                row["end"] = end
+            events[who].append(row)
+            sources[who].add(source)
+            if counted:
+                counts[who][comp] += 1
+    return {"events": {w: sorted(e, key=lambda r: (r["t"], r["component"]))[:MAX_EVENTS] for w, e in sorted(events.items())},
+            "counts": {w: dict(sorted(c.items())) for w, c in sorted(counts.items())},
+            "sources": {w: sorted(s) for w, s in sorted(sources.items())}}
+
+
+def merge_component_counts(cues, found):
+    """Add the new per-player counts to the cue summary's component_triggers without changing a
+    count the cues already have. cues is the telemetry's `cues` dict (changed in place)."""
+    if not found["counts"]:
+        return
+    merged = cues.setdefault("component_triggers", {})
+    for who, comps in found["counts"].items():
+        mine = merged.setdefault(who, {})
+        for comp, n in comps.items():
+            mine.setdefault(comp, n)
+
+
 # --- Driving state ----------------------------------------------------------------------------
 
 def loose_sequences(decoder, ctx):
@@ -565,7 +858,10 @@ def collect(decoder, state, match, table):
     shots = (match.get("telemetry") or {}).get("shots") or []
     for name, line in ammo.items():
         line["shots"] = sum(t["by"] == name for t in trails)
-    extra = {"energy": energy, "ammo": ammo, "build": collect_build(ctx), "cue_log": collect_cues(decoder, ctx),
+    components = collect_component_events(decoder, ctx, energy)
+    if isinstance((match.get("telemetry") or {}).get("cues"), dict):
+        merge_component_counts(match["telemetry"]["cues"], components)
+    extra = {"energy": energy, "ammo": ammo, "component_events": components["events"], "component_sources": components["sources"], "build": collect_build(ctx), "cue_log": collect_cues(decoder, ctx),
              "states": totals, "clock": collect_clock(state), "objectives": collect_objectives(decoder, state),
              "shots": merge_recorder_shots(shots, trails, ctx.recorder, aim_lookup(aim)), "recorder_shots": sum(t["by"] == ctx.recorder for t in trails)}
     series = {"energy": {n: _series_pct(e, n) for n, e in energy.items()},
