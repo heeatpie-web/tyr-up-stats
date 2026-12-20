@@ -898,10 +898,10 @@ export default async function match(id, navCtx) {
       impLine,
       s.outcomeNote].filter(Boolean);
   };
-  const hitZone3d = (imp, outcome) => {
+  const hitZone3d = (imp, outcome, tank) => {
     if (!imp) return null;
     const part = imp.trackHit ? 'lower' : imp.part;
-    const c = armorTank3d({ width: 190, height: 150, numbers: false, label: imp.label, hilite: part ? { part, zone: imp.zone } : null,
+    const c = armorTank3d({ tank, width: 190, height: 150, numbers: false, label: imp.label, hilite: part ? { part, zone: imp.zone } : null,
       dots: [], cells: [] });
     c.style.flex = 'none'; c.style.width = '190px'; c.title = `${imp.label} (${outcome === 'deflect' ? 'bounced' : 'penetrated'}). Drag to turn.`;
     return c;
@@ -968,7 +968,7 @@ export default async function match(id, navCtx) {
       el('button', { class: 'act ghost small', type: 'button', onclick: () => { view.focus = view.focus === pinned.tank.name ? null : pinned.tank.name; heatKey = null; render(); } }, view.focus === pinned.tank.name ? 'Unfollow' : 'Follow')) : null;
     popup.replaceChildren(
       el('div', { class: 'mv-pop-head' }, pinned.tank?.vid ? picture('vehicles', pinned.tank.vid, pinned.tank.tank) : null, el('span', { class: `mv-pop-badge ${pinned.kind} ${pinned.badge.toLowerCase()}` }, pinned.badge), el('b', {}, pinned.title), closeBtn),
-      pinned.shot?.impact ? el('div', { class: 'mv-pop-hz' }, (localStorage.getItem('tyr.hz2d') === '1' ? hitZoneSvg(pinned.shot.impact, pinned.shot.outcome) : hitZone3d(pinned.shot.impact, pinned.shot.outcome)), el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))))
+      pinned.shot?.impact ? el('div', { class: 'mv-pop-hz' }, (localStorage.getItem('tyr.hz2d') === '1' ? hitZoneSvg(pinned.shot.impact, pinned.shot.outcome) : hitZone3d(pinned.shot.impact, pinned.shot.outcome, PB.get(pinned.shot.targetTank)?.tank)), el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))))
         : el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))),
       ...(acts ? [acts] : []));
     popup.hidden = false;
@@ -1340,7 +1340,7 @@ export default async function match(id, navCtx) {
 
   // ---------- Sub-tabs ----------
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const TABS = [['map', 'Map'], ['summary', 'Summary'], ['board', 'Scoreboard and loadouts'], ['spot', 'Spotting and shots'], ['adv', 'Advanced']];
+  const TABS = [['map', 'Map'], ['armor', 'Armor'], ['summary', 'Summary'], ['board', 'Scoreboard and loadouts'], ['spot', 'Spotting and shots'], ['adv', 'Advanced']];
   const panels = {}, builders = {};
   const cardGrid = (...kids) => el('div', { class: 'mv-grid' }, kids.flat().filter(Boolean));
   const showOnMap = (layer, t) => { activate('map'); view.layer = layer; now = clamp(t, 0, end); heatKey = null; remember(); redrawControls(); updateZoomUI(); render(); canvas.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' }); };
@@ -1351,6 +1351,7 @@ export default async function match(id, navCtx) {
       { head: 'Lost', num: true, cell: f => f.lost }, { head: 'Killed', num: true, cell: f => f.killed }, { head: 'Taken', num: true, cell: f => num(f.taken) }, { head: 'Dealt', num: true, cell: f => num(f.dealt) }],
     r.fights, { dense: true, open: f => showOnMap('fights', f.end) })) : null;
   builders.map = () => [viewer];
+  builders.armor = () => [cardGrid(armorCard(shots, me, P))];
   builders.summary = () => [narrativeCard(m.narrative, m, me, jump),
     cardGrid(adviceCard(r.advice), m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'mv-wide mv-tips' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
@@ -1807,8 +1808,14 @@ function verticalCard(P, hits, elev, me, orientAt, jump) {
     note('Toggle "Depth map" on the replay viewer to shade terrain elevation directly from tank positions driven in this match. Negative Δz means firing uphill; positive means firing downhill.'));
 }
 
+function armorCard(shots, me, P) {
+  if (!shots.some(s => s.impact)) return card({ eyebrow: 'Armor', title: 'Where shots landed', cls: 'mv-wide' }, el('p', { class: 'few' }, 'No shells with a placed impact in this match.'));
+  return card({ eyebrow: 'Armor · estimated plates', title: 'Where shots landed', cls: 'mv-wide',
+    summary: 'The real armour model of the tank that was shot, shaded by plate thickness (mm). Pick whose shots and which tank, drag to turn it, and use the corner button for full screen.' }, matchArmor3d(shots, me, P));
+}
 // 3D armor model for this match: every placed shell as a dot on its plate, shaded by count. Drag to turn it.
-function matchArmor3d(shots, me) {
+function matchArmor3d(shots, me, P) {
+  const tankOf = name => P.find(p => p.name === name)?.tank ?? null;
   const sets = [['all', 'Everyone', () => true], ['onme', 'Shots on you', s => me && s.targetTank === me.name], ['byme', 'Your shots', s => me && s.by === me.name]];
   let pick = me ? 'onme' : 'all', tank = null;
   const holder = el('div', { class: 'mv-armor3d' });
@@ -1817,7 +1824,7 @@ function matchArmor3d(shots, me) {
     const all = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
     const counts = new Map(); for (const s of all) counts.set(s.targetTank, (counts.get(s.targetTank) ?? 0) + 1);
     const tanks = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
-    if (!tanks.includes(tank)) tank = tanks.includes(me?.tank) && pick !== 'byme' ? me.tank : tanks[0] ?? null;
+    if (!tanks.includes(tank)) tank = tanks.includes(me?.name) && pick !== 'byme' ? me.name : tanks[0] ?? null;
     const mine = all.filter(s => s.targetTank === tank);
     const cells = new Map(), dots = [];
     for (const s of mine) {
@@ -1828,8 +1835,8 @@ function matchArmor3d(shots, me) {
     }
     holder.replaceChildren(
       el('div', { class: 'armor-controls' }, segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true }),
-        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t} · ${counts.get(t)} shells`))) : null),
-      mine.length ? armorTank3d({ tank, cells: [...cells.values()], dots, label: tank, width: 460, height: 340 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
+        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t === me?.name ? 'You' : t} (${tankOf(t) ?? '?'}) · ${counts.get(t)} shells`))) : null),
+      mine.length ? armorTank3d({ tank: tankOf(tank), cells: [...cells.values()], dots, label: tankOf(tank) ?? tank, width: 640, height: 440 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
       el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: 'background:#f87171' }), 'penetrated'), el('span', {}, el('i', { style: 'background:#fbbf24' }), 'bounced'),
         el('span', { class: 'dim' }, 'The tank is its real armour mesh, shaded by plate value. Dots sit on the plate the shell was estimated to hit, not the exact spot.')));
   };
@@ -1878,7 +1885,6 @@ function shotsCard(P, shots, me) {
       { head: 'Incoming deflected', num: true, cell: x => num(x.inDeflected) },
       { head: 'Incoming missed near', num: true, cell: x => num(x.inMissed) },
     ], rows, { mark: x => x.p.me, dense: true }),
-    zoneRows.length ? matchArmor3d(shots, me) : null,
     zoneRows.length ? [
       el('div', { class: 'eyebrow sub' }, 'Where shots hit vs. bounced (by armor panel: 3D impact height + turret/hull angle + track cues)'),
       table([

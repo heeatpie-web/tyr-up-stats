@@ -237,5 +237,21 @@ export function armorTank3d({ tank = null, cells = [], dots = [], mode = 'imp', 
   const paint = () => mesh ? drawMesh() : draw();
   paint();
   loadModel(tank).then(m => { if (m) { mesh = m; paint(); } });
-  return canvas;
+  // Full screen: the wrapper goes full screen and the picture is redrawn at the screen's size.
+  const box = document.createElement('div'), home = { width, height };
+  box.style.cssText = 'position:relative;display:inline-block;max-width:100%;background:var(--surface,#0b1220)';
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.textContent = '⛶'; btn.title = 'Full screen (Esc to leave)'; btn.setAttribute('aria-label', 'Full screen');
+  btn.style.cssText = 'position:absolute;top:6px;right:6px;border:1px solid var(--line,#334155);background:rgba(15,23,42,.75);color:#fff;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:16px';
+  btn.onclick = () => document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen?.();
+  const fit = () => {
+    const full = document.fullscreenElement === box;
+    width = full ? screen.width : home.width; height = full ? screen.height : home.height;
+    canvas.width = width * dpr; canvas.height = height * dpr;
+    canvas.style.maxWidth = full ? 'none' : `${home.width}px`; canvas.style.width = full ? '100vw' : '100%'; canvas.style.height = full ? '100vh' : 'auto';
+    paint();
+  };
+  box.addEventListener('fullscreenchange', fit);
+  box.append(canvas, btn);
+  return box;
 }
