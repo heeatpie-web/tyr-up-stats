@@ -17,7 +17,7 @@ const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'icon.ico');
 const UPDATE_EVERY = 4 * 60 * 60 * 1000;
 // A loadout can't change mid-match, so one good read every few minutes is plenty.
-const HUD_LOOK = 30 * 1000, HUD_REST = 4 * 60 * 1000, HUD_IDLE = 2 * 60 * 1000;
+const HUD_LOOK = 45 * 1000, HUD_REST = 6 * 60 * 1000, HUD_IDLE = 2 * 60 * 1000;
 const DEFAULTS = { startWithWindows: false, keepRunning: true, autoUpdate: true, pickUpBuilds: true, readHud: true, dataDir: null, trayNoticeShown: false };
 
 let window, tray, backend, port, token, quitting = false, restarts = 0;
@@ -279,7 +279,7 @@ async function captureTyr() {
 // the log says that page is open, look every few seconds (you may scroll), read its
 // text with PaddleOCR (Windows' own OCR as a fallback) and send the lines to the backend, which ties rows to
 // matches (battles_ocr.py). Only text leaves this function; the picture isn't kept.
-const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 3000, BATTLES_MOST = 40;
+const BATTLES_SCREEN = /^WBP_BattleHistory_C/, BATTLES_EVERY = 6000, BATTLES_MOST = 20;
 const OCR_SCRIPT = fs.readFileSync(path.join(__dirname, 'ocr.ps1'), 'utf8');
 let battlesLooks = 0, battlesLast = null, battlesBusy = false, battlesUntil = 0;
 // The page's refresh button opens a minute in which the Battles page is read even if the

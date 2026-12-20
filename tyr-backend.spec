@@ -8,6 +8,10 @@ files = [("tyr_tracker/web", "tyr_tracker/web"), ("vendor/community", "vendor/co
          (str(data / "LICENSE"), str(data)), (str(data / "README.md"), str(data))]
 files += [(str(data / "assets/images" / kind), str(data / "assets/images" / kind))
           for kind in ("components", "talents", "ammo", "maps/minimap")]
+# The armour meshes the Armor page draws (<code>.glb and <code>-armor.json only, not the large visual models).
+vehicles = data / "assets/models/vehicles"
+files += [(str(f), str(vehicles)) for f in sorted(vehicles.glob("*-armor.json"))]
+files += [(str(f), str(vehicles)) for f in sorted(vehicles.glob("*.glb")) if "-" not in f.stem]
 
 a = Analysis(["backend.py"], pathex=[".", "vendor"], datas=files, hiddenimports=["tyr_replay.decode"], excludes=["tkinter", "numpy", "PIL", "cv2"])
 pyz = PYZ(a.pure)

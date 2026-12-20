@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, abilities, analytics, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
+from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -188,6 +188,8 @@ def answer(store, path, query, saved=None):
         return analytics.activations(store.db, me)
     if path == "/api/shots-analytics":
         return shots.cross_summary(store.db, me)
+    if path == "/api/armor-model":
+        return armormodel.model(first("tank"))
     if path == "/api/armor":
         return shots.armor_summary(store.db, me)
     if path == "/api/ability-impact":

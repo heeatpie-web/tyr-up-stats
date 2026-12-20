@@ -128,7 +128,7 @@ function mapCard(data, redraw) {
     summary: `${sel.tank}, ${sel.persp === 'fired' ? 'the tank your shells hit' : sel.persp === 'taken' ? 'the tank you drove' : 'every shell at this tank'}: ${plural(entry.n, 'shell')} (n=${entry.n}). A penetration means the shell did damage; a bounce means it was stopped without damage.` },
     head,
     el('div', { class: 'armor-body' },
-      el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ cells: entry.cells, mode: sel.shade, label: sel.tank, width: 420, height: 330 }) : tankSvg(entry, sel.shade, sel.tank),
+      el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ tank: sel.tank, cells: entry.cells, mode: sel.shade, label: sel.tank, width: 420, height: 330 }) : tankSvg(entry, sel.shade, sel.tank),
         el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 14%, var(--surface))` }), 'few'),
           el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 84%, var(--surface))` }), 'most'),
           el('span', { class: 'dim' }, sel.shade === 'imp' ? 'Number = shells in that zone' : `Number = ${sel.shade === 'hit' ? 'penetrations' : 'bounces'}`))),

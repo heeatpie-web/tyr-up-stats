@@ -1789,10 +1789,15 @@ function verticalCard(P, hits, elev, me, orientAt, jump) {
 // 3D armor model for this match: every placed shell as a dot on its plate, shaded by count. Drag to turn it.
 function matchArmor3d(shots, me) {
   const sets = [['all', 'Everyone', () => true], ['onme', 'Shots on you', s => me && s.targetTank === me.name], ['byme', 'Your shots', s => me && s.by === me.name]];
-  let pick = me ? 'onme' : 'all';
+  let pick = me ? 'onme' : 'all', tank = null;
   const holder = el('div', { class: 'mv-armor3d' });
   const draw = () => {
-    const f = sets.find(x => x[0] === pick)[2], mine = shots.filter(s => s.impact && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
+    const f = sets.find(x => x[0] === pick)[2];
+    const all = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
+    const counts = new Map(); for (const s of all) counts.set(s.targetTank, (counts.get(s.targetTank) ?? 0) + 1);
+    const tanks = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
+    if (!tanks.includes(tank)) tank = tanks.includes(me?.tank) && pick !== 'byme' ? me.tank : tanks[0] ?? null;
+    const mine = all.filter(s => s.targetTank === tank);
     const cells = new Map(), dots = [];
     for (const s of mine) {
       const part = s.impact.trackHit ? 'lower' : s.impact.part, k = `${part}|${s.impact.zone}`;
@@ -1801,10 +1806,11 @@ function matchArmor3d(shots, me) {
       dots.push({ part, zone: s.impact.zone, outcome: s.outcome });
     }
     holder.replaceChildren(
-      el('div', { class: 'armor-controls' }, segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true })),
-      mine.length ? armorTank3d({ cells: [...cells.values()], dots, label: 'this match', width: 420, height: 320 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
+      el('div', { class: 'armor-controls' }, segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true }),
+        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t} · ${counts.get(t)} shells`))) : null),
+      mine.length ? armorTank3d({ tank, cells: [...cells.values()], dots, label: tank, width: 460, height: 340 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
       el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: 'background:#f87171' }), 'penetrated'), el('span', {}, el('i', { style: 'background:#fbbf24' }), 'bounced'),
-        el('span', { class: 'dim' }, 'Dots sit on the plate the shell was estimated to hit, not the exact spot.')));
+        el('span', { class: 'dim' }, 'The tank is its real armour mesh, shaded by plate value. Dots sit on the plate the shell was estimated to hit, not the exact spot.')));
   };
   draw();
   return holder;
