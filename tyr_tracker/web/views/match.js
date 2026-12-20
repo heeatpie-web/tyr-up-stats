@@ -717,6 +717,7 @@ export default async function match(id, navCtx) {
   function drawTanks(g, v, t) {
     const labelFont = Math.max(10.5, Math.min(12, v.w / 72)), sk = clamp(v.w / 900, 0.9, 1.35), drawn = [], sScale = Math.min(1.45, 0.96 + ((v.z ?? 1) - 1) * 0.12);
     for (const p of P) {
+      if (view.hidden.has(p.name)) continue;
       const c = color(p);
       if (p.died != null && t >= p.died) {
         // A burnt-out wreck stays where the tank died: a dark hull, an X in the team colour, an ember and a thread of smoke.
@@ -724,6 +725,13 @@ export default async function match(id, navCtx) {
         const [x, y] = v.at(at.x, at.y), size = (p.me ? 7.8 : 6.4) * sk, ori = orientAt(p, p.died - 0.05) ?? orientAt(p, p.died);
         g.globalAlpha = .92; if (ori) drawTankBody(g, p, x, y, { hull: ori.hull, turret: null, z: null, pitch: null }, size, sScale, '#2b2724', false, true); else dot(g, x, y, size, '#2b2724');
         g.globalAlpha = 1; cross(g, x, y, (p.me ? 6 : 4.5) * sk, c);
+        const since = t - p.died;   // the elimination: two expanding rings and a tag for a few seconds, so a kill can't be missed
+        if (since >= 0 && since < 3.2) {
+          const k = since / 3.2, killer = p.death?.killer ? (PB.get(p.death.killer)?.tank ?? p.death.killer) : null;
+          ring(g, x, y, 8 + k * 46, '#f87171', 2.4, (1 - k) * .9); ring(g, x, y, 5 + k * 26, '#fff', 1.6, (1 - k) * .8);
+          font(g, Math.max(10.5, labelFont), 800); g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fecaca'; g.globalAlpha = Math.min(1, (1 - k) * 2);
+          const tag = `ELIMINATED${killer ? ` · ${killer}` : ''}`; g.strokeText(tag, x, y - size - 12 - k * 8); g.fillText(tag, x, y - size - 12 - k * 8); g.globalAlpha = 1; g.textAlign = 'left';
+        }
         const fl = .5 + .5 * Math.sin(t * 7 + p.name.length); g.fillStyle = `rgba(251,146,60,${(.4 + .5 * fl).toFixed(2)})`; g.beginPath(); g.arc(x + size * .3, y - size * .25, 1.3 + fl, 0, 7); g.fill();
         for (let n = 0; n < 3; n++) { const ph = (t * .3 + n / 3) % 1; g.fillStyle = `rgba(60,60,64,${(.32 * (1 - ph)).toFixed(3)})`; g.beginPath(); g.arc(x + 3 + ph * 7 + n, y - size * .6 - ph * 15, 2 + ph * 4.5, 0, 7); g.fill(); }
         mark({ px: x, py: y, tank: p }); continue;

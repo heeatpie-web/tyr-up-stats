@@ -140,6 +140,32 @@ def teammates(db, me, only=None):
     return sorted(people, key=lambda p: (-p["score"], -p["games"], p["name"].lower()))
 
 
+def opponents(db, me, only=None):
+    """Players on the other team, kept apart from teammates: your record when each is against you,
+    and how often you and they killed each other. The same person can be in both lists."""
+    rows = db.execute(
+        "SELECT m.match_id, o.steam_id, o.name, o.tank, w.winner = p.team AS won FROM match_players p"
+        " JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
+        " JOIN match_players o ON o.match_id = p.match_id AND o.team != p.team"
+        " WHERE p.steam_id = ? AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND o.steam_id IS NOT NULL"
+        " ORDER BY m.started_at DESC", (me,)).fetchall()
+    rows = [r for r in rows if only is None or r["match_id"] in only]
+    kills = db.execute(
+        "SELECT d.match_id, v.steam_id AS vic, k.steam_id AS kil FROM deaths d"
+        " JOIN match_players v ON v.match_id = d.match_id AND v.name = d.victim"
+        " JOIN match_players k ON k.match_id = d.match_id AND k.name = d.killer"
+        " WHERE (v.steam_id = :me OR k.steam_id = :me) AND v.name != k.name", {"me": me}).fetchall()
+    kills = [k for k in kills if only is None or k["match_id"] in only]
+    out = []
+    for g in _group(rows, "steam_id").values():
+        sid = g[0]["steam_id"]
+        tanks_seen = sorted({r["tank"] for r in g if r["tank"]})
+        out.append({"name": g[0]["name"], "tanks": [tanks.display_name(t) or t for t in tanks_seen][:4],
+                    "you_killed": sum(k["kil"] == me and k["vic"] == sid for k in kills),
+                    "killed_you": sum(k["vic"] == me and k["kil"] == sid for k in kills), **ranged([r["won"] for r in g])})
+    return sorted(out, key=lambda p: (-p["games"], p["score"], p["name"].lower()))
+
+
 def builds(db, tank, min_games=MIN_SUGGEST):
     """Parts used on one tank by every player in the saved matches."""
     rows = db.execute(
@@ -535,7 +561,7 @@ def overview(db, me, days=None, tank=None, map_name=None, every=None):
     choices = {t for t in gamedata.catalog()["tanks"]} | {r[0] for r in db.execute(
         "SELECT DISTINCT tank FROM match_players WHERE tank IS NOT NULL")}
     return {"total": summarise(games), "games": games, "tanks": table("tank"), "maps": table("map"),
-            "teammates": teammates(db, me, only), "against": against(db, me, only), "days": by_day(games),
+            "teammates": teammates(db, me, only), "opponents": opponents(db, me, only), "against": against(db, me, only), "days": by_day(games),
             "death_maps": maps, "played_tanks": sorted({(g["tank"], g["tank_name"]) for g in every if g["tank"]}, key=lambda t: t[1]),
             "played_maps": sorted({g["map"] for g in every if g["map"]}), "every": len(every),
             "all_tanks": sorted(({"key": t, "name": tanks.display_name(t)} for t in choices), key=lambda t: t["name"])}
