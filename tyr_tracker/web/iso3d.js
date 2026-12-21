@@ -381,8 +381,39 @@ function bodyOutline(sh, f) {
 }
 
 // ---------- One frame ----------
+// Real 3D GLB mesh cache: splits each prepared armor mesh into hull+tracks vs turret triangles once.
+const splitMeshCache = new WeakMap();
+function getSplitMesh(M, sh) {
+  let cached = splitMeshCache.get(M);
+  if (cached) return cached;
+  const n = M.P.length / 3;
+  let minUp = Infinity, txSum = 0, txCnt = 0;
+  for (let i = 0; i < n; i++) if (M.P[i * 3 + 2] < minUp) minUp = M.P[i * 3 + 2];
+  // Compute turret pivot forward coordinate (matches sil.tx relative to mesh center).
+  const body = [], turret = [];
+  for (let t = 0; t < M.T; t++) {
+    if (M.part[t] === 1) {
+      turret.push(t);
+      const a = M.tri[t * 3], b = M.tri[t * 3 + 1], c = M.tri[t * 3 + 2];
+      txSum += (M.P[a * 3 + 1] + M.P[b * 3 + 1] + M.P[c * 3 + 1]) / 3;
+      txCnt++;
+    } else {
+      body.push(t);
+    }
+  }
+  const turPivotFwd = txCnt ? txSum / txCnt : (sh?.tx ?? 0);
+  // Precompute rotated vertex coordinates relative to the turret pivot for turret triangles.
+  cached = {
+    M, minUp, turPivotFwd,
+    bodyTris: Uint32Array.from(body),
+    turretTris: Uint32Array.from(turret),
+  };
+  splitMeshCache.set(M, cached);
+  return cached;
+}
+
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -445,10 +476,12 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   // One tank or wreck. Returns where it sits on screen so the ground in front of it can be put back.
   const drawTank = tk => {
     const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass, silhouettes);
-    const gz = sampleZ(here.x, here.y), air = !wreck && ori?.z != null && ori.z - gz > 3.5, tz = air ? ori.z : gz;
-    const k = clamp(19 / (((sh.L1 - sh.L0) * 100) * baseScale), 0.9, 3.8), f = 100 * k, Hm = m => m * k / zScale;
-    const hull = ((ori?.hull ?? 0) * Math.PI) / 180, hc = Math.cos(hull), hs = Math.sin(hull);
     const jetWin = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
+    // Keep ground tanks anchored flush on the terrain; only flying Ikarus (jet form) lifts off the ground.
+    const gz = sampleZ(here.x, here.y), air = jet && ori?.z != null && ori.z > gz + 1.5, tz = air ? ori.z : gz;
+    // Uniform world-relative scale (7.6 m reference length) so Light/Medium/Heavy tanks keep their real relative sizes!
+    const k = clamp(22 / (760 * baseScale), 0.95, 3.4), f = 100 * k, Hm = m => m * k / zScale;
+    const hull = ((ori?.hull ?? 0) * Math.PI) / 180, hc = Math.cos(hull), hs = Math.sin(hull);
     const cloakWin = !wreck ? windowAt(p.wins, t, 'cloak', 0.6) : null;
     let alpha = 1;
     if (cloakWin) alpha = t < cloakWin.tForm ? lerp(1, 0.38, clamp((t - cloakWin.t0) / Math.max(0.3, cloakWin.tForm - cloakWin.t0), 0, 1)) : t <= cloakWin.t1 ? 0.38 + 0.08 * Math.sin(t * 9) : lerp(0.38, 1, clamp((t - cloakWin.t1) / 0.6, 0, 1));
@@ -481,35 +514,100 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       prism(here.x, here.y, hull, fin, tz + Hm(0.9), tz + Hm(1.9), rgb, 1.0);
       const nose = proj(here.x + hc * 3.6 * f, here.y + hs * 3.6 * f, tz + Hm(0.6)); g.fillStyle = 'rgba(255,255,255,.9)'; g.beginPath(); g.arc(nose[0], nose[1], 1.8, 0, TAU); g.fill();
     } else {
-      const body = bodyOutline(sh, f), trackW = sh.W * f * 0.3, hb = wreck ? 0.12 : 0.18;
-      const ride = sh.hover ? Hm(0.5) : 0;
-      // Tracks (or a hover skirt), far side first, then the hull, then the near side.
-      const side = s => { const y0 = s * sh.W * f, y1 = s * (sh.W * f - trackW); return [[sh.L1 * f * 0.9, y0], [sh.L1 * f * 0.9, y1], [sh.L0 * f * 0.92, y1], [sh.L0 * f * 0.92, y0]]; };
-      const sideDepth = s => proj(here.x - hs * s * sh.W * f, here.y + hc * s * sh.W * f, tz)[2];
-      const farS = sideDepth(1) < sideDepth(-1) ? 1 : -1, tcol = wreck ? [30, 28, 27] : TRACK;
-      if (sh.hover) { prism(here.x, here.y, hull, body.map(([a, b]) => [a * 0.9, b * 0.9]), tz, tz + Hm(0.5), [30, 36, 44], 1.0); if (!wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); } }
-      else prism(here.x, here.y, hull, side(farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
-      prism(here.x, here.y, hull, body, tz + (sh.hover ? ride : Hm(sh.H * 0.2)), tz + Hm(sh.H), rgb, 1.08);
-      if (!sh.hover) prism(here.x, here.y, hull, side(-farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
-      // A bright wedge on the nose, so the heading reads at a glance.
-      if (!wreck) { const nose = [[sh.L1 * f * 0.96, 0], [sh.L1 * f * 0.55, -sh.W * f * 0.28], [sh.L1 * f * 0.55, sh.W * f * 0.28]]; g.fillStyle = 'rgba(255,255,255,.82)'; g.beginPath(); nose.forEach(([lx, ly], i) => { const q = proj(here.x + lx * hc - ly * hs, here.y + lx * hs + ly * hc, tz + Hm(sh.H) + 0.02); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); g.closePath(); g.fill(); }
-      if (sh.kind === 'shield' && !wreck) prism(here.x, here.y, hull, [[sh.L1 * f * 1.06, -sh.W * f * 0.78], [sh.L1 * f * 1.06, sh.W * f * 0.78], [sh.L1 * f * 0.94, sh.W * f * 0.78], [sh.L1 * f * 0.94, -sh.W * f * 0.78]], tz, tz + Hm(sh.H * 1.2), [186, 182, 176], 1.0);
-      // Turret and gun. A wreck's turret hangs crooked with its gun dropped.
+      const mesh = meshes?.get(p.code) ?? meshes?.get(p.tank) ?? null;
       const turDeg = wreck ? (ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40 : (sh.tl ? (ori?.turret ?? ori?.hull ?? 0) : (ori?.hull ?? 0));
       const turRad = turDeg * Math.PI / 180, raise = !wreck && windowAt(p.wins, t, 'raise') ? Hm(1.1) * clamp((t - windowAt(p.wins, t, 'raise').t0) / 1.2, 0, 1) : 0;
       const pitch = wreck ? -0.5 : ((ori?.pitch ?? 0) * Math.PI) / 180;
       const tcx = here.x + hc * sh.tx * f + (wreck ? -hs * sh.W * f * 0.25 : 0), tcy = here.y + hs * sh.tx * f + (wreck ? hc * sh.W * f * 0.25 : 0);
-      const tOutline = sh.turretPoly ? sh.turretPoly.map(([x, z]) => [x * f, z * f]) : sh.tl ? Array.from({ length: 8 }, (_, i) => { const a = i / 8 * TAU; return [Math.cos(a) * sh.tl * f, Math.sin(a) * sh.tw * f]; }) : null;
       const tz0 = tz + Hm(sh.H) + raise - (wreck ? Hm(0.25) : 0), tz1 = tz + Hm(Math.max(sh.th, sh.H + 0.3)) + raise - (wreck ? Hm(0.25) : 0);
       const barrelLen = Math.max(1, sh.gl) * f, bz0 = tz + Hm(sh.gy) + raise - (wreck ? Hm(0.4) : 0);
       const bx0 = sh.tl ? tcx : here.x + hc * sh.tx * f, by0 = sh.tl ? tcy : here.y + hs * sh.tx * f;
       const bx1 = bx0 + Math.cos(turRad) * Math.cos(pitch) * barrelLen, by1 = by0 + Math.sin(turRad) * Math.cos(pitch) * barrelLen, bz1 = bz0 + Hm(Math.sin(pitch) * sh.gl);
       const b0 = proj(bx0, by0, bz0), b1 = proj(bx1, by1, bz1), barrelBehind = b1[2] < b0[2], bw = clamp(0.55 * f * baseScale * (sh.fat ?? 1), 2, 6);
       const drawBarrel = () => { g.lineCap = 'round'; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = bw + 2; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.strokeStyle = wreck ? '#4a4540' : '#e8eef0'; g.lineWidth = bw; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.lineCap = 'butt'; };
-      if (raise > 0) { g.strokeStyle = 'rgba(30,30,34,.85)'; g.lineWidth = 1.4; for (const s of [-1, 1]) { const a = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz + Hm(sh.H)), b = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz0); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); } }
-      if (barrelBehind) drawBarrel();
-      if (tOutline) prism(tcx, tcy, turRad, tOutline, tz0, tz1, rgb, 1.18);
-      if (!barrelBehind) drawBarrel();
+
+      if (mesh && !interacting) {
+        const S = getSplitMesh(mesh, sh), M = S.M, nv = M.P.length / 3;
+        const tcol = wreck ? [30, 28, 27] : TRACK;
+        const camSinY = V.sinY, camCosY = V.cosY, camSinT = V.sinT, camCosT = V.cosT;
+        // View-space camera forward vector (points toward viewer): [sinY*cosT, cosY*cosT, sinT]?
+        // proj(dx, dy, dz) -> depth = ry = dx*sinY + dy*cosY, screenY = ry*sinT - dz*cosT
+        // So viewer direction in world (x east, y south, z up) is: (+sinY*cosT, +cosY*cosT, +sinT)
+        // Wait: ry increases toward viewer (+sinY, +cosY), and screenY decreases as dz increases; use dot with (sinY, cosY, 0.85) for clean cull!
+        const renderPart = (triList, oxW, oyW, rad, pivotFwd, zLift, rgbBoost) => {
+          if (!triList.length) return;
+          const cr = Math.cos(rad), sr = Math.sin(rad);
+          const SX = new Float32Array(nv), SY = new Float32Array(nv), SD = new Float32Array(nv);
+          const seen = new Uint8Array(nv);
+          const xformV = i => {
+            if (seen[i]) return;
+            seen[i] = 1;
+            const right = M.P[i * 3] * f;
+            const fwd = (M.P[i * 3 + 1] - pivotFwd) * f;
+            const up = (M.P[i * 3 + 2] - S.minUp) * k / zScale + zLift;
+            const wx = oxW + fwd * cr - right * sr;
+            const wy = oyW + fwd * sr + right * cr;
+            const p3 = proj(wx, wy, tz + up);
+            SX[i] = p3[0]; SY[i] = p3[1]; SD[i] = p3[2];
+          };
+          const vis = [], minArea = cam.zoom > 3 ? 0.12 : 0.45;
+          for (let q = 0; q < triList.length; q++) {
+            const ti = triList[q], a = M.tri[ti * 3], b = M.tri[ti * 3 + 1], c = M.tri[ti * 3 + 2];
+            // Transform normal from local (right, fwd, up) -> world (wx, wy, wz) -> view check.
+            const nr = M.N[ti * 3], nf = M.N[ti * 3 + 1], nu = M.N[ti * 3 + 2];
+            const nwx = nf * cr - nr * sr, nwy = nf * sr + nr * cr, nwz = nu;
+            // Camera look vector points toward viewer (dx*sinY + dy*cosY, tilted up by cosT/sinT).
+            const nRy = nwx * camSinY + nwy * camCosY;
+            const vnZ = nRy * camCosT + nwz * camSinT;
+            if (vnZ <= -0.08) continue;   // backface cull
+            xformV(a); xformV(b); xformV(c);
+            const area = Math.abs((SX[b] - SX[a]) * (SY[c] - SY[a]) - (SX[c] - SX[a]) * (SY[b] - SY[a]));
+            if (area < minArea) continue;
+            const depth = (SD[a] + SD[b] + SD[c]) / 3 + (nwz * 0.6);
+            const lit = clamp(0.46 + 0.62 * (nwx * LIGHT[0] + nwy * LIGHT[1] + nwz * LIGHT[2]), 0.34, 1.24) * rgbBoost;
+            vis.push([depth, ti, a, b, c, lit]);
+          }
+          vis.sort((x, y) => x[0] - y[0]);
+          for (let q = 0; q < vis.length; q++) {
+            const [, ti, a, b, c, lit] = vis[q];
+            const baseCol = M.part[ti] === 2 ? tcol : rgb;
+            const colCss = shade(baseCol, lit);
+            g.fillStyle = colCss; g.strokeStyle = colCss; g.lineWidth = 0.55;
+            g.beginPath(); g.moveTo(SX[a], SY[a]); g.lineTo(SX[b], SY[b]); g.lineTo(SX[c], SY[c]); g.closePath();
+            g.fill(); g.stroke();
+          }
+        };
+        if (sh.hover && !wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); }
+        renderPart(S.bodyTris, here.x, here.y, hull, 0, 0, 1.0);
+        if (raise > 0) { g.strokeStyle = 'rgba(30,30,34,.85)'; g.lineWidth = 1.4; for (const s of [-1, 1]) { const a = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz + Hm(sh.H)), b = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz0); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); } }
+        if (barrelBehind) drawBarrel();
+        if (S.turretTris.length) {
+          const turOx = here.x + hc * S.turPivotFwd * f + (wreck ? -hs * sh.W * f * 0.2 : 0);
+          const turOy = here.y + hs * S.turPivotFwd * f + (wreck ? hc * sh.W * f * 0.2 : 0);
+          renderPart(S.turretTris, turOx, turOy, turRad, S.turPivotFwd, raise - (wreck ? Hm(0.2) : 0), 1.08);
+        }
+        if (!barrelBehind) drawBarrel();
+      } else {
+        const body = bodyOutline(sh, f), trackW = sh.W * f * 0.3;
+        const ride = sh.hover ? Hm(0.5) : 0;
+        const side = s => { const y0 = s * sh.W * f, y1 = s * (sh.W * f - trackW); return [[sh.L1 * f * 0.9, y0], [sh.L1 * f * 0.9, y1], [sh.L0 * f * 0.92, y1], [sh.L0 * f * 0.92, y0]]; };
+        const sideDepth = s => proj(here.x - hs * s * sh.W * f, here.y + hc * s * sh.W * f, tz)[2];
+        const farS = sideDepth(1) < sideDepth(-1) ? 1 : -1, tcol = wreck ? [30, 28, 27] : TRACK;
+        if (sh.hover) { prism(here.x, here.y, hull, body.map(([a, b]) => [a * 0.9, b * 0.9]), tz, tz + Hm(0.5), [30, 36, 44], 1.0); if (!wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); } }
+        else prism(here.x, here.y, hull, side(farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
+        prism(here.x, here.y, hull, body, tz + (sh.hover ? ride : Hm(sh.H * 0.2)), tz + Hm(sh.H), rgb, 1.08);
+        if (!sh.hover) prism(here.x, here.y, hull, side(-farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
+        if (!wreck) { const nose = [[sh.L1 * f * 0.96, 0], [sh.L1 * f * 0.55, -sh.W * f * 0.28], [sh.L1 * f * 0.55, sh.W * f * 0.28]]; g.fillStyle = 'rgba(255,255,255,.82)'; g.beginPath(); nose.forEach(([lx, ly], i) => { const q = proj(here.x + lx * hc - ly * hs, here.y + lx * hs + ly * hc, tz + Hm(sh.H) + 0.02); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); g.closePath(); g.fill(); }
+        if (sh.kind === 'shield' && !wreck) prism(here.x, here.y, hull, [[sh.L1 * f * 1.06, -sh.W * f * 0.78], [sh.L1 * f * 1.06, sh.W * f * 0.78], [sh.L1 * f * 0.94, sh.W * f * 0.78], [sh.L1 * f * 0.94, -sh.W * f * 0.78]], tz, tz + Hm(sh.H * 1.2), [186, 182, 176], 1.0);
+        const tOutline = sh.turretPoly ? sh.turretPoly.map(([x, z]) => [x * f, z * f]) : sh.tl ? Array.from({ length: 8 }, (_, i) => { const a = i / 8 * TAU; return [Math.cos(a) * sh.tl * f, Math.sin(a) * sh.tw * f]; }) : null;
+        if (raise > 0) { g.strokeStyle = 'rgba(30,30,34,.85)'; g.lineWidth = 1.4; for (const s of [-1, 1]) { const a = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz + Hm(sh.H)), b = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz0); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); } }
+        if (barrelBehind) drawBarrel();
+        if (tOutline) prism(tcx, tcy, turRad, tOutline, tz0, tz1, rgb, 1.18);
+        if (!barrelBehind) drawBarrel();
+      }
+      // Subtle nose dot on real meshes too so heading pops at a glance.
+      if (mesh && !wreck) { const noseP = proj(here.x + hc * sh.L1 * f * 0.9, here.y + hs * sh.L1 * f * 0.9, tz + Hm(sh.H * 0.7)); g.fillStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(noseP[0], noseP[1], 1.6, 0, TAU); g.fill(); }
+      const tOutline = true;
       // A few signature touches, so the models do not all read the same.
       if (!wreck && tOutline) {
         const topP = proj(tcx, tcy, tz1);

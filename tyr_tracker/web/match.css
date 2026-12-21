@@ -277,8 +277,8 @@ main[data-view="match"] .mv-mtick.good { background: #4ade80; }
 main[data-view="match"] .mv-mtick.bad { background: #f87171; }
 main[data-view="match"] .mv-mtick:hover { transform: translateX(-50%) scale(1.6); }
 
-main[data-view="match"] .mv-acam { position: absolute; top: 10px; right: 10px; z-index: 7; width: 236px; padding: 8px; border-radius: 11px; border: 1px solid var(--hair); background: color-mix(in srgb, var(--surface), #060a0e 22%); box-shadow: 0 12px 30px rgba(0,0,0,.62); backdrop-filter: blur(8px); }
-main[data-view="match"] .mv-acam[hidden] { display: none; }
+main[data-view="match"] .mv-acam { position: absolute; top: 10px; right: 10px; z-index: 7; width: 236px; padding: 8px; border-radius: 11px; border: 1px solid var(--hair); background: color-mix(in srgb, var(--surface), #060a0e 22%); box-shadow: 0 12px 30px rgba(0,0,0,.62); backdrop-filter: blur(8px); opacity: 0; transform: translateY(-6px) scale(0.98); pointer-events: none; transition: opacity .26s ease, transform .26s ease; }
+main[data-view="match"] .mv-acam.is-open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
 main[data-view="match"] .mv-acam-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: var(--t2); }
 main[data-view="match"] .mv-acam-head b { flex: 1; font-size: var(--t2); color: var(--ink); }
 main[data-view="match"] .mv-acam-time { font-family: var(--mono); color: var(--dim); font-size: var(--t1); }

@@ -4,7 +4,7 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
-import { armorTank3d, shellPen } from '../armor3d.js';
+import { armorTank3d, loadArmorModel, shellPen } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX } from '../viewmath.js';
 
 let _silPromise = null;
@@ -306,7 +306,7 @@ export default async function match(id, navCtx) {
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
   const popup = el('div', { class: 'mv-popup', hidden: true, role: 'dialog', 'aria-label': 'Selected map detail' });
-  const actionCamEl = el('div', { class: 'mv-acam', hidden: true, role: 'region', 'aria-label': 'Shot impact Action Cam' });
+  const actionCamEl = el('div', { class: 'mv-acam', role: 'region', 'aria-label': 'Shot impact Action Cam', 'aria-hidden': 'true' });
   const tipToastEl = el('div', { class: 'mv-tip-toast', hidden: true, role: 'status', 'aria-live': 'polite' });
   const momentBar = el('div', { class: 'mv-moment-bar', hidden: true, 'aria-hidden': 'true' });
   const zoomOutBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom out', 'aria-label': 'Zoom out' }, '−');
@@ -883,13 +883,30 @@ export default async function match(id, navCtx) {
   const isoMoved = () => Math.abs(isoCam.yaw - ISO_DEFAULT.yaw) > 0.5 || Math.abs(isoCam.tilt - ISO_DEFAULT.tilt) > 0.5 || Math.abs(isoCam.zoom - 1) > 0.01 || isoCam.panX || isoCam.panY;
   const resetIso = () => { Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
   const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 14); busyIso(180); updateZoomUI(); render(); };
-  let isoTerrain = null;
-  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); return isoTerrain; };
+  let isoTerrain = null, isoMeshesStarted = false;
+  const isoMeshes = new Map();
+  const ensureIsoMeshes = () => {
+    if (isoMeshesStarted) return isoMeshes;
+    isoMeshesStarted = true;
+    const seen = new Set();
+    for (const p of P) {
+      if (!p.tank || seen.has(p.tank)) continue;
+      seen.add(p.tank);
+      loadArmorModel(p.tank).then(mesh => {
+        if (!mesh) return;
+        isoMeshes.set(p.tank, mesh);
+        if (p.code) isoMeshes.set(p.code, mesh);
+        if (view.layer === 'iso') render();
+      });
+    }
+    return isoMeshes;
+  };
+  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); ensureIsoMeshes(); return isoTerrain; };
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
   function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes, meshes: isoMeshes });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
     }
@@ -968,9 +985,9 @@ export default async function match(id, navCtx) {
   };
   const hitZone3d = (imp, outcome, tank) => {
     if (!imp) return null;
-    const part = imp.trackHit ? 'lower' : imp.part;
-    const c = armorTank3d({ tank, width: 190, height: 150, numbers: false, label: imp.label, hilite: part ? { part, zone: imp.zone } : null,
-      dots: [], cells: [] });
+    const part = imp.trackHit ? 'lower' : (imp.part || 'hull');
+    const rel = imp.rel ?? 0;
+    const c = armorTank3d({ tank, width: 190, height: 150, numbers: false, compact: true, showLegend: false, label: imp.label, hilite: { part, zone: imp.zone }, yaw: 180 + rel + (rel >= 0 ? -20 : 20), pitch: 22, dots: [], cells: [] });
     c.style.flex = 'none'; c.style.width = '190px'; c.title = `${imp.label} (${outcome === 'deflect' ? 'bounced' : 'penetrated'}). Drag to turn.`;
     return c;
   };
@@ -1123,7 +1140,18 @@ export default async function match(id, navCtx) {
   // Action cam shows the target tank's real 3D armor model rotated toward the incoming shell whenever a placed shot lands.
   // Replay tips show timestamped coaching popups for successes and failures during playback.
   const shotPrio = s => (me && s.targetTank === me.name ? 3 : me && s.by === me.name ? 2 : view.focus && (s.targetTank === view.focus || s.by === view.focus) ? 1.5 : 1);
-  const placedShots = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect')).sort((a, b) => a.end - b.end);
+  // Build a unified impact list: placed shells when present, plus damage-hit fallback for older matches without shell trajectories.
+  const hitFallbackShots = (!shots.some(s => s.impact) ? hits.filter(h => h.impact).map(h => ({
+    t: h.t - 0.15, end: h.t, outcome: 'hit', targetTank: h.victim, by: h.src ?? null,
+    shooter: h.src ? PB.get(h.src) : null, ammo: 'Standard', dist_m: h.range ? Math.round(h.range / 100) : null,
+    hit: h, impact: h.impact,
+  })) : []);
+  const placedShots = [...shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect')), ...hitFallbackShots].sort((a, b) => a.end - b.end);
+  const shotCamYaw = imp => {
+    const rel = imp?.rel ?? 0;
+    const off = rel >= 0 ? -20 : 20;
+    return 180 + rel + off;   // armor3d: yaw=180 faces FRONT (+Y), yaw=270 faces RIGHT (+X), yaw=90 faces LEFT (-X), yaw=0 faces REAR (-Y)
+  };
   const actionCamBtn = el('button', { class: 'act ghost small mv-toggle', type: 'button', 'aria-pressed': String(view.actionCam), title: 'Show a 3D armor Impact Cam when a shot lands' }, 'Action cam');
   actionCamBtn.classList.toggle('is-on', view.actionCam);
   let activeAcamShot = null, acamDismissed = null, acamModel = null;
@@ -1131,39 +1159,38 @@ export default async function match(id, navCtx) {
     view.actionCam = !view.actionCam; remember();
     actionCamBtn.setAttribute('aria-pressed', String(view.actionCam));
     actionCamBtn.classList.toggle('is-on', view.actionCam);
-    if (!view.actionCam) { actionCamEl.hidden = true; activeAcamShot = null; acamModel = null; }
+    if (!view.actionCam) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; }
     else updateActionCam(now);
   });
   function updateActionCam(t) {
-    if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { actionCamEl.hidden = true; return; }
-    // Pick the best shot currently landing or just landed within [end - 0.15, end + 2.4].
+    if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); return; }
+    // Hold each shot smoothly on screen for 3.2 s so popups never feel abrupt.
     let best = null, bestScore = -1;
     for (const s of placedShots) {
       if (s === acamDismissed) continue;
-      if (t < s.end - 0.15 || t > s.end + 2.4) continue;
+      if (t < s.end - 0.18 || t > s.end + 3.2) continue;
       const sc = shotPrio(s) * 10 - Math.abs(t - s.end);
       if (sc > bestScore) { bestScore = sc; best = s; }
     }
-    if (!best) { actionCamEl.hidden = true; activeAcamShot = null; acamModel = null; return; }
-    const progress = clamp((t - (best.end - 0.15)) / 0.45, 0.08, 1);
+    if (!best) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; return; }
+    const rawP = clamp((t - (best.end - 0.18)) / 0.65, 0.06, 1);
+    const progress = 1 - Math.pow(1 - rawP, 2);   // smooth ease-out tracer arrival
     const imp = best.impact, targetP = PB.get(best.targetTank), shooterP = best.shooter;
-    // Direction vector pointing FROM hit TOWARD the incoming shooter in local tank coords (X right, Y fwd, Z up).
     const relRad = ((imp.rel ?? 0) * Math.PI) / 180;
     const fromX = Math.sin(relRad), fromY = Math.cos(relRad);
     const fromZ = imp.dz != null ? clamp(imp.dz / 60, -0.5, 0.6) : 0.18;
     const tracer = { fromX, fromY, fromZ, outcome: best.outcome, progress };
     if (best !== activeAcamShot) {
       activeAcamShot = best;
-      const part = imp.trackHit ? 'lower' : imp.part;
+      const part = imp.trackHit ? 'lower' : (imp.part || 'hull');
       const penInfo = shooterP ? shellPen(catalog, shooterP.code ?? shooterP.tank, best.ammo ?? 'Standard') : {};
-      // Rotate armor viewer to look along the incoming shell line (offset 22° so the plate angle reads clearly).
-      const camYaw = clamp(-(imp.rel ?? 0) + (imp.rel >= 0 ? -20 : 20), -180, 180);
+      const camYaw = shotCamYaw(imp);
       const camPitch = clamp(imp.dz != null ? 18 + imp.dz * 0.9 : 22, 8, 52);
       acamModel = armorTank3d({
         tank: targetP?.tank ?? best.targetTank,
         width: 216, height: 152, compact: true, numbers: false, showLegend: false, allowFullscreen: false,
         label: targetP?.tank ?? 'target', mode: 'plate',
-        hilite: part ? { part, zone: imp.zone } : null,
+        hilite: { part, zone: imp.zone },
         yaw: camYaw, pitch: camPitch,
         pen: penInfo.pen ?? null, penLabel: penInfo.penLabel ?? '',
         tracer,
@@ -1178,7 +1205,7 @@ export default async function match(id, navCtx) {
           el('span', { class: `mv-pop-badge ${best.outcome}` }, outcomeLabel),
           el('b', {}, 'Action cam'),
           el('span', { class: 'num mv-acam-time' }, clock(best.end)),
-          el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Dismiss Action Cam', onclick: () => { acamDismissed = best; actionCamEl.hidden = true; } }, '×')),
+          el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Dismiss Action Cam', onclick: () => { acamDismissed = best; actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); } }, '×')),
         el('div', { class: 'mv-acam-body' },
           acamModel,
           el('div', { class: 'mv-acam-meta' },
@@ -1187,7 +1214,8 @@ export default async function match(id, navCtx) {
             el('div', { class: 'mv-acam-sub' }, fromLine),
             el('div', { class: 'mv-acam-sub' }, [dmgText, best.dist_m != null ? `${best.dist_m} m` : null, imp.vert].filter(Boolean).join(' · ') || 'Estimated impact'),
             el('button', { class: 'act ghost small mv-acam-btn', type: 'button', onclick: () => activate('armor') }, 'Open Armor tab →'))));
-      actionCamEl.hidden = false;
+      actionCamEl.setAttribute('aria-hidden', 'false');
+      requestAnimationFrame(() => actionCamEl.classList.add('is-open'));
     } else if (acamModel?.setTracer) {
       acamModel.setTracer(tracer);
     }
@@ -1611,7 +1639,7 @@ export default async function match(id, navCtx) {
       { head: 'Lost', num: true, cell: f => f.lost }, { head: 'Killed', num: true, cell: f => f.killed }, { head: 'Taken', num: true, cell: f => num(f.taken) }, { head: 'Dealt', num: true, cell: f => num(f.dealt) }],
     r.fights, { dense: true, open: f => showOnMap('fights', f.end) })) : null;
   builders.map = () => [viewer];
-  builders.armor = () => [cardGrid(armorCard(shots, me, P, catalog))];
+  builders.armor = () => [cardGrid(armorCard(placedShots, me, P, catalog))];
   builders.heat = () => [cardGrid(matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me))];
   builders.summary = () => [narrativeCard(m.narrative, m, me, jump),
     cardGrid(adviceCard(r.advice), m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
@@ -2084,14 +2112,18 @@ function matchArmor3d(shots, me, P, catalog) {
   const holder = el('div', { class: 'mv-armor3d-wrap' });
   const draw = () => {
     const f = sets.find(x => x[0] === pick)[2];
-    const all = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
+    let all = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect') && f(s));
+    if (!all.length && pick === 'onme') {
+      const any = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect'));
+      if (any.length) { pick = 'all'; all = any; }
+    }
     const counts = new Map(); for (const s of all) counts.set(s.targetTank, (counts.get(s.targetTank) ?? 0) + 1);
     const tanks = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
     if (!tanks.includes(tank)) { tank = tanks.includes(me?.name) && pick !== 'byme' ? me.name : tanks[0] ?? null; selectedShot = null; }
     const mine = all.filter(s => s.targetTank === tank);
     const cells = new Map(), dots = [];
     for (const s of mine) {
-      const part = s.impact.trackHit ? 'lower' : s.impact.part, k = `${part}|${s.impact.zone}`;
+      const part = s.impact.trackHit ? 'lower' : (s.impact.part || 'hull'), k = `${part}|${s.impact.zone}`;
       const c = cells.get(k) ?? cells.set(k, { part, zone: s.impact.zone, hits: 0, bounces: 0 }).get(k);
       if (s.outcome === 'hit') c.hits++; else c.bounces++;
       dots.push({ part, zone: s.impact.zone, outcome: s.outcome });
@@ -2105,8 +2137,8 @@ function matchArmor3d(shots, me, P, catalog) {
     const viewer3d = mine.length ? armorTank3d({
       tank: tankOf(tank), cells: [...cells.values()], dots, mode: shadeMode,
       label: tankOf(tank) ?? tank, width: 580, height: 420,
-      hilite: selImp ? { part: selImp.trackHit ? 'lower' : selImp.part, zone: selImp.zone } : null,
-      yaw: selImp ? clamp(-(selImp.rel ?? 0) + (selImp.rel >= 0 ? -18 : 18), -180, 180) : -35,
+      hilite: selImp ? { part: selImp.trackHit ? 'lower' : (selImp.part || 'hull'), zone: selImp.zone } : null,
+      yaw: selImp ? (180 + (selImp.rel ?? 0) + ((selImp.rel ?? 0) >= 0 ? -20 : 20)) : 145,
       pitch: selImp ? clamp(18 + (selImp.dz ?? 0) * 0.9, 8, 52) : 24,
       pen: penInfo.pen ?? null, penLabel: penInfo.penLabel ?? '',
       tracer: selImp ? { fromX: Math.sin(selRelRad), fromY: Math.cos(selRelRad), fromZ: selImp.dz != null ? clamp(selImp.dz / 60, -0.5, 0.6) : 0.18, outcome: selectedShot.outcome, progress: 1 } : null,

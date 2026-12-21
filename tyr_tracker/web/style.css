@@ -795,3 +795,7 @@ button.best-row:hover, button.best-row:focus-visible { border-color: color-mix(i
 @media (prefers-reduced-motion: reduce) { .skel > i, .skel-grid > i { animation: none; } }
 @media (max-width: 1100px) { .tiles.five { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .tiles.five, .skel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.session-pen-layout { display: grid; grid-template-columns: minmax(290px, 390px) minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 8px; }
+.session-armor3d { display: grid; gap: 8px; justify-items: start; }
+@media (max-width: 1080px) { .session-pen-layout { grid-template-columns: 1fr; } }

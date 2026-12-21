@@ -270,7 +270,8 @@ def session_pens(db, me, session, fits):
             where = analytics.square(s["x1"], s["y1"], fit) if fit and s["x1"] is not None else None
             rows.append({"match_id": game["match_id"], "map": game["map"], "square": where, "pen": s["outcome"] == "hit",
                          "zone": s["zone"], "part": s["part"], "panel": s["panel"], "exact": bool(s["exact_panel"]),
-                         "damage": s["damage"] or 0, "tank": tank_of.get(s["by"]) if s["by"] else None})
+                         "damage": s["damage"] or 0, "tank": tank_of.get(s["by"]) if s["by"] else None,
+                         "my_tank": game["tank_name"]})
     pens = [r for r in rows if r["pen"]]
 
     def tally(key):
@@ -282,8 +283,21 @@ def session_pens(db, me, session, fits):
                 row["pens" if r["pen"] else "bounced"] += 1
         return sorted(found.values(), key=lambda r: (-r["pens"], -r["bounced"], r["name"]))
 
+    # Per-tank (part, zone) cells so the Briefing page can draw the real 3D armor model shaded by session pens.
+    by_model = {}
+    for r in rows:
+        mt = r.get("my_tank")
+        if not mt or not r.get("zone"):
+            continue
+        part = r.get("part") or "hull"
+        entry = by_model.setdefault(mt, {})
+        cell = entry.setdefault((part, r["zone"]), {"part": part, "zone": r["zone"], "hits": 0, "bounces": 0})
+        cell["hits" if r["pen"] else "bounces"] += 1
+    models = {mt: list(cells.values()) for mt, cells in by_model.items()}
+
     return {"matches": seen, "skipped": skipped, "shells": len(rows), "pens": len(pens), "bounced": len(rows) - len(pens),
             "by_zone": tally("zone"), "by_part": tally("part"), "by_tank": tally("tank"), "by_square": tally("square"),
+            "models": models,
             "exact": sum(r["exact"] for r in rows), "inferred": sum(r["damage"] == 0 for r in pens),
             "damage": sum(r["damage"] for r in pens),
             "estimated": "Side, part and square come from where each shell ended and how your tank was facing, so they are "

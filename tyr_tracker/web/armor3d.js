@@ -168,7 +168,7 @@ function inTri(px, py, ax, ay, bx, by, cx, cy) {
 export function armorTank3d({
   tank = null, cells = [], dots = [], mode = 'plate', tankClass = 'Medium',
   width = 380, height = 300, label = 'tank', hilite = null, numbers = true,
-  pen = null, penLabel = '', yaw = -35, pitch = 24, zoom = 1,
+  pen = null, penLabel = '', yaw = 145, pitch = 24, zoom = 1,
   tracer = null, compact = false, showLegend = true, allowFullscreen = true,
 } = {}) {
   const canvas = document.createElement('canvas');
@@ -263,8 +263,15 @@ export function armorTank3d({
     const dotAt = new Map();
     for (const [k, ds] of dotsBy) {
       const ids = M.groups.get(k); if (!ids) continue;
+      // Prefer triangles facing the viewer so impact dots sit visibly on the outside surface instead of behind the hull.
+      const frontIds = ids.filter(ti => {
+        const nx = M.N[ti * 3], ny = M.N[ti * 3 + 1], nz = M.N[ti * 3 + 2];
+        const wy = nx * sy + ny * cy;
+        return -(wy * cp - nz * sp) > 0.08;
+      });
+      const pool = frontIds.length ? frontIds : ids;
       ds.slice(0, 60).forEach((d, i) => {
-        const t = ids[Math.floor(hash(i + ids.length) * ids.length)];
+        const t = pool[Math.floor(hash(i + pool.length * 3 + ids.length) * pool.length)];
         (dotAt.get(t) ?? dotAt.set(t, []).get(t)).push([d, i]);
       });
     }
@@ -272,6 +279,7 @@ export function armorTank3d({
     const activePen = pen != null && pen > 0;
     const hiliteKey = hilite ? `${hilite.part}|${hilite.zone}` : null;
     let hiliteSumX = 0, hiliteSumY = 0, hiliteCnt = 0;
+    const dotsOverlay = [];
 
     for (let q = 0; q < M.T; q++) {
       const t = order[q], a = M.tri[t * 3], b = M.tri[t * 3 + 1], c = M.tri[t * 3 + 2];
@@ -307,10 +315,10 @@ export function armorTank3d({
       if (isLit) {
         g.fillStyle = 'rgba(255,255,255,0.22)';
         g.fill();
-        g.strokeStyle = 'rgba(255,255,255,0.65)';
-        g.lineWidth = 0.8;
+        g.strokeStyle = 'rgba(255,255,255,0.72)';
+        g.lineWidth = 0.9;
         g.stroke();
-        if (vnZ > 0) {
+        if (vnZ > -0.05) {
           hiliteSumX += (SX[a] + SX[b] + SX[c]) / 3;
           hiliteSumY += (SY[a] + SY[b] + SY[c]) / 3;
           hiliteCnt++;
@@ -332,10 +340,14 @@ export function armorTank3d({
         const u = 0.2 + 0.55 * hash(i * 3 + t), w = 0.15 + 0.3 * hash(i + t * 5);
         const x = SX[a] + (SX[b] - SX[a]) * u + (SX[c] - SX[a]) * w;
         const y = SY[a] + (SY[b] - SY[a]) * u + (SY[c] - SY[a]) * w;
-        g.beginPath(); g.arc(x, y, compact ? 2.8 : 3.6, 0, 6.3);
-        g.fillStyle = OUT[d.outcome] ?? '#fff'; g.fill();
-        g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1; g.stroke();
+        dotsOverlay.push([x, y, OUT[d.outcome] ?? '#fff']);
       }
+    }
+    // Draw impact dots ON TOP of the mesh so no pen/bounce marker is ever buried behind another plate!
+    for (const [x, y, col] of dotsOverlay) {
+      g.beginPath(); g.arc(x, y, compact ? 3.1 : 4.1, 0, 6.3);
+      g.fillStyle = col; g.fill();
+      g.strokeStyle = 'rgba(0,0,0,.85)'; g.lineWidth = 1.15; g.stroke();
     }
 
     // Animated incoming shell tracer (Action Cam!).

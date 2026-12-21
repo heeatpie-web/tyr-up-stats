@@ -3,6 +3,7 @@
 import { el, get, show, num, plural, rateText, clock, table } from '../core.js';
 import { card, picker, segmented, tile, empty, note, resultChip } from '../ui.js';
 import { hbars, rangeRows } from '../charts.js';
+import { armorTank3d } from '../armor3d.js';
 
 const PART = { turret: 'Turret', hull: 'Hull', lower: 'Tracks / lower hull' };
 const hour = s => new Date(s).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -82,20 +83,60 @@ function matchTable(s) {
   s.matches, { dense: true, open: m => show('match', m.match_id) });
 }
 
+function sessionArmor3d(p) {
+  const models = p.models ?? {};
+  const names = Object.keys(models).sort((a, b) => {
+    const sum = k => models[k].reduce((s, c) => s + c.hits + c.bounces, 0);
+    return sum(b) - sum(a);
+  });
+  if (!names.length) return null;
+  let picked = names[0], mode = 'hit';
+  const wrap = el('div', { class: 'session-armor3d' });
+  const draw = () => {
+    const cells = models[picked] ?? [];
+    const dots = cells.flatMap(c => [
+      ...Array.from({ length: Math.min(c.hits, 12) }, () => ({ part: c.part, zone: c.zone, outcome: 'hit' })),
+      ...Array.from({ length: Math.min(c.bounces, 8) }, () => ({ part: c.part, zone: c.zone, outcome: 'deflect' })),
+    ]);
+    const totalPens = cells.reduce((s, c) => s + c.hits, 0), totalB = cells.reduce((s, c) => s + c.bounces, 0);
+    const controls = el('div', { class: 'armor-controls' },
+      names.length > 1 ? el('select', { 'aria-label': 'Tank armor model', onchange: e => { picked = e.target.value; draw(); } },
+        names.map(n => el('option', { value: n, selected: n === picked }, `${n} · ${models[n].reduce((s, c) => s + c.hits, 0)} pens`))) : el('b', {}, picked),
+      segmented('Shade', [['hit', 'Pens'], ['imp', 'All'], ['bounce', 'Bounces'], ['plate', 'Armor mm']], mode, v => { mode = v; draw(); }, { small: true }));
+    wrap.replaceChildren(
+      controls,
+      armorTank3d({ tank: picked, cells, dots, mode, label: picked, width: 390, height: 290 }),
+      el('div', { class: 'armor-key' },
+        el('span', {}, el('i', { style: 'background:#f87171' }), `${plural(totalPens, 'pen')}`),
+        el('span', {}, el('i', { style: 'background:#fbbf24' }), `${plural(totalB, 'bounce')}`),
+        el('span', { class: 'dim' }, 'Drag to turn · hover for mm')));
+  };
+  draw();
+  return wrap;
+}
+
 function penetrations(p, label) {
   if (!p.shells) return empty('No shell data for this session.', 'Shell paths are only in replays you recorded yourself, from the newer game versions.');
   const rows = (list, title, nameOf = x => x.name) => list.slice(0, 6).map((x, i) => ({
     label: nameOf(x), value: x.pens, cls: `c${i % 6}`, text: `${pens(x.pens)} · ${x.bounced} bounced`,
     tip: [nameOf(x), `${pens(x.pens)} and ${plural(x.bounced, 'bounce')} (estimated)`, `${title}, ${label}`] }));
   const panel = (title, list, nameOf) => el('div', {}, el('div', { class: 'eyebrow sub' }, title), hbars(rows(list, title, nameOf), { empty: 'Nothing recorded.' }));
+  const model3d = sessionArmor3d(p);
   return [
     el('p', { class: 'summary' }, `${plural(p.shells, 'shell')} reached you across ${plural(p.matches, 'replay')}: ${p.pens} went through${p.damage ? ` (${num(p.damage)} damage matched to them)` : ''} and ${p.bounced} bounced. ` +
       `${p.inferred ? `${p.inferred} of the pens were read from a health drop rather than a recorded hit. ` : ''}${p.skipped ? `${plural(p.skipped, 'replay')} couldn't be read. ` : ''}`),
-    el('div', { class: 'two pen-panels' },
-      panel('By side of your tank', p.by_zone),
-      panel('By part', p.by_part, x => PART[x.name] ?? x.name),
-      panel('By enemy tank', p.by_tank),
-      panel('By map square', p.by_square, x => `${x.name} · ${x.map}`)),
+    model3d ? el('div', { class: 'session-pen-layout' },
+      model3d,
+      el('div', { class: 'two pen-panels' },
+        panel('By side of your tank', p.by_zone),
+        panel('By part', p.by_part, x => PART[x.name] ?? x.name),
+        panel('By enemy tank', p.by_tank),
+        panel('By map square', p.by_square, x => `${x.name} · ${x.map}`)))
+      : el('div', { class: 'two pen-panels' },
+        panel('By side of your tank', p.by_zone),
+        panel('By part', p.by_part, x => PART[x.name] ?? x.name),
+        panel('By enemy tank', p.by_tank),
+        panel('By map square', p.by_square, x => `${x.name} · ${x.map}`)),
     note(p.estimated)];
 }
 
