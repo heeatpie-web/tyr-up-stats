@@ -155,6 +155,35 @@ def place_deaths(deaths, found, tank_of):
     return placed
 
 
+def fill_missing_tanks(state, players, skip=()):
+    """Fill missing player tanks from their pawn's blueprint archetypePath.
+
+    Some matches omit VehicleTag on PlayerState/PlayerRecord (e.g. Drone/Kestrel
+    in no-scoreboard replays). Only fills when every recognized pawn for that
+    player agrees on a single known codename; never overrides an existing tank
+    or any player in `skip`. Returns how many players were filled."""
+    missing = [p for p in players if p["tank"] is None and p["name"] not in skip]
+    if not missing or not getattr(state, "avatar_links", None):
+        return 0
+    actor_of = {rec["name"]: rec["actorGuid"] for rec in state.player_identity.values()
+                if rec.get("class") == PLAYER_STATE and rec.get("name") and rec.get("actorGuid") is not None}
+    arch_of = {o["actorGuid"]: o.get("archetypePath") for o in (getattr(state, "channel_opens", None) or ())
+               if o.get("actorGuid") is not None}
+    pawns = {}
+    for _, carrier, pawn in state.avatar_links:
+        if pawn:
+            pawns.setdefault(carrier, set()).add(pawn)
+    filled = 0
+    for player in missing:
+        actor = actor_of.get(player["name"])
+        found = {code for pawn in pawns.get(actor, ())
+                 if (code := tanks.codename_from_archetype(arch_of.get(pawn)))}
+        if len(found) == 1:
+            player["tank"] = found.pop()
+            filled += 1
+    return filled
+
+
 def collect(decoder, state, players):
     """Adds detail to each player dict and returns the list of deaths."""
     table = tags.tag_table(state)

@@ -40,6 +40,41 @@ class Names(unittest.TestCase):
         self.assertEqual(tanks.codename_from_scoreboard(TABLE, 31), "Drone")
         self.assertIsNone(tanks.codename_from_scoreboard({**TABLE, 1855: "Gameplay.Vehicle.New"}, 31))
 
+    def test_codename_from_archetype(self):
+        self.assertEqual(tanks.codename_from_archetype("Default__BP_Drone_Lowpoly_C"), "Drone")
+        self.assertEqual(tanks.codename_from_archetype("Default__BP_Wall_Proxy_C"), "Wall")
+        self.assertEqual(tanks.codename_from_archetype("Default__BP_SentinelTank_C"), "Sentinel")
+        self.assertEqual(tanks.codename_from_archetype("Default__BP_SlowZone_C"), "Slow")
+        self.assertEqual(tanks.codename_from_archetype("Default__BP_Blink_C"), "Blink")
+        self.assertIsNone(tanks.codename_from_archetype("Default__BP_MysteryTank_C"))
+        self.assertIsNone(tanks.codename_from_archetype("Default__BP_PlayerRecord_C"))
+        self.assertIsNone(tanks.codename_from_archetype(None))
+
+    def test_fill_missing_tanks(self):
+        state = SimpleNamespace(
+            player_identity={
+                1: {"class": detail.PLAYER_STATE, "name": "A", "actorGuid": 10},
+                2: {"class": detail.PLAYER_STATE, "name": "B", "actorGuid": 20},
+                3: {"class": detail.PLAYER_STATE, "name": "C", "actorGuid": 30},
+                4: {"class": detail.PLAYER_STATE, "name": "D", "actorGuid": 40},
+            },
+            avatar_links=[(0.1, 10, 100), (0.2, 10, 101), (0.1, 20, 200), (0.2, 20, 201),
+                          (0.1, 30, 300), (0.1, 40, 400)],
+            channel_opens=[
+                {"actorGuid": 100, "archetypePath": "Default__BP_Drone_Lowpoly_C"},
+                {"actorGuid": 101, "archetypePath": "Default__BP_Drone_Lowpoly_C"},
+                {"actorGuid": 200, "archetypePath": "Default__BP_Drone_Lowpoly_C"},
+                {"actorGuid": 201, "archetypePath": "Default__BP_Blink_C"},
+                {"actorGuid": 300, "archetypePath": "Default__BP_Drone_Lowpoly_C"},
+                {"actorGuid": 400, "archetypePath": "Default__BP_Blink_C"},
+            ],
+        )
+        players = [{"name": "A", "tank": None}, {"name": "B", "tank": None},
+                   {"name": "C", "tank": None}, {"name": "D", "tank": "Wall"}]
+        filled = detail.fill_missing_tanks(state, players, skip={"C"})
+        self.assertEqual(filled, 1)
+        self.assertEqual([p["tank"] for p in players], ["Drone", None, None, "Wall"])
+
     def test_map_name(self):
         self.assertEqual(map_name("/TyrMapWindValley/Maps/Map_WindValley"), "Wind Valley")
 

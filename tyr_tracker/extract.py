@@ -10,7 +10,7 @@ from pathlib import Path
 from . import decoder_fixes, detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 15
+EXTRACTOR_VERSION = 16
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -90,6 +90,13 @@ def extract(path):
     if winner is None and state.endgame_stats:
         winner, _ = decoder.derive_last_stand_winner(state)
     match = build_match(res, state, decoder.collect_player_roster(state), winner)
+    mismatched = {w.removeprefix("tank ID mismatch for ") for w in match["warnings"]
+                  if w.startswith("tank ID mismatch for ")}
+    if detail.fill_missing_tanks(state, match["players"], skip=mismatched):
+        match["warnings"] = [w for w in match["warnings"] if not w.startswith("tank unknown for ")]
+        missing = sum(p["tank"] is None for p in match["players"])
+        if match["players"] and missing:
+            match["warnings"].append(f"tank unknown for {missing} of {len(match['players'])} players")
     match["deaths"] = detail.collect(decoder, state, match["players"])
     stats = detail.add_extras(decoder, state, match)
     match["loadout"] = loadout.collect(state, match["players"])

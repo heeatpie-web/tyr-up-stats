@@ -271,7 +271,9 @@ export function armorTank3d({
       });
       const pool = frontIds.length ? frontIds : ids;
       ds.slice(0, 60).forEach((d, i) => {
-        const t = pool[Math.floor(hash(i + pool.length * 3 + ids.length) * pool.length)];
+        // Spread dots across distinct triangles in the zone using golden-ratio stepping so clusters don't stack on top of each other.
+        const idx = Math.floor(((i * 0.6180339887 + hash(pool.length + ids.length)) % 1) * pool.length);
+        const t = pool[idx];
         (dotAt.get(t) ?? dotAt.set(t, []).get(t)).push([d, i]);
       });
     }

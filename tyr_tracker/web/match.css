@@ -258,7 +258,8 @@ main[data-view="match"] .mv-compbar small { color: var(--dim); font-size: var(--
 .mv-armor3d{display:grid;gap:8px;justify-items:start;margin:10px 0}
 .mv-hide { border: 0; background: none; color: var(--soft); cursor: pointer; padding: 0 4px 0 0; font-size: 12px; line-height: 1; }
 .mv-row.hidden { opacity: .4; } .mv-row.hidden .mv-hide { color: var(--dim); }
-.mv-viewer:fullscreen { background: var(--bg, #0b1220); padding: 12px; overflow: auto; }
+.mv-viewer:fullscreen { --mapsz: min(calc(100vh - 150px), calc(100vw - 470px)); background: var(--bg, #0b1220); padding: 14px 18px; overflow: auto; }
+main[data-view="match"] .mv-fs-btn { white-space: nowrap; font-weight: 600; }
 
 
 /* ---- Controls cleanup, Action Cam, Replay Tips, Match Armor grid & Per-match Heatmaps ---- */

@@ -23,7 +23,7 @@ const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', m
 const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? ''); return m ? (m[2] == null ? +m[1] : +m[1] * 60 + +m[2]) : null; };
 const lerp = (a, b, f) => a + (b - a) * f;
 const hashf = (a, i) => { const x = Math.sin(a * 91.7 + i * 12.9898) * 43758.5453; return x - Math.floor(x); };   // a steady pseudo-random 0..1, so a spark pattern does not flicker
-const BUBBLE_R = 2800;   // cm. Neither the replay nor GameData says how big a Repulsor bubble is, so this is an estimate.
+const BUBBLE_R = 1400;   // cm. Neither the replay nor GameData says how big a Repulsor bubble is, so this is an estimate.
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
@@ -296,12 +296,12 @@ export default async function match(id, navCtx) {
   // ---------- The viewer ----------
   const saved = prefs();
   const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
-    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, isoBlocks: saved.isoBlocks ?? false,
+    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, isoBlocks: saved.isoBlocks ?? false, isoDetail: saved.isoDetail ?? 'auto',
     actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null };
   const cam = { z: 1, ox: 0, oy: 0 };
   let pinned = null;  // clicked item popup: { kind, data, wx, wy }
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, isoBlocks: view.isoBlocks, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, isoBlocks: view.isoBlocks, isoDetail: view.isoDetail, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
@@ -313,9 +313,12 @@ export default async function match(id, navCtx) {
   const zoomLabel = el('span', { class: 'num mv-zlabel' }, '1.0×');
   const zoomInBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in' }, '+');
   const zoomResetBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Reset zoom (double-click map)' }, 'Reset');
-  const fullBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Full screen (Esc to leave)', 'aria-label': 'Full screen', onclick: () => {
-    if (document.fullscreenElement) document.exitFullscreen(); else (document.querySelector('.mv-viewer') ?? canvas.parentElement)?.requestFullscreen?.();
-  } }, '⛶');
+  const fullBtn = el('button', { class: 'act ghost small mv-fs-btn', type: 'button', title: 'Full screen map view (Esc to leave)', 'aria-label': 'Full screen map view', onclick: () => {
+    const target = document.querySelector('.mv-viewer') ?? canvas.parentElement;
+    if (document.fullscreenElement) document.exitFullscreen(); else target?.requestFullscreen?.();
+  } }, '⛶ Full screen');
+  const syncFsBtn = () => { const full = !!document.fullscreenElement; fullBtn.textContent = full ? 'Exit full screen' : '⛶ Full screen'; if (full || V) requestAnimationFrame(() => redraw(true)); };
+  document.addEventListener('fullscreenchange', syncFsBtn);
   const showAllBtn = el('button', { class: 'act ghost small', type: 'button', hidden: true, title: 'Show every player again', onclick: () => { view.hidden.clear(); document.querySelectorAll('.mv-row.hidden').forEach(r => r.classList.remove('hidden')); showAllBtn.hidden = true; sideKey = -1; heatKey = null; render(); } }, 'Show everyone');
   const zoomBox = el('span', { class: 'mv-zoom', role: 'group', 'aria-label': 'Map zoom' }, zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn, fullBtn, showAllBtn);
   const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
@@ -446,8 +449,9 @@ export default async function match(id, navCtx) {
       if (a.t > t) continue;
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
       if (a.kind === 'bubble' && a.end != null && t <= a.end) {
-        // A dome sized in world units (an estimate: the radius is not in the replay), growing open, with a ripple, a rim in the owner's colour and a countdown.
-        const grow = Math.min(1, age / 1.2), e = grow * grow * (3 - 2 * grow), r0 = Math.max(9, BUBBLE_R * (a.scale ?? 1) * (.25 + .75 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
+        // An expanding dome sized in world units (estimate: radius is not in the replay), starting small and growing open over its duration.
+        const span = Math.max(4, Math.min((a.end - a.t) || 12, 12));
+        const grow = Math.min(1, age / span), e = 1 - Math.pow(1 - grow, 2), r0 = Math.max(4, BUBBLE_R * (a.scale ?? 1) * (0.12 + 0.88 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
         const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(186,230,253,.10)'); gr.addColorStop(.75, 'rgba(56,189,248,.22)'); gr.addColorStop(1, 'rgba(14,165,233,.5)');
         g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
         ring(g, x, y, r0, '#7dd3fc', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
@@ -906,7 +910,7 @@ export default async function match(id, navCtx) {
   function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes, meshes: isoMeshes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes, meshes: isoMeshes, playing: !!raf });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
     }
@@ -1154,25 +1158,27 @@ export default async function match(id, navCtx) {
   };
   const actionCamBtn = el('button', { class: 'act ghost small mv-toggle', type: 'button', 'aria-pressed': String(view.actionCam), title: 'Show a 3D armor Impact Cam when a shot lands' }, 'Action cam');
   actionCamBtn.classList.toggle('is-on', view.actionCam);
-  let activeAcamShot = null, acamDismissed = null, acamModel = null;
+  let activeAcamShot = null, acamDismissed = null, acamModel = null, acamShownAt = -1, acamLastP = -1, acamRaf = 0;
   actionCamBtn.addEventListener('click', () => {
     view.actionCam = !view.actionCam; remember();
     actionCamBtn.setAttribute('aria-pressed', String(view.actionCam));
     actionCamBtn.classList.toggle('is-on', view.actionCam);
-    if (!view.actionCam) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; }
+    if (!view.actionCam) { cancelAnimationFrame(acamRaf); actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; acamLastP = -1; }
     else updateActionCam(now);
   });
   function updateActionCam(t) {
-    if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); return; }
-    // Hold each shot smoothly on screen for 3.2 s so popups never feel abrupt.
+    if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { cancelAnimationFrame(acamRaf); actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); return; }
+    // Keep the currently shown shot locked for at least 1.1 s (unless a higher-priority shot on YOU lands) so rapid bursts never overlap/flicker.
+    const activeStillFresh = activeAcamShot && activeAcamShot !== acamDismissed && t >= activeAcamShot.end - 0.18 && t <= activeAcamShot.end + 2.8 && Math.abs(t - acamShownAt) < 1.1;
     let best = null, bestScore = -1;
     for (const s of placedShots) {
       if (s === acamDismissed) continue;
-      if (t < s.end - 0.18 || t > s.end + 3.2) continue;
+      if (t < s.end - 0.18 || t > s.end + 2.8) continue;
       const sc = shotPrio(s) * 10 - Math.abs(t - s.end);
       if (sc > bestScore) { bestScore = sc; best = s; }
     }
-    if (!best) { actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; return; }
+    if (activeStillFresh && best && best !== activeAcamShot && shotPrio(best) <= shotPrio(activeAcamShot)) best = activeAcamShot;
+    if (!best) { cancelAnimationFrame(acamRaf); actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); activeAcamShot = null; acamModel = null; acamLastP = -1; return; }
     const rawP = clamp((t - (best.end - 0.18)) / 0.65, 0.06, 1);
     const progress = 1 - Math.pow(1 - rawP, 2);   // smooth ease-out tracer arrival
     const imp = best.impact, targetP = PB.get(best.targetTank), shooterP = best.shooter;
@@ -1181,7 +1187,7 @@ export default async function match(id, navCtx) {
     const fromZ = imp.dz != null ? clamp(imp.dz / 60, -0.5, 0.6) : 0.18;
     const tracer = { fromX, fromY, fromZ, outcome: best.outcome, progress };
     if (best !== activeAcamShot) {
-      activeAcamShot = best;
+      activeAcamShot = best; acamShownAt = t; acamLastP = progress;
       const part = imp.trackHit ? 'lower' : (imp.part || 'hull');
       const penInfo = shooterP ? shellPen(catalog, shooterP.code ?? shooterP.tank, best.ammo ?? 'Standard') : {};
       const camYaw = shotCamYaw(imp);
@@ -1215,8 +1221,11 @@ export default async function match(id, navCtx) {
             el('div', { class: 'mv-acam-sub' }, [dmgText, best.dist_m != null ? `${best.dist_m} m` : null, imp.vert].filter(Boolean).join(' · ') || 'Estimated impact'),
             el('button', { class: 'act ghost small mv-acam-btn', type: 'button', onclick: () => activate('armor') }, 'Open Armor tab →'))));
       actionCamEl.setAttribute('aria-hidden', 'false');
-      requestAnimationFrame(() => actionCamEl.classList.add('is-open'));
-    } else if (acamModel?.setTracer) {
+      cancelAnimationFrame(acamRaf);
+      acamRaf = requestAnimationFrame(() => actionCamEl.classList.add('is-open'));
+    } else if (acamModel?.setTracer && acamLastP < 1 && (Math.abs(progress - acamLastP) >= 0.08 || progress >= 1)) {
+      // Throttle 3D armor tracer redraws (~12 fps) and stop completely once the shell has arrived!
+      acamLastP = progress;
       acamModel.setTracer(tracer);
     }
   }
@@ -1379,7 +1388,7 @@ export default async function match(id, navCtx) {
     else if (e.key === '0') view.layer === 'iso' ? resetIso() : resetZoom();
   });
   let exporting = null;
-  nav.cleanup = () => { stop(); clearTimeout(isoSettle); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
+  nav.cleanup = () => { stop(); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && value !== 'iso' && now === 0) now = end; closePopup(); updateZoomUI(); redrawControls(); } render(); };
   const layers = [['replay', 'Tanks'], ['iso', '3D view'], ['damage', 'Damage'], ['contact', 'Where teams met'], ['fights', 'Fights']];
@@ -1420,6 +1429,7 @@ export default async function match(id, navCtx) {
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
       spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
+      el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Tank detail'), segmented('Tank detail', [['auto', 'Auto'], ['low', 'Fast'], ['high', '3D']], view.isoDetail, v => { set('isoDetail')(v); fillLayers(); }, { small: true })),
       opt('isoBlocks', 'Estimated obstacles', 'Grey blocks where no tank drove but tanks drove around (off by default)'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),

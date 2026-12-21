@@ -9,6 +9,8 @@ DISPLAY = {
 }
 
 PREFIX = "Gameplay.Vehicle."
+ARCHETYPE_ALIASES = {"SentinelTank": "Sentinel", "SlowZone": "Slow"}
+_ARCHETYPE_SUFFIXES = ("_Proxy", "_Lowpoly", "_Destroyed")
 
 
 def display_name(codename):
@@ -21,6 +23,27 @@ def display_name(codename):
 
 def codename_from_tag(tag):
     return tag[len(PREFIX):] if tag and tag.startswith(PREFIX) else None
+
+
+def codename_from_archetype(path):
+    """Extract a known tank codename from a pawn's blueprint archetypePath
+    (e.g. 'Default__BP_Drone_Lowpoly_C' -> 'Drone'), or None if unknown."""
+    if not path:
+        return None
+    name = path.rsplit("/", 1)[-1].removeprefix("Default__")
+    if not name.startswith("BP_") or not name.endswith("_C"):
+        return None
+    base = name[3:-2]
+    for suffix in _ARCHETYPE_SUFFIXES:
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+            break
+    from .gamedata import catalog
+    known = DISPLAY.keys() | catalog()["tanks"].keys()
+    if base in known:
+        return base
+    alias = ARCHETYPE_ALIASES.get(base)
+    return alias if alias in known else None
 
 
 def codename_from_scoreboard(table, tank_idx):

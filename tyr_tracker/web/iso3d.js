@@ -13,7 +13,7 @@ const TAU = Math.PI * 2;
 const N = 48;                  // terrain grid: N x N quads; the minimap is mapped onto them as a real picture
 export const ISO_DEFAULT = { yaw: -38, tilt: 48, zoom: 1, panX: 0, panY: 0, zScale: 2 };
 const LIGHT = (() => { const l = Math.hypot(0.55, 0.75, 1.0); return [-0.55 / l, -0.75 / l, 1.0 / l]; })();   // from the north-west, above
-const BUBBLE_R = 2800;         // cm. The replay and GameData do not say how big a Repulsor bubble is; this is an estimate.
+const BUBBLE_R = 1400;         // cm. The replay and GameData do not say how big a Repulsor bubble is; this is an estimate.
 
 // Which coarse cells are "raised blocks": ground no tank ever touched that tanks drove right around.
 // A cell group counts only when every cell around it was driven and it is a few cells across, so open ground nobody
@@ -381,15 +381,35 @@ function bodyOutline(sh, f) {
 }
 
 // ---------- One frame ----------
-// Real 3D GLB mesh cache: splits each prepared armor mesh into hull+tracks vs turret triangles once.
+// Real 3D GLB mesh cache: splits each prepared armor mesh into hull+tracks vs turret triangles once,
+// and precomputes a fast low-poly LOD (~150 body + ~64 turret largest-area triangles) for smooth FPS while Tyr runs.
 const splitMeshCache = new WeakMap();
+let _scN = 0, _SX = new Float32Array(0), _SY = new Float32Array(0), _SD = new Float32Array(0), _seen = new Uint8Array(0);
+function ensureScratch(n) {
+  if (n <= _scN) return;
+  _scN = Math.max(n, _scN * 2, 1024);
+  _SX = new Float32Array(_scN); _SY = new Float32Array(_scN); _SD = new Float32Array(_scN); _seen = new Uint8Array(_scN);
+}
+function decimateByArea(M, list, cap) {
+  if (list.length <= cap) return Uint32Array.from(list);
+  const scored = list.map(ti => {
+    const a = M.tri[ti * 3] * 3, b = M.tri[ti * 3 + 1] * 3, c = M.tri[ti * 3 + 2] * 3;
+    const ux = M.P[b] - M.P[a], uy = M.P[b + 1] - M.P[a + 1], uz = M.P[b + 2] - M.P[a + 2];
+    const vx = M.P[c] - M.P[a], vy = M.P[c + 1] - M.P[a + 1], vz = M.P[c + 2] - M.P[a + 2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    return [cx * cx + cy * cy + cz * cz, ti];
+  });
+  scored.sort((x, y) => y[0] - x[0]);
+  const out = new Uint32Array(cap);
+  for (let i = 0; i < cap; i++) out[i] = scored[i][1];
+  return out;
+}
 function getSplitMesh(M, sh) {
   let cached = splitMeshCache.get(M);
   if (cached) return cached;
   const n = M.P.length / 3;
   let minUp = Infinity, txSum = 0, txCnt = 0;
   for (let i = 0; i < n; i++) if (M.P[i * 3 + 2] < minUp) minUp = M.P[i * 3 + 2];
-  // Compute turret pivot forward coordinate (matches sil.tx relative to mesh center).
   const body = [], turret = [];
   for (let t = 0; t < M.T; t++) {
     if (M.part[t] === 1) {
@@ -402,18 +422,19 @@ function getSplitMesh(M, sh) {
     }
   }
   const turPivotFwd = txCnt ? txSum / txCnt : (sh?.tx ?? 0);
-  // Precompute rotated vertex coordinates relative to the turret pivot for turret triangles.
   cached = {
     M, minUp, turPivotFwd,
     bodyTris: Uint32Array.from(body),
     turretTris: Uint32Array.from(turret),
+    fastBodyTris: decimateByArea(M, body, 150),
+    fastTurretTris: decimateByArea(M, turret, 64),
   };
   splitMeshCache.set(M, cached);
   return cached;
 }
 
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null, playing = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -423,7 +444,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   }
   const { sampleZ, cellW } = terrain;
   const V = makeView(terrain, cam, w, h), { proj, sinT, cosT, baseScale, zScale, zExag } = V;
-  const ground = groundFor(g, terrain, V, cam, w, h, ratio, interacting, !!view.isoBlocks);
+  const effRatio = playing ? Math.min(ratio, 1.25) : ratio;
+  const ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting, !!view.isoBlocks);
   g.drawImage(ground.canvas, 0, 0, ground.canvas.width, ground.canvas.height, 0, 0, w, h);
   const byName = new Map(P.map(p => [p.name, p]));
 
@@ -443,7 +465,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
     const near = blockInfo.filter(b => b.depth > depth && b.box[0] < x1 && b.box[2] > x0 && b.box[1] < y1 && b.box[3] > y0);
     if (!polys.length && !near.length) return;
-    const blit = () => { g.drawImage(ground.canvas, x0 * ratio, y0 * ratio, (x1 - x0) * ratio, (y1 - y0) * ratio, x0, y0, x1 - x0, y1 - y0); };
+    const blit = () => { g.drawImage(ground.canvas, x0 * effRatio, y0 * effRatio, (x1 - x0) * effRatio, (y1 - y0) * effRatio, x0, y0, x1 - x0, y1 - y0); };
     if (polys.length) {
       g.save(); g.beginPath();
       for (const [a, b, c, d] of polys) { g.moveTo(vx[a], vy[a]); g.lineTo(vx[b], vy[b]); g.lineTo(vx[c], vy[c]); g.lineTo(vx[d], vy[d]); g.closePath(); }
@@ -526,44 +548,45 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const b0 = proj(bx0, by0, bz0), b1 = proj(bx1, by1, bz1), barrelBehind = b1[2] < b0[2], bw = clamp(0.55 * f * baseScale * (sh.fat ?? 1), 2, 6);
       const drawBarrel = () => { g.lineCap = 'round'; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = bw + 2; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.strokeStyle = wreck ? '#4a4540' : '#e8eef0'; g.lineWidth = bw; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.lineCap = 'butt'; };
 
-      if (mesh && !interacting) {
+      const detail = view.isoDetail ?? 'auto';
+      const zoom = cam.zoom ?? 1;
+      const useRealMesh = !!mesh && !interacting && (detail === 'high' || (detail === 'auto' && (zoom >= 1.75 || !playing)));
+      if (useRealMesh) {
         const S = getSplitMesh(mesh, sh), M = S.M, nv = M.P.length / 3;
+        const useFull = detail === 'high' || zoom >= 3.4;
+        const bodyList = useFull ? S.bodyTris : S.fastBodyTris;
+        const turList = useFull ? S.turretTris : S.fastTurretTris;
         const tcol = wreck ? [30, 28, 27] : TRACK;
         const camSinY = V.sinY, camCosY = V.cosY, camSinT = V.sinT, camCosT = V.cosT;
-        // View-space camera forward vector (points toward viewer): [sinY*cosT, cosY*cosT, sinT]?
-        // proj(dx, dy, dz) -> depth = ry = dx*sinY + dy*cosY, screenY = ry*sinT - dz*cosT
-        // So viewer direction in world (x east, y south, z up) is: (+sinY*cosT, +cosY*cosT, +sinT)
-        // Wait: ry increases toward viewer (+sinY, +cosY), and screenY decreases as dz increases; use dot with (sinY, cosY, 0.85) for clean cull!
+        const doStroke = useFull && zoom >= 3.0;
+        ensureScratch(nv);
         const renderPart = (triList, oxW, oyW, rad, pivotFwd, zLift, rgbBoost) => {
           if (!triList.length) return;
           const cr = Math.cos(rad), sr = Math.sin(rad);
-          const SX = new Float32Array(nv), SY = new Float32Array(nv), SD = new Float32Array(nv);
-          const seen = new Uint8Array(nv);
+          _seen.fill(0, 0, nv);
           const xformV = i => {
-            if (seen[i]) return;
-            seen[i] = 1;
+            if (_seen[i]) return;
+            _seen[i] = 1;
             const right = M.P[i * 3] * f;
             const fwd = (M.P[i * 3 + 1] - pivotFwd) * f;
             const up = (M.P[i * 3 + 2] - S.minUp) * k / zScale + zLift;
             const wx = oxW + fwd * cr - right * sr;
             const wy = oyW + fwd * sr + right * cr;
             const p3 = proj(wx, wy, tz + up);
-            SX[i] = p3[0]; SY[i] = p3[1]; SD[i] = p3[2];
+            _SX[i] = p3[0]; _SY[i] = p3[1]; _SD[i] = p3[2];
           };
-          const vis = [], minArea = cam.zoom > 3 ? 0.12 : 0.45;
+          const vis = [], minArea = zoom > 3 ? 0.16 : 0.7;
           for (let q = 0; q < triList.length; q++) {
             const ti = triList[q], a = M.tri[ti * 3], b = M.tri[ti * 3 + 1], c = M.tri[ti * 3 + 2];
-            // Transform normal from local (right, fwd, up) -> world (wx, wy, wz) -> view check.
             const nr = M.N[ti * 3], nf = M.N[ti * 3 + 1], nu = M.N[ti * 3 + 2];
             const nwx = nf * cr - nr * sr, nwy = nf * sr + nr * cr, nwz = nu;
-            // Camera look vector points toward viewer (dx*sinY + dy*cosY, tilted up by cosT/sinT).
             const nRy = nwx * camSinY + nwy * camCosY;
             const vnZ = nRy * camCosT + nwz * camSinT;
-            if (vnZ <= -0.08) continue;   // backface cull
+            if (vnZ <= -0.08) continue;
             xformV(a); xformV(b); xformV(c);
-            const area = Math.abs((SX[b] - SX[a]) * (SY[c] - SY[a]) - (SX[c] - SX[a]) * (SY[b] - SY[a]));
+            const area = Math.abs((_SX[b] - _SX[a]) * (_SY[c] - _SY[a]) - (_SX[c] - _SX[a]) * (_SY[b] - _SY[a]));
             if (area < minArea) continue;
-            const depth = (SD[a] + SD[b] + SD[c]) / 3 + (nwz * 0.6);
+            const depth = (_SD[a] + _SD[b] + _SD[c]) / 3 + (nwz * 0.6);
             const lit = clamp(0.46 + 0.62 * (nwx * LIGHT[0] + nwy * LIGHT[1] + nwz * LIGHT[2]), 0.34, 1.24) * rgbBoost;
             vis.push([depth, ti, a, b, c, lit]);
           }
@@ -572,19 +595,20 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
             const [, ti, a, b, c, lit] = vis[q];
             const baseCol = M.part[ti] === 2 ? tcol : rgb;
             const colCss = shade(baseCol, lit);
-            g.fillStyle = colCss; g.strokeStyle = colCss; g.lineWidth = 0.55;
-            g.beginPath(); g.moveTo(SX[a], SY[a]); g.lineTo(SX[b], SY[b]); g.lineTo(SX[c], SY[c]); g.closePath();
-            g.fill(); g.stroke();
+            g.fillStyle = colCss;
+            g.beginPath(); g.moveTo(_SX[a], _SY[a]); g.lineTo(_SX[b], _SY[b]); g.lineTo(_SX[c], _SY[c]); g.closePath();
+            g.fill();
+            if (doStroke) { g.strokeStyle = colCss; g.lineWidth = 0.5; g.stroke(); }
           }
         };
         if (sh.hover && !wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); }
-        renderPart(S.bodyTris, here.x, here.y, hull, 0, 0, 1.0);
+        renderPart(bodyList, here.x, here.y, hull, 0, 0, 1.0);
         if (raise > 0) { g.strokeStyle = 'rgba(30,30,34,.85)'; g.lineWidth = 1.4; for (const s of [-1, 1]) { const a = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz + Hm(sh.H)), b = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz0); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); } }
         if (barrelBehind) drawBarrel();
-        if (S.turretTris.length) {
+        if (turList.length) {
           const turOx = here.x + hc * S.turPivotFwd * f + (wreck ? -hs * sh.W * f * 0.2 : 0);
           const turOy = here.y + hs * S.turPivotFwd * f + (wreck ? hc * sh.W * f * 0.2 : 0);
-          renderPart(S.turretTris, turOx, turOy, turRad, S.turPivotFwd, raise - (wreck ? Hm(0.2) : 0), 1.08);
+          renderPart(turList, turOx, turOy, turRad, S.turPivotFwd, raise - (wreck ? Hm(0.2) : 0), 1.08);
         }
         if (!barrelBehind) drawBarrel();
       } else {
@@ -714,9 +738,10 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       if (a.t > t || (a.end != null && t > a.end) || a.x == null) continue;
       const age = t - a.t, zz = a.z != null ? a.z / 100 : sampleZ(a.x, a.y);
       if (a.kind === 'bubble') {
-        // A translucent dome: the top half of a circle over the ground ellipse, with ripples running across the floor.
-        const grow = clamp(age / 1.2, 0, 1), e = grow * grow * (3 - 2 * grow), rCm = BUBBLE_R * (a.scale ?? 1) * (0.25 + 0.75 * e), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
-        const cp = proj(a.x, a.y, zz), R = Math.max(6, rCm * baseScale);
+        // An expanding translucent dome: starts small and grows smoothly over its duration.
+        const span = Math.max(4, Math.min((a.end != null ? a.end - a.t : 12), 12));
+        const grow = clamp(age / span, 0, 1), e = 1 - Math.pow(1 - grow, 2), rCm = BUBBLE_R * (a.scale ?? 1) * (0.12 + 0.88 * e), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
+        const cp = proj(a.x, a.y, zz), R = Math.max(3.5, rCm * baseScale);
         g.save(); g.globalAlpha = fade;
         const gr = g.createRadialGradient(cp[0] - R * 0.3, cp[1] - R * 0.55, R * 0.08, cp[0], cp[1] - R * 0.25, R * 1.1); gr.addColorStop(0, 'rgba(224,242,254,.30)'); gr.addColorStop(0.7, 'rgba(56,189,248,.16)'); gr.addColorStop(1, 'rgba(14,165,233,.38)');
         g.fillStyle = gr; g.beginPath(); g.arc(cp[0], cp[1], R, Math.PI, TAU); g.ellipse(cp[0], cp[1], R, R * sinT, 0, 0, Math.PI); g.closePath(); g.fill();
@@ -752,7 +777,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   // ---- Shells: a bright tracer with a short trail while it flies, a streak that lingers, and a flash or spark where it lands ----
   if (view.shots) {
     for (const s of shots) {
-      if (s.t > t || t - s.end > 1.25 || s.x0 == null || s.x1 == null) continue;
+      if (s.t > t || t - s.end > 0.78 || s.x0 == null || s.x1 == null) continue;
       const dur = Math.max(0.05, s.end - s.t), frac = clamp((t - s.t) / dur, 0, 1), landed = t >= s.end, since = t - s.end;
       const has3d = s.z0 != null && s.z1 != null;
       const z0 = has3d ? s.z0 / 100 : ((s.shooter ? orientAt(s.shooter, s.t)?.z : null) ?? sampleZ(s.x0, s.y0)) + 2.2;
