@@ -4,8 +4,11 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
-import { armorTank3d } from '../armor3d.js';
+import { armorTank3d, shellPen } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX } from '../viewmath.js';
+
+let _silPromise = null;
+const getSilhouettes = () => (_silPromise ??= get('/api/tank-silhouettes').catch(() => ({})));
 
 const timeTicks = end => Array.from({ length: Math.floor(end / 60) + 1 }, (_, i) => [i * 60, clock(i * 60)]);
 const PREFS = 'tyr.viewer';
@@ -24,7 +27,7 @@ const BUBBLE_R = 2800;   // cm. Neither the replay nor GameData says how big a R
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
-  const [m, catalog] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null)]);
+  const [m, catalog, silhouettes] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null), getSilhouettes()]);
   if (navCtx?.isStale?.()) return [];
   const r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
   const fullElev = m.map ? await get('/api/map-elevation', { map: m.map }).catch(() => null) : null;
@@ -293,15 +296,19 @@ export default async function match(id, navCtx) {
   // ---------- The viewer ----------
   const saved = prefs();
   const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
-    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true,
+    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, isoBlocks: saved.isoBlocks ?? false,
+    actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null };
   const cam = { z: 1, ox: 0, oy: 0 };
   let pinned = null;  // clicked item popup: { kind, data, wx, wy }
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, labels: view.labels, speed: view.speed });
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, isoBlocks: view.isoBlocks, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
   const popup = el('div', { class: 'mv-popup', hidden: true, role: 'dialog', 'aria-label': 'Selected map detail' });
+  const actionCamEl = el('div', { class: 'mv-acam', hidden: true, role: 'region', 'aria-label': 'Shot impact Action Cam' });
+  const tipToastEl = el('div', { class: 'mv-tip-toast', hidden: true, role: 'status', 'aria-live': 'polite' });
+  const momentBar = el('div', { class: 'mv-moment-bar', hidden: true, 'aria-hidden': 'true' });
   const zoomOutBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom out', 'aria-label': 'Zoom out' }, '−');
   const zoomLabel = el('span', { class: 'num mv-zlabel' }, '1.0×');
   const zoomInBtn = el('button', { class: 'act ghost small', type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in' }, '+');
@@ -599,9 +606,68 @@ export default async function match(id, navCtx) {
       if (text) { const x = to[0] + 10, y = to[1] + 22; g.lineWidth = 2.5; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(text, x, y); g.fillStyle = 'rgba(250,204,21,.9)'; g.fillText(text, x, y); }
     }
   }
-  // Specific top-down silhouettes for all 20 Tyr tanks (hull + distinct turret/barrel/feature).
+  // Top-down silhouettes from each tank's real GLB armor mesh (falling back to hand-tuned hulls if unavailable).
   function drawTankBody(g, p, x, y, ori, size, sScale, c, jet = false, wreck = false) {
     const hr = ori.hull * Math.PI / 180, code = p.code, tc = p.tclass;
+    const sil = !jet ? silhouettes?.[code] : null;
+    if (sil && sil.hull?.length >= 3) {
+      // Scale metres -> screen pixels so each tank keeps its true relative size and silhouette.
+      const spanM = Math.max(4, sil.L1 - sil.L0);
+      const targetLen = (size + (tc === 'Heavy' ? 5.8 : tc === 'Light' ? 3.2 : 4.6)) * sScale;
+      const mpx = targetLen / spanM;
+      const mx = (vx, vz) => [vx * mpx, vz * mpx];
+      g.save(); g.translate(x, y); g.rotate(hr);
+      // Real tracks / lower hull boxes
+      if (sil.trackL || sil.trackR) {
+        g.fillStyle = 'rgba(0,0,0,.68)';
+        for (const bx of [sil.trackL, sil.trackR]) {
+          if (!bx) continue;
+          g.fillRect(bx[0] * mpx, bx[1] * mpx, Math.max(2, (bx[2] - bx[0]) * mpx), Math.max(1.8, (bx[3] - bx[1]) * mpx));
+        }
+      }
+      // Real hull silhouette
+      g.fillStyle = c; g.strokeStyle = wreck ? 'rgba(0,0,0,.8)' : C.ground; g.lineWidth = 1.25;
+      g.beginPath();
+      sil.hull.forEach(([vx, vz], i) => { const [px, py] = mx(vx, vz); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+      g.closePath(); g.fill(); g.stroke();
+      // Subtle nose chevron so heading always reads clearly
+      if (!wreck) {
+        g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.2;
+        g.beginPath(); g.moveTo(sil.L1 * 0.55 * mpx, -sil.W * 0.25 * mpx); g.lineTo(sil.L1 * 0.92 * mpx, 0); g.lineTo(sil.L1 * 0.55 * mpx, sil.W * 0.25 * mpx); g.stroke();
+      }
+      g.restore();
+
+      // Real turret silhouette rotated to turret heading, plus gun barrel.
+      const tr = (ori.turret ?? ori.hull) * Math.PI / 180;
+      const txW = Math.cos(hr) * sil.tx * mpx, tyW = Math.sin(hr) * sil.tx * mpx;
+      const isSniper = code === 'Deadeye' || code === 'CanOpener';
+      const BL = Math.max(sil.gl || 0, isSniper ? 7.8 : tc === 'Heavy' ? 5.8 : tc === 'Light' ? 4.2 : 5.2) * mpx;
+      g.save(); g.translate(x + txW, y + tyW); g.rotate(tr);
+      if (ori.turret != null) {
+        g.lineCap = 'round';
+        g.strokeStyle = C.ground; g.lineWidth = isSniper ? 3.0 : tc === 'Heavy' ? 4.0 : 3.2;
+        g.beginPath(); g.moveTo(0, 0); g.lineTo(BL, 0); g.stroke();
+        g.strokeStyle = wreck ? '#6b6560' : '#f1f5f9'; g.lineWidth = isSniper ? 1.3 : tc === 'Heavy' ? 2.0 : 1.5;
+        g.beginPath(); g.moveTo(0, 0); g.lineTo(BL, 0); g.stroke();
+      }
+      if (sil.turret?.length >= 3) {
+        g.fillStyle = c; g.strokeStyle = 'rgba(0,0,0,.78)'; g.lineWidth = 1.1;
+        g.beginPath();
+        sil.turret.forEach(([vx, vz], i) => { const [px, py] = mx(vx, vz); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+        g.closePath(); g.fill(); g.stroke();
+      } else {
+        g.fillStyle = c; g.strokeStyle = 'rgba(0,0,0,.78)'; g.lineWidth = 1.1;
+        g.beginPath(); g.arc(0, 0, Math.max(2.4, sil.W * 0.42 * mpx), 0, 7); g.fill(); g.stroke();
+      }
+      if (!wreck && code === 'Healer') {
+        g.strokeStyle = '#fff'; g.lineWidth = 1.2;
+        g.beginPath(); g.moveTo(-2.3, 0); g.lineTo(2.3, 0); g.moveTo(0, -2.3); g.lineTo(0, 2.3); g.stroke();
+      } else if (!wreck && code === 'Slow') {
+        ring(g, 0, 0, Math.max(2, sil.tw * 0.45 * mpx), '#bae6fd', 1.1, .9);
+      }
+      g.restore();
+      return;
+    }
     const L = (size + (tc === 'Heavy' ? 2.6 : tc === 'Light' ? 1.8 : 2.1)) * sScale;
     const W = (size + (tc === 'Heavy' ? 1.2 : tc === 'Light' ? -0.9 : 0.0)) * sScale;
     g.save(); g.translate(x, y); g.rotate(hr);
@@ -754,7 +820,8 @@ export default async function match(id, navCtx) {
         else if (w.kind === 'jet') { if (t < w.tForm) ring(g, x, y, size + 14 - 9 * (age / Math.max(.3, w.tForm - w.t0)), fx.color, 2, .9); }
         else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['siege', 'raise'].includes(w.kind) ? [4, 3] : undefined);
       }
-      if (p.name === view.focus) ring(g, x, y, size + 7, C.ink, 1.6, .88);
+      if (p.me) { ring(g, x, y, size + 6.5, color(p), 2.0, .92); ring(g, x, y, size + 9.5, '#fff', 1.1, .55); }
+      if (p.name === view.focus && !p.me) ring(g, x, y, size + 7, C.ink, 1.6, .88);
       if (view.abilities) for (const cg of p.comps ?? []) {   // a small tag over your tank when one of your components fires
         const age = t - cg.t; if (age < 0 || age > 2.2) continue;
         font(g, 10, 700); g.textAlign = 'center'; g.globalAlpha = Math.min(1, (2.2 - age) / .8); const txt = cg.names.join(' + '), yy = y - size - 22 - age * 5; g.lineWidth = 3; g.strokeStyle = 'rgba(30,20,50,.85)'; g.strokeText(txt, x, yy); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, yy); g.textAlign = 'left'; g.globalAlpha = 1;
@@ -822,7 +889,7 @@ export default async function match(id, navCtx) {
   function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes });
       if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
       return;
     }
@@ -847,6 +914,7 @@ export default async function match(id, navCtx) {
     clampCam();
     const t = now, zv = camView(V);
     time.textContent = `${clock(t)} / ${clock(end)}`; time.title = matchLeft(t) != null ? `The in-game timer reads ${clock(matchLeft(t))} left` : 'Time into the replay'; slider.value = t; updateSide(t);
+    updateActionCam(t); updateReplayTip(t);
     if (view.layer !== 'replay' && view.layer !== 'iso') { const key = `${view.layer}|${view.who}|${view.shots}|${Math.floor(t)}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
     spots = []; const t0 = performance.now(); drawFrame(ctx, zv, t, { hover: true }); collecting = false;
     frameMs = frameMs ? frameMs * .85 + (performance.now() - t0) * .15 : performance.now() - t0; canvas.dataset.frameMs = frameMs.toFixed(1);   // how long drawing a frame takes, averaged
@@ -1052,6 +1120,192 @@ export default async function match(id, navCtx) {
   });
 
   // Playback, smooth: requestAnimationFrame moves the clock; Bullet cam speeds up between shots & slows on impacts.
+  // Action cam shows the target tank's real 3D armor model rotated toward the incoming shell whenever a placed shot lands.
+  // Replay tips show timestamped coaching popups for successes and failures during playback.
+  const shotPrio = s => (me && s.targetTank === me.name ? 3 : me && s.by === me.name ? 2 : view.focus && (s.targetTank === view.focus || s.by === view.focus) ? 1.5 : 1);
+  const placedShots = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect')).sort((a, b) => a.end - b.end);
+  const actionCamBtn = el('button', { class: 'act ghost small mv-toggle', type: 'button', 'aria-pressed': String(view.actionCam), title: 'Show a 3D armor Impact Cam when a shot lands' }, 'Action cam');
+  actionCamBtn.classList.toggle('is-on', view.actionCam);
+  let activeAcamShot = null, acamDismissed = null, acamModel = null;
+  actionCamBtn.addEventListener('click', () => {
+    view.actionCam = !view.actionCam; remember();
+    actionCamBtn.setAttribute('aria-pressed', String(view.actionCam));
+    actionCamBtn.classList.toggle('is-on', view.actionCam);
+    if (!view.actionCam) { actionCamEl.hidden = true; activeAcamShot = null; acamModel = null; }
+    else updateActionCam(now);
+  });
+  function updateActionCam(t) {
+    if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { actionCamEl.hidden = true; return; }
+    // Pick the best shot currently landing or just landed within [end - 0.15, end + 2.4].
+    let best = null, bestScore = -1;
+    for (const s of placedShots) {
+      if (s === acamDismissed) continue;
+      if (t < s.end - 0.15 || t > s.end + 2.4) continue;
+      const sc = shotPrio(s) * 10 - Math.abs(t - s.end);
+      if (sc > bestScore) { bestScore = sc; best = s; }
+    }
+    if (!best) { actionCamEl.hidden = true; activeAcamShot = null; acamModel = null; return; }
+    const progress = clamp((t - (best.end - 0.15)) / 0.45, 0.08, 1);
+    const imp = best.impact, targetP = PB.get(best.targetTank), shooterP = best.shooter;
+    // Direction vector pointing FROM hit TOWARD the incoming shooter in local tank coords (X right, Y fwd, Z up).
+    const relRad = ((imp.rel ?? 0) * Math.PI) / 180;
+    const fromX = Math.sin(relRad), fromY = Math.cos(relRad);
+    const fromZ = imp.dz != null ? clamp(imp.dz / 60, -0.5, 0.6) : 0.18;
+    const tracer = { fromX, fromY, fromZ, outcome: best.outcome, progress };
+    if (best !== activeAcamShot) {
+      activeAcamShot = best;
+      const part = imp.trackHit ? 'lower' : imp.part;
+      const penInfo = shooterP ? shellPen(catalog, shooterP.code ?? shooterP.tank, best.ammo ?? 'Standard') : {};
+      // Rotate armor viewer to look along the incoming shell line (offset 22° so the plate angle reads clearly).
+      const camYaw = clamp(-(imp.rel ?? 0) + (imp.rel >= 0 ? -20 : 20), -180, 180);
+      const camPitch = clamp(imp.dz != null ? 18 + imp.dz * 0.9 : 22, 8, 52);
+      acamModel = armorTank3d({
+        tank: targetP?.tank ?? best.targetTank,
+        width: 216, height: 152, compact: true, numbers: false, showLegend: false, allowFullscreen: false,
+        label: targetP?.tank ?? 'target', mode: 'plate',
+        hilite: part ? { part, zone: imp.zone } : null,
+        yaw: camYaw, pitch: camPitch,
+        pen: penInfo.pen ?? null, penLabel: penInfo.penLabel ?? '',
+        tracer,
+      });
+      const outcomeLabel = best.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED';
+      const penText = penInfo.pen ? `${penInfo.isHe ? 'HE · ' : ''}${penInfo.pen} mm pen` : (best.ammo ?? 'Standard');
+      const dmgText = best.hit?.amount ? `−${num(best.hit.amount)} HP` : null;
+      const whoTitle = `${targetP?.me ? 'You' : (targetP?.name ?? '?')} · ${targetP?.tank ?? '?'}`;
+      const fromLine = shooterP ? `${shooterP.me ? 'You' : shooterP.tank} → ${penText}` : penText;
+      actionCamEl.replaceChildren(
+        el('div', { class: 'mv-acam-head' },
+          el('span', { class: `mv-pop-badge ${best.outcome}` }, outcomeLabel),
+          el('b', {}, 'Action cam'),
+          el('span', { class: 'num mv-acam-time' }, clock(best.end)),
+          el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Dismiss Action Cam', onclick: () => { acamDismissed = best; actionCamEl.hidden = true; } }, '×')),
+        el('div', { class: 'mv-acam-body' },
+          acamModel,
+          el('div', { class: 'mv-acam-meta' },
+            el('div', { class: 'mv-acam-target' }, whoTitle),
+            el('div', {}, `${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`),
+            el('div', { class: 'mv-acam-sub' }, fromLine),
+            el('div', { class: 'mv-acam-sub' }, [dmgText, best.dist_m != null ? `${best.dist_m} m` : null, imp.vert].filter(Boolean).join(' · ') || 'Estimated impact'),
+            el('button', { class: 'act ghost small mv-acam-btn', type: 'button', onclick: () => activate('armor') }, 'Open Armor tab →'))));
+      actionCamEl.hidden = false;
+    } else if (acamModel?.setTracer) {
+      acamModel.setTracer(tracer);
+    }
+  }
+
+  // Build timestamped coaching moments (successes & failures) for this match.
+  const replayTipsList = (() => {
+    const out = [];
+    const add = (t, tone, title, text) => {
+      if (t == null || !isFinite(t)) return;
+      out.push({ t: clamp(t, 0, end), tone, title, text });
+    };
+    // 1. Narrative items with timestamps (already written specifically for this match).
+    for (const sec of m.narrative?.sections ?? []) {
+      const kind = sec.kind === 'good' ? 'good' : sec.kind === 'bad' ? 'bad' : 'turn';
+      for (const it of sec.items ?? []) {
+        if (it.t != null && it.text) {
+          add(it.t, kind, kind === 'good' ? 'Good play' : kind === 'bad' ? 'Fix this' : 'Turning point', it.text);
+        }
+      }
+    }
+    // 2. Your kills, bounced shots, penetrating shots taken, module breaks, and death.
+    if (me) {
+      for (const d of m.deaths) {
+        if (d.killer === me.name) {
+          const vic = PB.get(d.victim)?.tank ?? 'enemy';
+          add(d.t, 'good', `Eliminated ${vic}`, 'Nice finish! Keep tracking reload timers and push the numbers advantage.');
+        } else if (d.victim === me.name) {
+          const kil = d.killer ? (PB.get(d.killer)?.tank ?? d.killer) : 'enemy fire';
+          add(d.t, 'bad', `Destroyed by ${kil}`, 'Review the last 10 seconds: check whether you were angled toward them, out of cover, or isolated from your team.');
+        }
+      }
+      let lastBounce = -10, lastPen = -10, lastBig = -10;
+      for (const s of placedShots) {
+        const imp = s.impact;
+        if (s.targetTank === me.name && s.outcome === 'deflect' && s.end - lastBounce >= 4) {
+          lastBounce = s.end;
+          const by = s.shooter?.tank ?? 'enemy';
+          add(s.end, 'good', `Bounced ${by} shell`, `Held on ${imp.label} at ${imp.plateAngle}°. Keep angling that plate when peeking.`);
+        } else if (s.targetTank === me.name && s.outcome === 'hit' && s.end - lastPen >= 5) {
+          lastPen = s.end;
+          const by = s.shooter?.tank ?? 'enemy', dmg = s.hit?.amount ? `${num(s.hit.amount)} dmg` : 'hit';
+          const angleTip = imp.zone === 'Rear' ? 'Avoid showing your rear — reverse into cover instead of turning away.'
+            : (imp.zone === 'Left side' || imp.zone === 'Right side') ? 'Try angling your hull ~25–35° toward the threat to thicken side armor.'
+            : imp.plateAngle < 18 ? 'You were nearly flat-on. Wiggle or angle your front plate slightly between shots.'
+            : 'Use hard cover or cresting height so only your strongest turret face is exposed.';
+          add(s.end, 'bad', `Penetrated (${dmg})`, `${by} hit your ${imp.label} (${imp.plateAngle}°). ${angleTip}`);
+        } else if (s.by === me.name && s.outcome === 'hit' && (s.hit?.amount ?? 0) >= 220 && s.end - lastBig >= 5) {
+          lastBig = s.end;
+          const vic = PB.get(s.targetTank)?.tank ?? 'target';
+          add(s.end, 'good', `Big hit (${num(s.hit.amount)}) on ${vic}`, `Connected on ${imp.label} at ${imp.plateAngle}°. Press shots when enemies show flat sides.`);
+        }
+      }
+      for (const c of critList) {
+        if (c.p.me) add(c.t, 'bad', `${CRIT[c.kind]} knocked out`, c.kind === 'track' ? 'Tracked in the open — keep repair timing and cover in mind.' : 'Module damaged — disengage briefly until it recovers.');
+      }
+    }
+    out.sort((a, b) => a.t - b.t);
+    // Keep moments spaced cleanly (drop exact duplicate timestamps).
+    const dedup = [];
+    for (const item of out) {
+      if (dedup.length && Math.abs(item.t - dedup[dedup.length - 1].t) < 2.2 && item.tone === dedup[dedup.length - 1].tone) continue;
+      dedup.push(item);
+    }
+    return dedup;
+  })();
+
+  const renderMomentTicks = () => {
+    if (!end || !replayTipsList.length) { momentBar.hidden = true; return; }
+    momentBar.hidden = !view.replayTips;
+    momentBar.replaceChildren(...replayTipsList.map(ev => el('button', {
+      type: 'button',
+      class: `mv-mtick ${ev.tone}`,
+      style: `left:${(ev.t / end * 100).toFixed(2)}%`,
+      title: `${clock(ev.t)} · ${ev.title}`,
+      onclick: () => seek(ev.t),
+    })));
+  };
+  let tipDismissedAt = null, lastTipShown = null;
+  function updateReplayTip(t) {
+    if (!view.replayTips || (view.layer !== 'replay' && view.layer !== 'iso') || !replayTipsList.length) { tipToastEl.hidden = true; return; }
+    let active = null;
+    for (const ev of replayTipsList) {
+      if (ev.t <= t && t - ev.t <= 4.6) active = ev;
+    }
+    if (!active || active === tipDismissedAt) { tipToastEl.hidden = true; return; }
+    if (active !== lastTipShown) {
+      lastTipShown = active;
+      const badge = active.tone === 'good' ? 'SUCCESS' : active.tone === 'bad' ? 'TIP / FIX' : 'MOMENT';
+      tipToastEl.className = `mv-tip-toast tone-${active.tone}`;
+      tipToastEl.replaceChildren(
+        el('div', { class: 'mv-tip-head' },
+          el('span', { class: 'mv-tip-badge' }, badge),
+          el('span', { class: 'num mv-tip-time' }, clock(active.t)),
+          el('b', {}, active.title),
+          el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Hide tip', onclick: () => { tipDismissedAt = active; tipToastEl.hidden = true; } }, '×')),
+        el('p', {}, active.text));
+    }
+    tipToastEl.hidden = false;
+  }
+
+  const tipsBtn = el('button', { class: 'act ghost small mv-toggle', type: 'button', 'aria-pressed': String(view.replayTips), title: 'Show timestamped tips on successes & failures during playback' }, 'Tips');
+  tipsBtn.classList.toggle('is-on', view.replayTips);
+  const tipPrevBtn = el('button', { class: 'act ghost small mv-step', type: 'button', hidden: !view.replayTips, title: 'Jump to previous tip moment', onclick: () => { const prev = replayTipsList.findLast(ev => ev.t < now - 0.5); if (prev) { tipDismissedAt = null; seek(prev.t); } } }, '‹');
+  const tipNextBtn = el('button', { class: 'act ghost small mv-step', type: 'button', hidden: !view.replayTips, title: 'Jump to next tip moment', onclick: () => { const nxt = replayTipsList.find(ev => ev.t > now + 0.5); if (nxt) { tipDismissedAt = null; seek(nxt.t); } } }, '›');
+  tipsBtn.addEventListener('click', () => {
+    view.replayTips = !view.replayTips; remember();
+    tipsBtn.setAttribute('aria-pressed', String(view.replayTips));
+    tipsBtn.classList.toggle('is-on', view.replayTips);
+    tipPrevBtn.hidden = !view.replayTips || !replayTipsList.length;
+    tipNextBtn.hidden = !view.replayTips || !replayTipsList.length;
+    tipDismissedAt = null;
+    renderMomentTicks();
+    updateReplayTip(now);
+  });
+  tipPrevBtn.hidden = !view.replayTips || !replayTipsList.length;
+  tipNextBtn.hidden = !view.replayTips || !replayTipsList.length;
+
   let bulletCam = false;
   const bulletBadge = el('span', { class: 'mv-bcam-state', hidden: true });
   const bulletBtn = el('button', { class: 'act ghost small mv-bcam', type: 'button', 'aria-pressed': 'false', title: 'Fast-forward between shots, slow down on shots & big hits' }, 'Bullet cam');
@@ -1061,6 +1315,7 @@ export default async function match(id, navCtx) {
     bulletBtn.classList.toggle('is-on', bulletCam);
     bulletBadge.hidden = !bulletCam;
     bulletBadge.textContent = '';
+    if (bulletCam && !view.actionCam) { actionCamBtn.click(); }
   });
   const bulletSpeed = t => {
     const bigHit = shots.some(s => isBigShot(s) && t >= s.t - 0.15 && t <= s.end + 0.7) || hits.some(h => (h.amount >= highDmgCutoff || h.exact) && Math.abs(t - h.t) <= 0.6);
@@ -1137,9 +1392,10 @@ export default async function match(id, navCtx) {
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
       spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
+      opt('isoBlocks', 'Estimated obstacles', 'Grey blocks where no tank drove but tanks drove around (off by default)'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
-      labelPick(), el('p', { class: 'mv-opt-note' }, 'Grey raised blocks are ground no tank drove on but tanks drove around. They are estimated, not measured.'));
+      labelPick());
     else if (l === 'damage') kids.push(el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Whose damage'), segmented('Whose damage', whose, view.who, v => { set('who')(v); fillLayers(); }, { small: true })), opt('shots', 'Lines to the shooter', 'Solid lines are killing blows the replay names exactly'));
     layersPop.replaceChildren(...kids.filter(Boolean));
   };
@@ -1165,7 +1421,11 @@ export default async function match(id, navCtx) {
   const speedPick = v => { view.speed = v; remember(); speedBox.replaceChildren(segmented('Playback speed', [1, 2, 4, 8, 16].map(s => [s, `${s}×`]), view.speed, speedPick, { small: true })); };
   speedPick(view.speed);
   const layerSeg = el('span', { class: 'mv-layerseg' });
-  const drawBar = () => controls.replaceChildren(layerSeg, el('span', { class: 'mv-grow' }), bulletBadge, bulletBtn, layersWrap, zoomBox, exportBox);
+  const drawBar = () => controls.replaceChildren(
+    layerSeg,
+    el('span', { class: 'mv-grow' }),
+    el('span', { class: 'mv-ctl-group' }, bulletBadge, bulletBtn, actionCamBtn, tipsBtn, tipPrevBtn, tipNextBtn),
+    el('span', { class: 'mv-ctl-group' }, layersWrap, zoomBox, exportBox));
 
   // ---------- Side bars: every tank's health now and when it took damage, and from whom ----------
   const eyeIcon = () => svg('svg', { viewBox: '0 0 24 24', class: 'mv-eye-ico', 'aria-hidden': 'true' }, svg('path', { d: 'M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z' }), svg('circle', { cx: 12, cy: 12, r: 3.6 }));
@@ -1333,14 +1593,14 @@ export default async function match(id, navCtx) {
     m.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null,
     controls,
     el('div', { class: 'mv-body' },
-      el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup),
-        el('div', { class: 'tools player' }, play, speedBox, slider, time)),
+      el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup, actionCamEl, tipToastEl),
+        el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, slider, momentBar), time))),
       sidebar),
     el('div', { class: 'mv-foot' }, keys, help));
 
   // ---------- Sub-tabs ----------
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const TABS = [['map', 'Map'], ['armor', 'Armor'], ['summary', 'Summary'], ['board', 'Scoreboard and loadouts'], ['spot', 'Spotting and shots'], ['adv', 'Advanced']];
+  const TABS = [['map', 'Map'], ['armor', 'Armor'], ['heat', 'Heatmaps'], ['summary', 'Summary'], ['board', 'Scoreboard and loadouts'], ['spot', 'Spotting and shots'], ['adv', 'Advanced']];
   const panels = {}, builders = {};
   const cardGrid = (...kids) => el('div', { class: 'mv-grid' }, kids.flat().filter(Boolean));
   const showOnMap = (layer, t) => { activate('map'); view.layer = layer; now = clamp(t, 0, end); heatKey = null; remember(); redrawControls(); updateZoomUI(); render(); canvas.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' }); };
@@ -1351,7 +1611,8 @@ export default async function match(id, navCtx) {
       { head: 'Lost', num: true, cell: f => f.lost }, { head: 'Killed', num: true, cell: f => f.killed }, { head: 'Taken', num: true, cell: f => num(f.taken) }, { head: 'Dealt', num: true, cell: f => num(f.dealt) }],
     r.fights, { dense: true, open: f => showOnMap('fights', f.end) })) : null;
   builders.map = () => [viewer];
-  builders.armor = () => [cardGrid(armorCard(shots, me, P))];
+  builders.armor = () => [cardGrid(armorCard(shots, me, P, catalog))];
+  builders.heat = () => [cardGrid(matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me))];
   builders.summary = () => [narrativeCard(m.narrative, m, me, jump),
     cardGrid(adviceCard(r.advice), m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'mv-wide mv-tips' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
@@ -1407,7 +1668,7 @@ export default async function match(id, navCtx) {
   };
   // Start where the tanks first move, not on an empty map.
   now = clamp(r.phase_start ?? Math.min(...P.filter(p => p.T.length).map(p => p.T[0]), end), 0, end);
-  drawBar(); redrawControls(); updateZoomUI();
+  drawBar(); redrawControls(); updateZoomUI(); renderMomentTicks();
   return [head, tabBar, el('div', { class: 'mv-panels' }, ...TABS.map(([k]) => panels[k])), () => redraw()];
 }
 
@@ -1808,23 +2069,25 @@ function verticalCard(P, hits, elev, me, orientAt, jump) {
     note('Toggle "Depth map" on the replay viewer to shade terrain elevation directly from tank positions driven in this match. Negative Δz means firing uphill; positive means firing downhill.'));
 }
 
-function armorCard(shots, me, P) {
+function armorCard(shots, me, P, catalog) {
   if (!shots.some(s => s.impact)) return card({ eyebrow: 'Armor', title: 'Where shots landed', cls: 'mv-wide' }, el('p', { class: 'few' }, 'No shells with a placed impact in this match.'));
-  return card({ eyebrow: 'Armor · estimated plates', title: 'Where shots landed', cls: 'mv-wide',
-    summary: 'The real armour model of the tank that was shot, shaded by plate thickness (mm). Pick whose shots and which tank, drag to turn it, and use the corner button for full screen.' }, matchArmor3d(shots, me, P));
+  return card({ eyebrow: 'Armor · real GLB plates', title: 'Where shots landed', cls: 'mv-wide',
+    summary: 'The real armor model of the tank that was shot, shaded by plate thickness (mm) or vs. shooter penetration (HE = 50 mm). Click any shot in the list to inspect its exact incoming angle.' }, matchArmor3d(shots, me, P, catalog));
 }
-// 3D armor model for this match: every placed shell as a dot on its plate, shaded by count. Drag to turn it.
-function matchArmor3d(shots, me, P) {
-  const tankOf = name => P.find(p => p.name === name)?.tank ?? null;
+// 3D armor model for this match: true mm colors by default, shell penetration check (HE = 50 mm), and clickable shot inspector.
+function matchArmor3d(shots, me, P, catalog) {
+  const byName = new Map(P.map(p => [p.name, p]));
+  const tankOf = name => byName.get(name)?.tank ?? null;
   const sets = [['all', 'Everyone', () => true], ['onme', 'Shots on you', s => me && s.targetTank === me.name], ['byme', 'Your shots', s => me && s.by === me.name]];
-  let pick = me ? 'onme' : 'all', tank = null;
-  const holder = el('div', { class: 'mv-armor3d' });
+  const modes = [['plate', 'Armor mm'], ['imp', 'Impacts'], ['hit', 'Pens'], ['bounce', 'Bounces']];
+  let pick = me ? 'onme' : 'all', tank = null, shadeMode = 'plate', shooterCode = '', shellName = 'Standard', selectedShot = null;
+  const holder = el('div', { class: 'mv-armor3d-wrap' });
   const draw = () => {
     const f = sets.find(x => x[0] === pick)[2];
     const all = shots.filter(s => s.impact && s.targetTank && (s.outcome === 'hit' || s.outcome === 'deflect') && (s.impact.part || s.impact.trackHit) && f(s));
     const counts = new Map(); for (const s of all) counts.set(s.targetTank, (counts.get(s.targetTank) ?? 0) + 1);
     const tanks = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
-    if (!tanks.includes(tank)) tank = tanks.includes(me?.name) && pick !== 'byme' ? me.name : tanks[0] ?? null;
+    if (!tanks.includes(tank)) { tank = tanks.includes(me?.name) && pick !== 'byme' ? me.name : tanks[0] ?? null; selectedShot = null; }
     const mine = all.filter(s => s.targetTank === tank);
     const cells = new Map(), dots = [];
     for (const s of mine) {
@@ -1833,15 +2096,117 @@ function matchArmor3d(shots, me, P) {
       if (s.outcome === 'hit') c.hits++; else c.bounces++;
       dots.push({ part, zone: s.impact.zone, outcome: s.outcome });
     }
+    const penInfo = shooterCode && catalog ? shellPen(catalog, shooterCode, shellName) : selectedShot?.shooter && catalog ? shellPen(catalog, selectedShot.shooter.code ?? selectedShot.shooter.tank, selectedShot.ammo ?? 'Standard') : {};
+    const shooterChoices = catalog?.tanks ? Object.entries(catalog.tanks).filter(([, t]) => t.stats?.ShellPenetration).sort((a, b) => a[1].name.localeCompare(b[1].name)) : [];
+    const shellChoices = catalog?.ammo ? Object.values(catalog.ammo).filter(a => a.selectable && a.modifiers).map(a => a.name) : ['Standard'];
+    if (!shellChoices.includes('Standard')) shellChoices.unshift('Standard');
+    const selImp = selectedShot?.impact;
+    const selRelRad = ((selImp?.rel ?? 0) * Math.PI) / 180;
+    const viewer3d = mine.length ? armorTank3d({
+      tank: tankOf(tank), cells: [...cells.values()], dots, mode: shadeMode,
+      label: tankOf(tank) ?? tank, width: 580, height: 420,
+      hilite: selImp ? { part: selImp.trackHit ? 'lower' : selImp.part, zone: selImp.zone } : null,
+      yaw: selImp ? clamp(-(selImp.rel ?? 0) + (selImp.rel >= 0 ? -18 : 18), -180, 180) : -35,
+      pitch: selImp ? clamp(18 + (selImp.dz ?? 0) * 0.9, 8, 52) : 24,
+      pen: penInfo.pen ?? null, penLabel: penInfo.penLabel ?? '',
+      tracer: selImp ? { fromX: Math.sin(selRelRad), fromY: Math.cos(selRelRad), fromZ: selImp.dz != null ? clamp(selImp.dz / 60, -0.5, 0.6) : 0.18, outcome: selectedShot.outcome, progress: 1 } : null,
+    }) : null;
+    const shotRows = mine.slice().sort((a, b) => a.end - b.end);
     holder.replaceChildren(
-      el('div', { class: 'armor-controls' }, segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true }),
-        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t === me?.name ? 'You' : t} (${tankOf(t) ?? '?'}) · ${counts.get(t)} shells`))) : null),
-      mine.length ? armorTank3d({ tank: tankOf(tank), cells: [...cells.values()], dots, label: tankOf(tank) ?? tank, width: 640, height: 440 }) : el('p', { class: 'few' }, 'No placed shells in this group.'),
-      el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: 'background:#f87171' }), 'penetrated'), el('span', {}, el('i', { style: 'background:#fbbf24' }), 'bounced'),
-        el('span', { class: 'dim' }, 'The tank is its real armour mesh, shaded by plate value. Dots sit on the plate the shell was estimated to hit, not the exact spot.')));
+      el('div', { class: 'armor-controls' },
+        segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true }),
+        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; selectedShot = null; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t === me?.name ? 'You' : t} (${tankOf(t) ?? '?'}) · ${counts.get(t)} shells`))) : null,
+        segmented('Shade', modes, shadeMode, k => { shadeMode = k; draw(); }, { small: true }),
+        shooterChoices.length ? el('span', { class: 'armor-pen' },
+          el('select', { 'aria-label': 'Check penetration against', onchange: e => { shooterCode = e.target.value; selectedShot = null; draw(); } },
+            el('option', { value: '' }, 'Check pen: off'),
+            shooterChoices.map(([code, t]) => el('option', { value: code, selected: code === shooterCode }, `${t.name} · ${t.stats.ShellPenetration} mm`))),
+          shooterCode ? el('select', { 'aria-label': 'Shell', onchange: e => { shellName = e.target.value; draw(); } },
+            shellChoices.map(n => el('option', { value: n, selected: n === shellName }, /high\s*explosive/i.test(n) ? `${n} (50 mm pen)` : n))) : null) : null),
+      mine.length ? el('div', { class: 'mv-armor-grid' },
+        el('div', { class: 'mv-armor3d' },
+          viewer3d,
+          el('div', { class: 'armor-key' },
+            shadeMode === 'plate' && !penInfo.pen ? el('span', {}, 'Thin', el('i', { class: 'armor-ramp' }), 'Thick (mm)') : null,
+            el('span', {}, el('i', { style: 'background:#f87171' }), 'penetrated'),
+            el('span', {}, el('i', { style: 'background:#fbbf24' }), 'bounced'),
+            el('span', { class: 'dim' }, 'Hover any plate for exact mm · drag to turn · scroll to zoom'))),
+        el('div', { class: 'mv-armor-list' },
+          el('div', { class: 'eyebrow sub' }, `Placed shells (${shotRows.length}) — click to inspect`),
+          el('div', { class: 'mv-armor-shots' }, shotRows.map(s => {
+            const active = s === selectedShot;
+            const shP = s.shooter ? `${s.shooter.me ? 'You' : s.shooter.tank}` : '?';
+            const shPen = s.shooter && catalog ? shellPen(catalog, s.shooter.code ?? s.shooter.tank, s.ammo ?? 'Standard') : {};
+            return el('button', {
+              type: 'button',
+              class: `mv-ashot ${s.outcome}${active ? ' is-on' : ''}`,
+              onclick: () => { selectedShot = active ? null : s; draw(); },
+            },
+              el('span', { class: 'num' }, clock(s.end)),
+              el('span', { class: `mv-pop-badge ${s.outcome}` }, s.outcome === 'deflect' ? 'BOUNCE' : 'PEN'),
+              el('b', {}, s.impact.label),
+              el('small', {}, `${shP} · ${shPen.isHe ? 'HE 50mm' : (s.ammo ?? 'Std')} · ${s.impact.plateAngle}°${s.hit?.amount ? ` · −${num(s.hit.amount)}` : ''}`));
+          })))) : el('p', { class: 'few' }, 'No placed shells in this group.'));
   };
   draw();
   return holder;
+}
+
+// Per-match heatmaps (Time spent, Deaths, Damage taken, Damage dealt, Teams met) on this match's map.
+function matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me) {
+  let layer = 'time', who = 'all';
+  const routes = P.map(p => p.track.map(q => [q[1], q[2]]));
+  const allPoints = [...routes.flat(), ...m.deaths.filter(d => d.x != null).map(d => [d.x, d.y])];
+  const canvas = el('canvas', { class: 'mv-hm-canvas', role: 'img', 'aria-label': `Match heatmap for ${m.map ?? 'map'}` });
+  const keyBox = el('div', { class: 'armor-key' });
+  const renderHm = () => {
+    const p = plot(canvas, allPoints, m.fit, image, { w: 680, h: 680, ratio: Math.min(2, devicePixelRatio || 1) });
+    drawRoutes(p, routes.filter((_, i) => who === 'all' || P[i].side === who));
+    const keepP = pl => !pl ? false : who === 'all' || pl.side === who;
+    const byName = new Map(P.map(x => [x.name, x]));
+    if (layer === 'time') {
+      const pts = [];
+      for (const pl of P) if (keepP(pl)) for (const q of pl.track) pts.push([q[1], q[2], 1]);
+      drawHeat(p, pts, 1500);
+      keyBox.replaceChildren(el('span', { class: 'dim' }, 'Brighter spots show where the selected tanks spent the most time during this match.'));
+    } else if (layer === 'deaths') {
+      const ds = m.deaths.filter(d => d.x != null && keepP(byName.get(d.victim)));
+      drawHeat(p, ds.map(d => [d.x, d.y, 1]), 2200);
+      if (p.pictured) drawSquares(p, m.fit);
+      for (const d of ds) { const [x, y] = p.at(d.x, d.y); const pl = byName.get(d.victim); if (pl?.me) dot(p.g, x, y, 7, C.me); else cross(p.g, x, y, 5.5, pl ? C[pl.side] : '#fff'); }
+      keyBox.replaceChildren(el('span', { class: 'dim' }, `${ds.length} death${ds.length === 1 ? '' : 's'} shown on ${m.map ?? 'this map'}.`));
+    } else if (layer === 'taken') {
+      const hs = hits.filter(h => h.x != null && keepP(byName.get(h.victim)));
+      drawHeat(p, hs.map(h => [h.x, h.y, h.amount]), 1600);
+      if (p.pictured) drawSquares(p, m.fit);
+      for (const h of hs) { const [x, y] = p.at(h.x, h.y); const pl = byName.get(h.victim); dot(p.g, x, y, 3 + Math.min(5, h.amount / 180), pl ? C[pl.side] : C.enemy); }
+      keyBox.replaceChildren(el('span', { class: 'dim' }, `${hs.length} hit${hs.length === 1 ? '' : 's'} taken shown, weighted by damage.`));
+    } else if (layer === 'dealt') {
+      const hs = hits.filter(h => h.src && keepP(byName.get(h.src)));
+      const pts = hs.map(h => {
+        const sp = h.fromXY ?? null;
+        return sp ? [sp[0], sp[1], h.amount] : h.x != null ? [h.x, h.y, h.amount] : null;
+      }).filter(Boolean);
+      drawHeat(p, pts, 1600);
+      if (p.pictured) drawSquares(p, m.fit);
+      for (const [x, y, amt] of pts) { const [px, py] = p.at(x, y); dot(p.g, px, py, 3 + Math.min(5, amt / 180), C.ally); }
+      keyBox.replaceChildren(el('span', { class: 'dim' }, `${pts.length} traced damage event${pts.length === 1 ? '' : 's'} shown.`));
+    } else if (layer === 'met') {
+      drawHeat(p, (r.contacts ?? []).map(c => [c[1], c[2], 1]), 1800);
+      if (p.pictured) drawSquares(p, m.fit);
+      keyBox.replaceChildren(el('span', { class: 'dim' }, 'Areas where opposing tanks came within 150 m of each other in this match.'));
+    }
+    if (p.pictured && layer === 'time') drawSquares(p, m.fit);
+    void teamSide; void me;
+  };
+  const node = card({ eyebrow: 'This match · map heatmaps', title: `${m.map ?? 'Map'} heatmaps`, cls: 'mv-wide',
+    summary: 'Density heatmaps built strictly from this single match\'s replay.' },
+    el('div', { class: 'armor-controls' },
+      segmented('Layer', [['time', 'Time spent'], ['deaths', 'Deaths'], ['taken', 'Damage taken'], ['dealt', 'Damage dealt'], ['met', 'Teams met']], layer, v => { layer = v; renderHm(); }, { small: true }),
+      layer !== 'met' ? segmented('Whose', [['all', 'Everyone'], ['me', 'You'], ['ally', 'Your team'], ['enemy', 'Enemies']], who, v => { who = v; renderHm(); }, { small: true }) : null),
+    el('div', { class: 'mv-hm-wrap' }, canvas, keyBox));
+  requestAnimationFrame(renderHm);
+  return node;
 }
 
 // Separate shot accuracy & incoming non-connecting fire. Clean scoreboard stats stay untouched.

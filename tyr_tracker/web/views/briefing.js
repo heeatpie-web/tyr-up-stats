@@ -47,9 +47,9 @@ export default async function briefing({ map, tank } = {}) {
         rangeRows(b.tanks.map(t => ({ label: t.name, r: t, sub: `${num(t.damage)} dmg`, open: () => show('briefing', { map, tank: t.key }) })), { base, empty: 'None yet.' })),
       card({ eyebrow: 'Threats', title: 'Where and what kills you', summary: `${plural(b.deaths, 'death')} here in replays.` },
         el('div', { class: 'eyebrow sub' }, 'Squares'),
-        hbars(b.death_squares.slice(0, 6).map(([sq, n]) => ({ label: sq, value: n, text: String(n), cls: 'loss' })), { empty: 'No deaths in a known square.' }),
+        hbars(b.death_squares.slice(0, 6).map(([sq, n], i) => ({ label: sq, value: n, text: String(n), cls: `c${i % 6}` })), { empty: 'No deaths in a known square.' }),
         el('div', { class: 'eyebrow sub' }, 'Killed by'),
-        hbars(b.killers.slice(0, 6).map(([t, n]) => ({ label: t, value: n, text: String(n), cls: 'enemy' })), { empty: 'Nobody has killed you here yet.' })),
+        hbars(b.killers.slice(0, 6).map(([t, n], i) => ({ label: t, value: n, text: String(n), cls: `c${(i + 3) % 6}` })), { empty: 'Nobody has killed you here yet.' })),
       b.tank ? card({ eyebrow: 'Tips', title: `Playing ${b.tank_name}`, cls: 'span-2' },
         replayTips(map, b.tank), b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
     draw];

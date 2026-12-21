@@ -30,14 +30,18 @@ jobs:
           $app = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $backend = python -c "import tyr_tracker; print(tyr_tracker.__version__)"
           if ($tag -ne $app -or $tag -ne $backend) { throw "Tag $tag, package.json $app, backend $backend" }
-      - name: Fetch the game's pictures
+      - name: Fetch the game's pictures and armor models
         shell: pwsh
         run: |
           git -C vendor/GameData lfs install --local
           git -C vendor/GameData lfs pull --include="assets/images/**"
           if ($LASTEXITCODE) { throw "Picture download failed" }
+          git -C vendor/GameData lfs pull --include="assets/models/vehicles/*.glb" --exclude="assets/models/vehicles/*-*.glb"
+          if ($LASTEXITCODE) { throw "Armor model download failed" }
           $missing = Get-ChildItem vendor/GameData/assets/images -Recurse -Filter *.png | Where-Object Length -lt 200
           if ($missing) { throw "$($missing.Count) pictures were not downloaded" }
+          $missingModels = Get-ChildItem vendor/GameData/assets/models/vehicles -Filter *.glb | Where-Object { $_.BaseName -notmatch "-" -and $_.Length -lt 50000 }
+          if ($missingModels) { throw "$($missingModels.Count) armor models were not downloaded" }
       - name: Test
         run: |
           python -m unittest

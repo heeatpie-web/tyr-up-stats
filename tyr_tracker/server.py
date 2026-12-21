@@ -190,6 +190,8 @@ def answer(store, path, query, saved=None):
         return shots.cross_summary(store.db, me)
     if path == "/api/armor-model":
         return armormodel.model(first("tank"))
+    if path == "/api/tank-silhouettes":
+        return armormodel.silhouettes()
     if path == "/api/armor":
         return shots.armor_summary(store.db, me)
     if path == "/api/ability-impact":

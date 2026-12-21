@@ -259,3 +259,57 @@ main[data-view="match"] .mv-compbar small { color: var(--dim); font-size: var(--
 .mv-hide { border: 0; background: none; color: var(--soft); cursor: pointer; padding: 0 4px 0 0; font-size: 12px; line-height: 1; }
 .mv-row.hidden { opacity: .4; } .mv-row.hidden .mv-hide { color: var(--dim); }
 .mv-viewer:fullscreen { background: var(--bg, #0b1220); padding: 12px; overflow: auto; }
+
+
+/* ---- Controls cleanup, Action Cam, Replay Tips, Match Armor grid & Per-match Heatmaps ---- */
+main[data-view="match"] .mv-controls { flex-wrap: wrap; gap: 6px 10px; }
+main[data-view="match"] .mv-ctl-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+main[data-view="match"] .mv-grow { flex: 1 1 8px; }
+main[data-view="match"] .mv-toggle.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent), var(--surface) 78%); color: var(--ink); font-weight: 600; }
+main[data-view="match"] .mv-step { padding: 4px 7px; font-size: 14px; line-height: 1; }
+main[data-view="match"] .mv-scrubber-wrap { display: grid; gap: 2px; }
+main[data-view="match"] .mv-slider-box { position: relative; flex: 1 1 140px; min-width: 100px; display: flex; align-items: center; }
+main[data-view="match"] .mv-slider-box input[type=range] { width: 100%; margin: 0; }
+main[data-view="match"] .mv-moment-bar { position: absolute; left: 6px; right: 6px; bottom: -5px; height: 6px; pointer-events: none; }
+main[data-view="match"] .mv-moment-bar[hidden] { display: none; }
+main[data-view="match"] .mv-mtick { position: absolute; top: 0; width: 5px; height: 5px; border-radius: 50%; border: 0; padding: 0; transform: translateX(-50%); cursor: pointer; pointer-events: auto; background: #38bdf8; }
+main[data-view="match"] .mv-mtick.good { background: #4ade80; }
+main[data-view="match"] .mv-mtick.bad { background: #f87171; }
+main[data-view="match"] .mv-mtick:hover { transform: translateX(-50%) scale(1.6); }
+
+main[data-view="match"] .mv-acam { position: absolute; top: 10px; right: 10px; z-index: 7; width: 236px; padding: 8px; border-radius: 11px; border: 1px solid var(--hair); background: color-mix(in srgb, var(--surface), #060a0e 22%); box-shadow: 0 12px 30px rgba(0,0,0,.62); backdrop-filter: blur(8px); }
+main[data-view="match"] .mv-acam[hidden] { display: none; }
+main[data-view="match"] .mv-acam-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: var(--t2); }
+main[data-view="match"] .mv-acam-head b { flex: 1; font-size: var(--t2); color: var(--ink); }
+main[data-view="match"] .mv-acam-time { font-family: var(--mono); color: var(--dim); font-size: var(--t1); }
+main[data-view="match"] .mv-acam-body { display: grid; gap: 6px; }
+main[data-view="match"] .mv-acam-body .armor3d-box { width: 100%; border-radius: 8px; }
+main[data-view="match"] .mv-acam-meta { display: grid; gap: 2px; font-size: var(--t2); color: var(--soft); }
+main[data-view="match"] .mv-acam-target { font-weight: 700; color: var(--ink); }
+main[data-view="match"] .mv-acam-sub { color: var(--dim); font-size: var(--t1); }
+main[data-view="match"] .mv-acam-btn { margin-top: 4px; justify-self: start; }
+
+main[data-view="match"] .mv-tip-toast { position: absolute; left: 10px; bottom: 10px; z-index: 7; max-width: min(360px, calc(100% - 20px)); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--hair); border-left: 4px solid #38bdf8; background: color-mix(in srgb, var(--surface), #060a0e 16%); box-shadow: 0 10px 26px rgba(0,0,0,.58); font-size: var(--t2); line-height: 1.45; backdrop-filter: blur(8px); }
+main[data-view="match"] .mv-tip-toast[hidden] { display: none; }
+main[data-view="match"] .mv-tip-toast.tone-good { border-left-color: #4ade80; }
+main[data-view="match"] .mv-tip-toast.tone-bad { border-left-color: #f87171; }
+main[data-view="match"] .mv-tip-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+main[data-view="match"] .mv-tip-head b { flex: 1; font-size: var(--t3); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main[data-view="match"] .mv-tip-badge { font-size: 10px; font-weight: 800; letter-spacing: .05em; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, #38bdf8, transparent 80%); color: #7dd3fc; flex: none; }
+main[data-view="match"] .mv-tip-toast.tone-good .mv-tip-badge { background: color-mix(in srgb, #4ade80, transparent 80%); color: #86efac; }
+main[data-view="match"] .mv-tip-toast.tone-bad .mv-tip-badge { background: color-mix(in srgb, #f87171, transparent 80%); color: #fca5a5; }
+main[data-view="match"] .mv-tip-time { font-family: var(--mono); font-size: var(--t1); color: var(--dim); }
+main[data-view="match"] .mv-tip-toast p { margin: 0; color: var(--soft); }
+
+main[data-view="match"] .mv-armor3d-wrap { display: grid; gap: 10px; }
+main[data-view="match"] .mv-armor-grid { display: grid; grid-template-columns: minmax(300px, 580px) minmax(240px, 1fr); gap: 16px; align-items: start; }
+main[data-view="match"] .mv-armor-list { display: grid; gap: 6px; min-width: 0; }
+main[data-view="match"] .mv-armor-shots { display: grid; gap: 4px; max-height: 410px; overflow-y: auto; padding-right: 4px; }
+main[data-view="match"] .mv-ashot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--hair); background: var(--raise); color: var(--ink); text-align: left; cursor: pointer; font-size: var(--t2); }
+main[data-view="match"] .mv-ashot:hover { border-color: var(--soft); }
+main[data-view="match"] .mv-ashot.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent), var(--surface) 84%); }
+main[data-view="match"] .mv-ashot b { font-size: var(--t2); flex: 1 1 110px; }
+main[data-view="match"] .mv-ashot small { width: 100%; color: var(--dim); font-size: var(--t1); }
+main[data-view="match"] .mv-hm-wrap { display: grid; gap: 8px; justify-items: start; margin-top: 6px; }
+main[data-view="match"] canvas.mv-hm-canvas { width: 100%; max-width: 640px; height: auto; aspect-ratio: 1; border-radius: 10px; background: #0e1519; }
+@media (max-width: 980px) { main[data-view="match"] .mv-armor-grid { grid-template-columns: 1fr; } }

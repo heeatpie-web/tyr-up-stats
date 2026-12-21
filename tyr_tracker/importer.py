@@ -15,6 +15,8 @@ from .extract import EXTRACTOR_VERSION, extract, peek_match_id
 
 MAGIC = 0x1CA2E27F
 SETTLE_SECONDS = 15
+# Tyr flushes live replays every ~30-35 s while a match is running; wait past that before reading.
+LIVE_SETTLE_SECONDS = 55
 
 
 def saved_dir():

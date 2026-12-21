@@ -84,8 +84,8 @@ function matchTable(s) {
 
 function penetrations(p, label) {
   if (!p.shells) return empty('No shell data for this session.', 'Shell paths are only in replays you recorded yourself, from the newer game versions.');
-  const rows = (list, title, nameOf = x => x.name) => list.slice(0, 6).map(x => ({
-    label: nameOf(x), value: x.pens, cls: 'loss', text: `${pens(x.pens)} · ${x.bounced} bounced`,
+  const rows = (list, title, nameOf = x => x.name) => list.slice(0, 6).map((x, i) => ({
+    label: nameOf(x), value: x.pens, cls: `c${i % 6}`, text: `${pens(x.pens)} · ${x.bounced} bounced`,
     tip: [nameOf(x), `${pens(x.pens)} and ${plural(x.bounced, 'bounce')} (estimated)`, `${title}, ${label}`] }));
   const panel = (title, list, nameOf) => el('div', {}, el('div', { class: 'eyebrow sub' }, title), hbars(rows(list, title, nameOf), { empty: 'Nothing recorded.' }));
   return [
@@ -104,7 +104,7 @@ function deaths(s) {
   if (!d.list.length) return empty(s.with_replay ? 'No deaths in this session.' : 'No replays in this session, so no deaths to show.');
   return [
     el('div', { class: 'two pen-panels' },
-      el('div', {}, el('div', { class: 'eyebrow sub' }, 'Where'), hbars(d.squares.slice(0, 6).map(x => ({ label: `${x.name} · ${x.map}`, value: x.n, text: String(x.n), cls: 'loss' })), { empty: 'No deaths in a known square.' })),
-      el('div', {}, el('div', { class: 'eyebrow sub' }, 'Killed by'), hbars(d.killers.slice(0, 6).map(([t, n]) => ({ label: t, value: n, text: String(n), cls: 'enemy' })), { empty: 'No killer recorded.' }))),
+      el('div', {}, el('div', { class: 'eyebrow sub' }, 'Where'), hbars(d.squares.slice(0, 6).map((x, i) => ({ label: `${x.name} · ${x.map}`, value: x.n, text: String(x.n), cls: `c${i % 6}` })), { empty: 'No deaths in a known square.' })),
+      el('div', {}, el('div', { class: 'eyebrow sub' }, 'Killed by'), hbars(d.killers.slice(0, 6).map(([t, n], i) => ({ label: t, value: n, text: String(n), cls: `c${(i + 3) % 6}` })), { empty: 'No killer recorded.' }))),
     note(`${plural(d.list.length, 'death')} in ${plural(s.with_replay, 'replay match', 'replay matches')}. Squares use the in-game minimap grid.`)];
 }

@@ -98,9 +98,15 @@ export function buildIsoTerrain(elev, fit, image) {
       zGrid.set(next); if (!changed) break;
     }
     for (let k = 0; k < zGrid.length; k++) if (Number.isNaN(zGrid[k])) zGrid[k] = zMid;
-    const sm = new Float32Array(zGrid);
-    for (let j = 1; j < N; j++) for (let i = 1; i < N; i++) { const idx = j * (N + 1) + i; sm[idx] = (zGrid[idx] * 4 + zGrid[idx - 1] + zGrid[idx + 1] + zGrid[idx - N - 1] + zGrid[idx + N + 1]) / 8; }
-    zGrid.set(sm);
+    // Smooth twice so steep ridges and sparse samples flow cleanly without harsh spikes.
+    for (let pass = 0; pass < 2; pass++) {
+      const sm = new Float32Array(zGrid);
+      for (let j = 1; j < N; j++) for (let i = 1; i < N; i++) {
+        const idx = j * (N + 1) + i;
+        sm[idx] = (zGrid[idx] * 4 + zGrid[idx - 1] + zGrid[idx + 1] + zGrid[idx - N - 1] + zGrid[idx + N + 1]) / 8;
+      }
+      zGrid.set(sm);
+    }
   } else zGrid.fill(zMid);
   const sampleZ = (wx, wy) => {
     const gx = clamp((wx - x0) / cellW, 0, N - 0.001), gy = clamp((wy - y0) / cellW, 0, N - 0.001), i = Math.floor(gx), j = Math.floor(gy), fx = gx - i, fy = gy - j;
@@ -134,18 +140,58 @@ function cellShade(terrain, zScale, i, j) {
   const ex = f < 0.5 ? [lerp(40, 140, f * 2), lerp(96, 156, f * 2), lerp(190, 176, f * 2)] : [lerp(140, 240, (f - 0.5) * 2), lerp(156, 168, (f - 0.5) * 2), lerp(176, 70, (f - 0.5) * 2)];
   return { lit, known, ex, zAvg };
 }
-// The minimap with each cell's height tint and sun already painted on, so a frame draws each quad once.
+// The minimap with smooth bilinearly-interpolated height tint and sun lighting baked in (no blocky cell seams!).
 function litTexture(terrain, zScale) {
   if (!terrain.texImg) return null;
   if (terrain.lit?.zScale === zScale) return terrain.lit.canvas;
   const side = terrain.texImg.width, c = terrain.lit?.canvas ?? document.createElement('canvas'); c.width = c.height = side;
-  const q = c.getContext('2d'); q.drawImage(terrain.texImg, 0, 0);
-  const edge = k => Math.round(k * side / N);
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-    const { lit, known, ex } = cellShade(terrain, zScale, i, j), x = edge(i), y = edge(j), w = edge(i + 1) - x, h = edge(j + 1) - y;
-    q.fillStyle = `rgba(${Math.round(ex[0])},${Math.round(ex[1])},${Math.round(ex[2])},${known ? 0.24 : 0.08})`; q.fillRect(x, y, w, h);
-    q.fillStyle = lit < 1 ? `rgba(0,0,0,${((1 - lit) * 0.85).toFixed(3)})` : `rgba(255,255,255,${((lit - 1) * 0.55).toFixed(3)})`; q.fillRect(x, y, w, h);
+  const q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(terrain.texImg, 0, 0);
+  // Precompute per-vertex shade (N+1 x N+1) and draw a smooth overlay at low resolution upscaled cleanly.
+  const W1 = N + 1, { zGrid, hasGrid, zMin, zSpan, cellW } = terrain;
+  const ov = document.createElement('canvas'); ov.width = ov.height = W1;
+  const og = ov.getContext('2d'), img = og.createImageData(W1, W1), d = img.data;
+  for (let j = 0; j < W1; j++) for (let i = 0; i < W1; i++) {
+    const idx = j * W1 + i;
+    const zL = zGrid[j * W1 + Math.max(0, i - 1)], zR = zGrid[j * W1 + Math.min(N, i + 1)];
+    const zU = zGrid[Math.max(0, j - 1) * W1 + i], zD = zGrid[Math.min(N, j + 1) * W1 + i];
+    const span = cellW / 100;
+    const dzdx = (zR - zL) / ((i === 0 || i === N ? 1 : 2) * span);
+    const dzdy = (zD - zU) / ((j === 0 || j === N ? 1 : 2) * span);
+    const nx = -dzdx * zScale, ny = -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
+    const lit = clamp(0.55 + 0.55 * ((nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl), 0.45, 1.24);
+    const f = clamp((zGrid[idx] - zMin) / zSpan, 0, 1);
+    const known = hasGrid[idx] > 0;
+    const ex = f < 0.5 ? [lerp(40, 140, f * 2), lerp(96, 156, f * 2), lerp(190, 176, f * 2)] : [lerp(140, 240, (f - 0.5) * 2), lerp(156, 168, (f - 0.5) * 2), lerp(176, 70, (f - 0.5) * 2)];
+    const p4 = idx * 4;
+    d[p4] = clamp(Math.round(ex[0] * lit), 0, 255);
+    d[p4 + 1] = clamp(Math.round(ex[1] * lit), 0, 255);
+    d[p4 + 2] = clamp(Math.round(ex[2] * lit), 0, 255);
+    d[p4 + 3] = Math.round((known ? 0.24 : 0.08) * 255);
   }
+  og.putImageData(img, 0, 0);
+  q.save();
+  q.imageSmoothingEnabled = true; q.imageSmoothingQuality = 'high';
+  q.drawImage(ov, 0, 0, side, side);
+  // Subtle lighting multiply pass for terrain relief.
+  const lv = document.createElement('canvas'); lv.width = lv.height = W1;
+  const lg = lv.getContext('2d'), limg = lg.createImageData(W1, W1), ld = limg.data;
+  for (let j = 0; j < W1; j++) for (let i = 0; i < W1; i++) {
+    const zL = zGrid[j * W1 + Math.max(0, i - 1)], zR = zGrid[j * W1 + Math.min(N, i + 1)];
+    const zU = zGrid[Math.max(0, j - 1) * W1 + i], zD = zGrid[Math.min(N, j + 1) * W1 + i];
+    const span = cellW / 100;
+    const dzdx = (zR - zL) / ((i === 0 || i === N ? 1 : 2) * span);
+    const dzdy = (zD - zU) / ((j === 0 || j === N ? 1 : 2) * span);
+    const nx = -dzdx * zScale, ny = -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
+    const lit = clamp(0.56 + 0.56 * ((nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl), 0.42, 1.25);
+    const p4 = (j * W1 + i) * 4;
+    const v = clamp(Math.round(lit * 210), 75, 255);
+    ld[p4] = ld[p4 + 1] = ld[p4 + 2] = v; ld[p4 + 3] = 255;
+  }
+  lg.putImageData(limg, 0, 0);
+  q.globalCompositeOperation = 'multiply';
+  q.globalAlpha = 0.55;
+  q.drawImage(lv, 0, 0, side, side);
+  q.restore();
   terrain.lit = { zScale, canvas: c };
   return c;
 }
@@ -166,17 +212,18 @@ function makeView(terrain, cam, w, h) {
 }
 
 const baseCache = new WeakMap();   // target canvas -> its cached ground
-function groundFor(g, terrain, V, cam, w, h, ratio, fast) {
-  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${fast ? 1 : 0}`;
+function groundFor(g, terrain, V, cam, w, h, ratio, fast, showBlocks) {
+  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${showBlocks ? 1 : 0}|${fast ? 1 : 0}`;
   const have = baseCache.get(g.canvas);
   if (have && have.terrain === terrain && (have.key === key(fast) || (fast && have.key === key(false)))) return have.base;
-  const base = buildGround(terrain, V, w, h, ratio, fast);
+  const base = buildGround(terrain, V, w, h, ratio, fast, showBlocks);
   baseCache.set(g.canvas, { terrain, key: key(fast), base });
   return base;
 }
 
-function buildGround(terrain, V, w, h, ratio, fast) {
-  const { x0, y0, cellW, zMin, zGrid, hasGrid, blocks, G, gcell, tex, texImg, sampleZ, zSpan } = terrain, { proj, sinY, cosY, cxW, cyW, zScale } = V, W1 = N + 1;
+function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
+  const { x0, y0, cellW, zMin, zGrid, blocks: rawBlocks, G, gcell, tex, texImg, sampleZ, zSpan } = terrain, { proj, sinY, cosY, cxW, cyW, zScale } = V, W1 = N + 1;
+  const blocks = showBlocks ? rawBlocks : [];
   const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * ratio)); cv.height = Math.max(1, Math.round(h * ratio));
   const g = cv.getContext('2d'); g.setTransform(ratio, 0, 0, ratio, 0, 0);
   const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
@@ -201,16 +248,38 @@ function buildGround(terrain, V, w, h, ratio, fast) {
   blocks.forEach((c, n) => { const ci = c % G, cj = (c - ci) / G, wx = x0 + (ci + 0.5) * gcell, wy = y0 + (cj + 0.5) * gcell; items.push([(wx - cxW) * sinY + (wy - cyW) * cosY + gcell * 0.5, 1, ci, cj, n]); });
   items.sort((a, b) => a[0] - b[0]);
 
+  // Draw an exact affine-mapped triangle from texture space (u,v) -> screen space, with safe determinant guard so steep slopes never tear or streak!
+  const drawTexTri = (lit, s0, s1, s2, p0, p1, p2) => {
+    const u0 = s0[0], v0 = s0[1], u1 = s1[0], v1 = s1[1], u2 = s2[0], v2 = s2[1];
+    const x0t = p0[0], y0t = p0[1], x1t = p1[0], y1t = p1[1], x2t = p2[0], y2t = p2[1];
+    const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
+    if (Math.abs(det) < 1e-4) return;
+    const screenDet = (x1t - x0t) * (y2t - y0t) - (x2t - x0t) * (y1t - y0t);
+    if (Math.abs(screenDet) < 0.05) return;
+    const a = ((x1t - x0t) * (v2 - v0) - (x2t - x0t) * (v1 - v0)) / det;
+    const b = ((y1t - y0t) * (v2 - v0) - (y2t - y0t) * (v1 - v0)) / det;
+    const c = ((u1 - u0) * (x2t - x0t) - (u2 - u0) * (x1t - x0t)) / det;
+    const d = ((u1 - u0) * (y2t - y0t) - (u2 - u0) * (y1t - y0t)) / det;
+    const e = x0t - a * u0 - c * v0;
+    const f = y0t - b * u0 - d * v0;
+    const cx = (x0t + x1t + x2t) / 3, cy = (y0t + y1t + y2t) / 3;
+    const pad = (x, y) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1; return [x + dx / l * 0.75, y + dy / l * 0.75]; };
+    const q0 = pad(x0t, y0t), q1 = pad(x1t, y1t), q2 = pad(x2t, y2t);
+    g.save();
+    g.beginPath(); g.moveTo(q0[0], q0[1]); g.lineTo(q1[0], q1[1]); g.lineTo(q2[0], q2[1]); g.closePath(); g.clip();
+    g.transform(a, b, c, d, e, f);
+    const minU = Math.max(0, Math.floor(Math.min(u0, u1, u2) - 1)), minV = Math.max(0, Math.floor(Math.min(v0, v1, v2) - 1));
+    const maxU = Math.min(lit.width, Math.ceil(Math.max(u0, u1, u2) + 1)), maxV = Math.min(lit.height, Math.ceil(Math.max(v0, v1, v2) + 1));
+    if (maxU > minU && maxV > minV) g.drawImage(lit, minU, minV, maxU - minU, maxV - minV, minU, minV, maxU - minU, maxV - minV);
+    g.restore();
+  };
   const drawQuad = (i, j) => {
     const s = step, i0 = j * W1 + i, i1 = i0 + s, i2 = i0 + s * W1 + s, i3 = i0 + s * W1;
     if (lit) {
       const sw = texImg.width / N, sh = texImg.height / N;
-      g.save();   // clip to the quad, grown by a pixel so neighbouring pictures overlap and no seam shows
-      { const cx = (vx[i0] + vx[i1] + vx[i2] + vx[i3]) / 4, cy = (vy[i0] + vy[i1] + vy[i2] + vy[i3]) / 4; g.beginPath();
-        [i0, i1, i2, i3].forEach((k, n) => { const dx = vx[k] - cx, dy = vy[k] - cy, d = Math.hypot(dx, dy) || 1, x = vx[k] + dx / d * 0.9, y = vy[k] + dy / d * 0.9; n ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); g.clip(); }
-      g.transform(vx[i1] - vx[i0], vy[i1] - vy[i0], vx[i3] - vx[i0], vy[i3] - vy[i0], vx[i0], vy[i0]);
-      g.drawImage(lit, i * sw, j * sh, sw * s, sh * s, -0.02, -0.02, 1.04, 1.04);
-      g.restore();
+      const uA = i * sw, uB = (i + s) * sw, vA = j * sh, vB = (j + s) * sh;
+      drawTexTri(lit, [uA, vA], [uB, vA], [uA, vB], [vx[i0], vy[i0]], [vx[i1], vy[i1]], [vx[i3], vy[i3]]);
+      drawTexTri(lit, [uB, vB], [uA, vB], [uB, vA], [vx[i2], vy[i2]], [vx[i3], vy[i3]], [vx[i1], vy[i1]]);
       return;
     }
     const { lit: l, ex } = cellShade(terrain, zScale, i, j);
@@ -287,10 +356,23 @@ const CLASS_SHAPE = {
   Medium: { L0: -3.9, L1: 3.9, W: 2.4, H: 1.8, tx: 0, tl: 2.2, tw: 1.6, th: 2.7, gl: 6, gy: 2.3 },
   Heavy: { L0: -4.7, L1: 4.6, W: 2.8, H: 2.1, tx: -0.4, tl: 2.6, tw: 1.9, th: 3.1, gl: 5.8, gy: 2.6 },
 };
-const shapeOf = (code, tclass) => SHAPES[code] ?? CLASS_SHAPE[tclass] ?? CLASS_SHAPE.Medium;
+const shapeOf = (code, tclass, silhouettes) => {
+  const base = SHAPES[code] ?? CLASS_SHAPE[tclass] ?? CLASS_SHAPE.Medium;
+  const sil = silhouettes?.[code];
+  if (!sil) return base;
+  return {
+    ...base,
+    L0: sil.L0, L1: sil.L1, W: sil.W, H: sil.H,
+    tx: sil.tx, tl: sil.tl, tw: sil.tw, th: sil.th,
+    gl: base.gl || sil.gl, gy: base.gy || sil.gy,
+    hullPoly: sil.hull?.length >= 3 ? sil.hull : null,
+    turretPoly: sil.turret?.length >= 3 ? sil.turret : null,
+  };
+};
 
-// The hull's body outline (forward, right) in centimetres; the tracks sit outside it.
+// The hull's body outline (forward, right) in centimetres; prefers the real GLB silhouette when loaded.
 function bodyOutline(sh, f) {
+  if (sh.hullPoly) return sh.hullPoly.map(([x, z]) => [x * f, z * f]);
   const L0 = sh.L0 * f, L1 = sh.L1 * f, Wb = sh.W * f * (sh.hover ? 0.92 : 0.8);
   if (sh.kind === 'diamond') return [[L1, 0], [L1 * 0.15, -Wb * 1.1], [L0, -Wb * 0.7], [L0, Wb * 0.7], [L1 * 0.15, Wb * 1.1]];
   if (sh.kind === 'turtle') { const pts = []; for (let a = 0; a < 10; a++) { const r = a / 10 * TAU, c = Math.cos(r); pts.push([c >= 0 ? c * L1 : c * -L0, Wb * 1.18 * Math.sin(r)]); } return pts; }
@@ -300,7 +382,7 @@ function bodyOutline(sh, f) {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -310,7 +392,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   }
   const { sampleZ, cellW } = terrain;
   const V = makeView(terrain, cam, w, h), { proj, sinT, cosT, baseScale, zScale, zExag } = V;
-  const ground = groundFor(g, terrain, V, cam, w, h, ratio, interacting);
+  const ground = groundFor(g, terrain, V, cam, w, h, ratio, interacting, !!view.isoBlocks);
   g.drawImage(ground.canvas, 0, 0, ground.canvas.width, ground.canvas.height, 0, 0, w, h);
   const byName = new Map(P.map(p => [p.name, p]));
 
@@ -324,7 +406,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     if (x1 <= x0 || y1 <= y0) return;
     const { vx, vy, qd, qz, qb, blockInfo } = ground, W1 = N + 1, polys = [];
     for (let q = 0; q < N * N; q++) {
-      if (qd[q] <= depth || qz[q] < groundM + 0.4) continue;
+      if (qd[q] <= depth || qz[q] < groundM + 1.2) continue;
       if (qb[q * 4] > x1 || qb[q * 4 + 2] < x0 || qb[q * 4 + 1] > y1 || qb[q * 4 + 3] < y0) continue;
       const i = q % N, j = (q - i) / N, i0 = j * W1 + i; polys.push([i0, i0 + 1, i0 + W1 + 1, i0 + W1]);
     }
@@ -362,9 +444,9 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const WRECK = [46, 42, 40], TRACK = [40, 46, 52];
   // One tank or wreck. Returns where it sits on screen so the ground in front of it can be put back.
   const drawTank = tk => {
-    const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass);
+    const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass, silhouettes);
     const gz = sampleZ(here.x, here.y), air = !wreck && ori?.z != null && ori.z - gz > 3.5, tz = air ? ori.z : gz;
-    const k = clamp(26 / (((sh.L1 - sh.L0) * 100) * baseScale), 1, 6), f = 100 * k, Hm = m => m * k / zScale;
+    const k = clamp(19 / (((sh.L1 - sh.L0) * 100) * baseScale), 0.9, 3.8), f = 100 * k, Hm = m => m * k / zScale;
     const hull = ((ori?.hull ?? 0) * Math.PI) / 180, hc = Math.cos(hull), hs = Math.sin(hull);
     const jetWin = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
     const cloakWin = !wreck ? windowAt(p.wins, t, 'cloak', 0.6) : null;
@@ -374,8 +456,15 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     g.save(); if (alpha < 1) g.globalAlpha = alpha;
     g.fillStyle = 'rgba(0,0,0,.42)'; g.beginPath(); g.ellipse(gp[0], gp[1], footR * (jet ? 1.3 : 1.0), footR * (jet ? 1.3 : 1.0) * sinT * 0.8, 0, 0, TAU); g.fill();
     if (!wreck) {
+      if (p.me) {   // Unmistakable marker on YOUR tank so you never lose track of yourself in 3D view.
+        g.save(); g.strokeStyle = col; g.lineWidth = 2.4; g.globalAlpha = 0.95;
+        g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.48, footR * 1.48 * sinT, 0, 0, TAU); g.stroke();
+        g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.globalAlpha = 0.65;
+        g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.82, footR * 1.82 * sinT, 0, 0, TAU); g.stroke();
+        g.restore();
+      }
       if (inWindow(p.line?.spotted, t)) { g.save(); g.strokeStyle = spotColor; g.globalAlpha = .8; g.lineWidth = 1.4; g.setLineDash([4, 3]); g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.6, footR * 1.6 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
-      if (p.name === focus) { g.save(); g.strokeStyle = '#fff'; g.globalAlpha = .9; g.lineWidth = 1.6; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.3, footR * 1.3 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
+      if (p.name === focus && !p.me) { g.save(); g.strokeStyle = '#fff'; g.globalAlpha = .9; g.lineWidth = 1.6; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.3, footR * 1.3 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
       if (air) { g.save(); g.strokeStyle = col; g.globalAlpha = .55; g.lineWidth = 1; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(gp[0], gp[1]); g.lineTo(tp[0], tp[1]); g.stroke(); g.restore(); }
     }
     if (jet) {
@@ -410,7 +499,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const turRad = turDeg * Math.PI / 180, raise = !wreck && windowAt(p.wins, t, 'raise') ? Hm(1.1) * clamp((t - windowAt(p.wins, t, 'raise').t0) / 1.2, 0, 1) : 0;
       const pitch = wreck ? -0.5 : ((ori?.pitch ?? 0) * Math.PI) / 180;
       const tcx = here.x + hc * sh.tx * f + (wreck ? -hs * sh.W * f * 0.25 : 0), tcy = here.y + hs * sh.tx * f + (wreck ? hc * sh.W * f * 0.25 : 0);
-      const tOutline = sh.tl ? Array.from({ length: 8 }, (_, i) => { const a = i / 8 * TAU; return [Math.cos(a) * sh.tl * f, Math.sin(a) * sh.tw * f]; }) : null;
+      const tOutline = sh.turretPoly ? sh.turretPoly.map(([x, z]) => [x * f, z * f]) : sh.tl ? Array.from({ length: 8 }, (_, i) => { const a = i / 8 * TAU; return [Math.cos(a) * sh.tl * f, Math.sin(a) * sh.tw * f]; }) : null;
       const tz0 = tz + Hm(sh.H) + raise - (wreck ? Hm(0.25) : 0), tz1 = tz + Hm(Math.max(sh.th, sh.H + 0.3)) + raise - (wreck ? Hm(0.25) : 0);
       const barrelLen = Math.max(1, sh.gl) * f, bz0 = tz + Hm(sh.gy) + raise - (wreck ? Hm(0.4) : 0);
       const bx0 = sh.tl ? tcx : here.x + hc * sh.tx * f, by0 = sh.tl ? tcy : here.y + hs * sh.tx * f;
@@ -495,7 +584,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   // ---- The tanks and wrecks, back to front ----
   const smokes = [];
   for (const tk of things) {
-    const sh = shapeOf(tk.p.code, tk.p.tclass), at = drawTank(tk), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
+    const sh = shapeOf(tk.p.code, tk.p.tclass, silhouettes), at = drawTank(tk), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
     occlude(at.cx, at.cy, at.R, depth, at.gz);
     if (tk.wreck) { smokes.push([tk, at, sh]); mark({ px: at.cx, py: at.cy, tank: tk.p }); continue; }
     overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 8, r: at.reach * baseScale });
@@ -634,7 +723,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const ax = tx.o.x, ay = tx.o.y + 1, bx = clamp(ax, l.x, l.x + tx.tw + 6), by = ay < l.y ? l.y : ay > l.y + 14 ? l.y + 14 : ay;
       g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; g.beginPath(); g.moveTo(bx, by); g.lineTo(ax, ay); g.stroke(); g.fillStyle = 'rgba(255,255,255,.8)'; g.beginPath(); g.arc(ax, ay, 1.6, 0, TAU); g.fill();
     }
-    g.lineWidth = 3; g.strokeStyle = 'rgba(8,12,14,.85)'; g.strokeText(tx.text, cx, ty); g.fillStyle = tx.win && ABILITY_FX[tx.win.kind] ? '#fff' : '#fff'; g.fillText(tx.text, cx, ty);
+    g.lineWidth = 3; g.strokeStyle = tx.o.p.me ? 'rgba(6,28,22,.92)' : 'rgba(8,12,14,.85)'; g.strokeText(tx.text, cx, ty); g.fillStyle = tx.o.p.me ? (colors.me ?? '#34d399') : '#fff'; g.fillText(tx.text, cx, ty);
     if (tx.win && ABILITY_FX[tx.win.kind]) { const sw = g.measureText(ABILITY_FX[tx.win.kind].short).width; g.fillStyle = ABILITY_FX[tx.win.kind].color; g.fillText(ABILITY_FX[tx.win.kind].short, cx + tx.tw / 2 - sw / 2, ty); }
   }
   g.textAlign = 'left';

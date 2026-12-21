@@ -81,7 +81,8 @@ def wait(store, demos, seen, woke, last_pass, seconds, sleep=time.sleep, clock=t
             asked = requested_at(store.setting("refresh_requested"))
         except Exception:  # locked: look again next step
             asked = None
-        reason = importer.wake_reason(demos, seen, woke, last_pass, asked)
+        reason = importer.wake_reason(demos, seen, woke, last_pass, asked,
+                                      settle=importer.LIVE_SETTLE_SECONDS + 1 if importer.game_running() else importer.WAKE_SETTLE)
         if reason:
             return reason
     return None
@@ -147,8 +148,10 @@ def main():
                         starting("Checking the game's log", 1, 1)
                         gamelog.import_logs(store, logs, seen_logs)  # quick, so before any decoding
                         # Copying is instant; decoding can wait until the game closes if asked.
-                        decode = store.setting("pause_while_playing") != "1" or not importer.game_running()
-                        for item in importer.import_folder(store, demos, archive_dir, seen=seen, starting=starting, decode=decode):
+                        running = importer.game_running()
+                        decode = store.setting("pause_while_playing") != "1" or not running
+                        settle = importer.LIVE_SETTLE_SECONDS if running else importer.SETTLE_SECONDS
+                        for item in importer.import_folder(store, demos, archive_dir, settle=settle, seen=seen, starting=starting, decode=decode):
                             show(*item)
                         store.set_setting("activity", "" if decode else json.dumps({"text": "Waiting for Tyr to close before reading new replays", "paused": True}))
                         backup.maybe_backup(args.data / "tyr.db")

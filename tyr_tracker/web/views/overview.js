@@ -260,7 +260,7 @@ function progressCard(p) {
   const RANK_ICONS = new Set(['wood', 'bronze', 'silver', 'gold', 'platinum', 'diamond', 'master', 'grandmaster']);
   const rankIcon = t => { const key = t?.toLowerCase(); if (!RANK_ICONS.has(key)) return null; const img = picture('icons', `rank-${key}`, t); if (img && img.tagName === 'IMG') img.style.cssText = 'width:16px;height:16px;vertical-align:-3px;margin-right:4px'; return img; };
   const rankSub = r => el('span', {}, r.rank != null && r.tier ? rankIcon(r.tier) : null, [r.rank != null ? r.tier : null, r.score != null ? `${num(r.score)} points` : null, r.queue].filter(Boolean).join(' · ') || null);
-  return card({ eyebrow: 'Progress', title: 'Rank and levels', summary },
+  return card({ eyebrow: 'Progress · all time', title: 'Rank and levels', summary },
     el('div', { class: 'tiles three' },
       tile(reset ? 'This season' : 'Rank', rank?.rank != null ? `#${num(rank.rank)}` : rank?.tier ?? '–', rank ? rankSub(rank) : null),
       reset ? tile('Last season', prev?.rank != null ? `#${num(prev.rank)}` : prev?.tier ?? '–', prev ? el('span', {}, prev.rank != null && prev.tier ? rankIcon(prev.tier) : null, [prev.rank != null ? prev.tier : null, prev.score != null ? `${num(prev.score)} points` : null, `final, ${date(prev.at)}`].filter(Boolean).join(' · ')) : 'not recorded')

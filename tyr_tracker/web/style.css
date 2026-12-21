@@ -288,6 +288,8 @@ button.badge:hover { border-color: color-mix(in srgb, var(--accent), transparent
 .f-me { fill: var(--me); background: var(--me); } .s-me { stroke: var(--me); }
 .f-ally { fill: var(--ally); background: var(--ally); } .s-ally { stroke: var(--ally); }
 .f-enemy { fill: var(--enemy); background: var(--enemy); } .s-enemy { stroke: var(--enemy); }
+.f-c0 { fill: #f97316; background: #f97316; } .f-c1 { fill: #38bdf8; background: #38bdf8; } .f-c2 { fill: #a78bfa; background: #a78bfa; }
+.f-c3 { fill: #4ade80; background: #4ade80; } .f-c4 { fill: #facc15; background: #facc15; } .f-c5 { fill: #f472b6; background: #f472b6; }
 .f-ink { fill: var(--ink); background: var(--ink); } .f-none { fill: var(--soft); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--soft); font-size: 12px; margin: 0 0 10px; align-items: center; }
 .legend > span { display: inline-flex; align-items: center; gap: 7px; }
