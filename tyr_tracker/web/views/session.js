@@ -31,7 +31,7 @@ export function sessionCard(first, pick = {}) {
       if (mine === turn) host.replaceChildren(card({ eyebrow: 'Session', title: 'That didn\'t load' }, el('p', {}, error.message)));
     } finally { if (mine === turn) host.removeAttribute('aria-busy'); }
   };
-  const draw = data => { pick.day = data.day; pick.number = data.number; host.replaceChildren(layout(data, change)); };
+  const draw = data => { pick.day = data.day; pick.session = data.number; host.replaceChildren(layout(data, change)); };
   draw(first);
   return host;
 }
@@ -41,9 +41,10 @@ function layout(data, change) {
   const s = data.session, name = dayName(data.day, data.today);
   const controls = el('div', { class: 'tools filterbar' },
     picker('Day', data.days.map(d => ({ key: d.day, name: `${dayName(d.day, data.today)} (${plural(d.matches, 'match', 'matches')})` })), data.day, day => change(day, null)),
-    data.sessions.length > 1 ? segmented('Session', data.sessions.map(x => [String(x.number), `${hour(x.start)}–${hour(x.end)} · ${x.games}`, plural(x.games, 'match', 'matches')]), String(data.number), n => change(data.day, +n), { small: true }) : null);
-  const label = data.day === data.today && data.sessions.length === data.number ? 'this session' : 'that session';
-  return card({ eyebrow: data.day === data.today ? 'Today' : 'Session', title: data.sessions.length > 1 ? `${name}, session ${data.number} of ${data.sessions.length}` : name,
+    data.sessions.length > 1 ? segmented('Session', [['0', `All matches · ${data.sessions.reduce((n, x) => n + x.games, 0)}`, 'Every session of this day together'], ...data.sessions.map(x => [String(x.number), `${hour(x.start)}–${hour(x.end)} · ${x.games}`, plural(x.games, 'match', 'matches')])], String(data.number), n => change(data.day, +n), { small: true }) : null);
+  const all = data.number === 0;
+  const label = all ? 'that day' : data.day === data.today && data.sessions.length === data.number ? 'this session' : 'that session';
+  return card({ eyebrow: data.day === data.today ? 'Today' : 'Session', title: all ? `${name}, ${data.sessions.length === 2 ? 'both' : `all ${data.sessions.length}`} sessions` : data.sessions.length > 1 ? `${name}, session ${data.number} of ${data.sessions.length}` : name,
     summary: `${plural(s.matches.length, 'match', 'matches')} from ${hour(s.start)} to ${hour(s.end)}. Results come from the replay, the Battles page or Tyr's log; where some are missing the record is a range, never a guess from who was left alive.`, cls: 'session-card' },
   controls, takeaways(s), tiles(s), el('h3', { class: 'sub-head' }, 'Match by match'), matchTable(s),
   el('h3', { class: 'sub-head' }, 'Where you\'re getting penetrated', el('span', { class: 'est-tag', title: s.pens.estimated }, 'estimated')), penetrations(s.pens, label),
@@ -116,7 +117,7 @@ function sessionArmor3d(p) {
 }
 
 function penetrations(p, label) {
-  if (!p.shells) return empty('No shell data for this session.', 'Shell paths are only in replays you recorded yourself, from the newer game versions.');
+  if (!p.shells) return empty('No shell data for these matches.', 'Shell paths are only in replays you recorded yourself, from the newer game versions.');
   const rows = (list, title, nameOf = x => x.name) => list.slice(0, 6).map((x, i) => ({
     label: nameOf(x), value: x.pens, cls: `c${i % 6}`, text: `${pens(x.pens)} · ${x.bounced} bounced`,
     tip: [nameOf(x), `${pens(x.pens)} and ${plural(x.bounced, 'bounce')} (estimated)`, `${title}, ${label}`] }));
@@ -142,7 +143,7 @@ function penetrations(p, label) {
 
 function deaths(s) {
   const d = s.deaths;
-  if (!d.list.length) return empty(s.with_replay ? 'No deaths in this session.' : 'No replays in this session, so no deaths to show.');
+  if (!d.list.length) return empty(s.with_replay ? 'No deaths in these matches.' : 'No replays of these matches, so no deaths to show.');
   return [
     el('div', { class: 'two pen-panels' },
       el('div', {}, el('div', { class: 'eyebrow sub' }, 'Where'), hbars(d.squares.slice(0, 6).map((x, i) => ({ label: `${x.name} · ${x.map}`, value: x.n, text: String(x.n), cls: `c${i % 6}` })), { empty: 'No deaths in a known square.' })),

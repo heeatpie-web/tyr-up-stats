@@ -166,6 +166,32 @@ def opponents(db, me, only=None):
     return sorted(out, key=lambda p: (-p["games"], p["score"], p["name"].lower()))
 
 
+def with_and_against(db, me, only=None):
+    """Everyone met on both sides: your record with them beside your record against them, matched
+    by account rather than by name. `gap` is how much better you do with them than against them,
+    from the middle of each range."""
+    sides, newest = {}, {}
+    for r in db.execute(
+            "SELECT m.match_id, o.steam_id, o.name, o.team = p.team AS mate, w.winner = p.team AS won,"
+            " EXISTS (SELECT 1 FROM deaths d WHERE d.match_id = m.match_id AND d.victim = p.name AND d.killer = o.name) AS killed_you,"
+            " EXISTS (SELECT 1 FROM deaths d WHERE d.match_id = m.match_id AND d.victim = o.name AND d.killer = p.name) AS you_killed"
+            " FROM match_players p JOIN matches m USING (match_id) JOIN match_winner w USING (match_id)"
+            " JOIN match_players o ON o.match_id = p.match_id AND o.steam_id != p.steam_id AND o.team IS NOT NULL"
+            " WHERE p.steam_id = ? AND p.team IS NOT NULL AND m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom'"
+            " ORDER BY m.started_at DESC", (me,)):
+        if only is None or r["match_id"] in only:
+            newest.setdefault(r["steam_id"], r["name"])   # newest match first, so the name they use now
+            sides.setdefault(r["steam_id"], ([], []))[0 if r["mate"] else 1].append(r)
+    out = []
+    for who, (mate, foe) in sides.items():
+        if not mate or not foe:
+            continue
+        a, b = ranged([r["won"] for r in mate]), ranged([r["won"] for r in foe])
+        out.append({"name": newest[who], "with": a, "against": b, "games": len(mate) + len(foe), "gap": a["score"] - b["score"],
+                    "killed_you": sum(r["killed_you"] for r in foe), "you_killed": sum(r["you_killed"] for r in foe)})
+    return sorted(out, key=lambda p: (-p["games"], p["name"].lower()))
+
+
 def builds(db, tank, min_games=MIN_SUGGEST):
     """Parts used on one tank by every player in the saved matches."""
     rows = db.execute(
@@ -497,14 +523,14 @@ def _match(db, me, match_id, row):
              "status": row["status"],  # 'no_scoreboard': the replay stopped before the end
              "players": players, "deaths": deaths}
     me_name = next((p["name"] for p in players if p["me"]), None)
-    found["review"] = review.review(found, me_name)
     extra = saved_builds.extra(db, match_id)
+    found["telemetry"] = extra.get("telemetry")  # before the review: the damage totals in it say who hit whom
+    found["review"] = review.review(found, me_name)
     mine = (extra.get("loadout") or {}).get("player") == me_name and me_name is not None
     found["review"].update(
         phase_start=extra.get("phase_start"),  # seconds into the replay when the match proper began
         team_alive={int(team): line for team, line in (extra.get("team_alive") or {}).items()},
         my_stats_over_time=(extra.get("my_stats") or []) if mine else [])
-    found["telemetry"] = extra.get("telemetry")
     return found
 
 
@@ -561,7 +587,7 @@ def overview(db, me, days=None, tank=None, map_name=None, every=None):
     choices = {t for t in gamedata.catalog()["tanks"]} | {r[0] for r in db.execute(
         "SELECT DISTINCT tank FROM match_players WHERE tank IS NOT NULL")}
     return {"total": summarise(games), "games": games, "tanks": table("tank"), "maps": table("map"),
-            "teammates": teammates(db, me, only), "opponents": opponents(db, me, only), "against": against(db, me, only), "days": by_day(games),
+            "teammates": teammates(db, me, only), "opponents": opponents(db, me, only), "both": with_and_against(db, me, only), "against": against(db, me, only), "days": by_day(games),
             "death_maps": maps, "played_tanks": sorted({(g["tank"], g["tank_name"]) for g in every if g["tank"]}, key=lambda t: t[1]),
             "played_maps": sorted({g["map"] for g in every if g["map"]}), "every": len(every),
             "all_tanks": sorted(({"key": t, "name": tanks.display_name(t)} for t in choices), key=lambda t: t["name"])}

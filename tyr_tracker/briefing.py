@@ -305,14 +305,14 @@ def session_pens(db, me, session, fits):
                          "Shells that missed you are not counted."}
 
 
-def session_takeaways(out):
+def session_takeaways(out, when="this session"):
     """Two to four plain lines about the sitting, each with the count it rests on."""
     lines, pens = [], out["pens"]
     total = pens["pens"]
     if total >= PEN_ENOUGH:
         sides = pens["by_zone"]
         if sides and sides[0]["pens"] / total >= 0.4:
-            lines.append({"text": f"{_pct(sides[0]['pens'] / total)} of the shells that hurt you this session hit your {_zone_word(sides[0]['name'])} "
+            lines.append({"text": f"{_pct(sides[0]['pens'] / total)} of the shells that hurt you {when} hit your {_zone_word(sides[0]['name'])} "
                                   f"({_ratio_text(sides[0]['pens'], total)}). The side is an estimate.", "n": total})
         parts = [p for p in pens["by_part"] if p["pens"]]
         known = sum(p["pens"] for p in parts)
@@ -350,7 +350,8 @@ def session_takeaways(out):
 def day_sessions(db, me, fits, day=None, number=None, today=None):
     """The session page: the days you played, the sittings of the chosen day, and one
     sitting in full. `day` is "YYYY-MM-DD" (default: today if it has matches, else your
-    latest day); `number` counts the day's sittings from 1 (default: the last one)."""
+    latest day); `number` counts the day's sittings from 1 (default: the last one), and 0 is
+    all of them together."""
     today = (today or date.today()).isoformat()
     every = analytics.all_games(db, me)
     sittings = split_sessions(every)
@@ -364,11 +365,11 @@ def day_sessions(db, me, fits, day=None, number=None, today=None):
         return out
     day = day if day in by_day else today if today in by_day else days[0]
     mine = by_day[day]
-    number = number if isinstance(number, int) and 1 <= number <= len(mine) else len(mine)
+    number = number if isinstance(number, int) and 0 <= number <= len(mine) else len(mine)
     out.update(day=day, number=number, sessions=[
         {"number": i + 1, "start": s["start"].isoformat(timespec="minutes"), "end": s["end"].isoformat(timespec="minutes"),
          "games": len(s["games"])} for i, s in enumerate(mine)])
-    chosen = mine[number - 1]
+    chosen = mine[number - 1] if number else {"start": mine[0]["start"], "end": max(s["end"] for s in mine), "games": [g for s in mine for g in s["games"]]}
     games = sorted(chosen["games"], key=lambda g: g["started_at"])
     ids = {g["match_id"] for g in games}
     others = [g for g in every if g["match_id"] not in ids and not g.get("left")]
@@ -411,5 +412,5 @@ def day_sessions(db, me, fits, day=None, number=None, today=None):
         "deaths": {"list": death_list, "killers": killers,
                    "squares": sorted(({"map": m, "name": q, "n": n} for (m, q), n in squares.items()), key=lambda s: (-s["n"], s["name"]))},
         "pens": session_pens(db, me, games, fits)}
-    out["session"]["takeaways"] = session_takeaways(out["session"])
+    out["session"]["takeaways"] = session_takeaways(out["session"], "this session" if number else "that day")
     return out

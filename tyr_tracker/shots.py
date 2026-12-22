@@ -7,7 +7,9 @@ to 2D positions and blocked RPC timestamps). Never invents missing values.
 import bisect
 import json
 import math
-from collections import defaultdict
+import threading
+from collections import Counter, OrderedDict, defaultdict
+from datetime import datetime, timedelta
 
 from . import gamedata, tanks
 from .store import REAL_MATCH
@@ -566,7 +568,7 @@ def summarize_match(match):
 def _collect_all(db, me=None):
     """Classify every shell in every replay: (all_shots, matches_total, matches_3d, exact_blocked, mines, missiles)."""
     rows = db.execute(
-        f"SELECT m.match_id, m.map, m.duration_s, m.status, w.winner, e.data"
+        f"SELECT m.match_id, m.started_at, m.map, m.duration_s, m.status, w.winner, e.data"
         f" FROM matches m JOIN match_extra e USING (match_id) LEFT JOIN match_winner w USING (match_id)"
         f" WHERE {REAL_MATCH} AND json_extract(e.data, '$.telemetry.shots') IS NOT NULL"
     ).fetchall()
@@ -604,6 +606,11 @@ def _collect_all(db, me=None):
         classified = classify_match(fake_match)
         if any(s["has_3d"] for s in classified):
             matches_3d += 1
+        mine = next((p for p in fake_match["players"] if p["me"]), None)
+        won = None if not mine or mine["team"] is None or r["winner"] is None else r["winner"] == mine["team"]
+        game = {"match_id": r["match_id"], "started_at": r["started_at"], "map": r["map"], "won": won, "tank": mine["tank"] if mine else None}
+        for s in classified:
+            s["game"] = game
         exact_blocked += sum(s["blocked_exact"] for s in classified)
         total_mines += len(tel.get("mines") or ())
         total_missiles += len(tel.get("missiles") or ())
@@ -708,29 +715,59 @@ def _armor_entry(rows, perspective):
     }
 
 
-def armor_summary(db, me=None):
+_armor_shots = OrderedDict()   # data fingerprint -> _collect_all: every filter change reads the same shells
+_armor_lock = threading.Lock()
+
+
+def _collected(db, me):
+    key = (db.execute("PRAGMA database_list").fetchone()["file"] or id(db), me, *db.execute(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM match_extra").fetchone(),
+        *db.execute("SELECT COUNT(winner), COALESCE(SUM(winner), 0) FROM match_winner").fetchone())
+    with _armor_lock:
+        if key not in _armor_shots:
+            _armor_shots.clear()
+            _armor_shots[key] = _collect_all(db, me)
+        return _armor_shots[key]
+
+
+def armor_summary(db, me=None, days=None, match_id=None, result=None, map_name=None, now=None):
     """Armor impact data for the Armor page, per tank and per point of view.
 
     taken: shells that hit YOU, grouped by the tank you drove. fired: shells YOU fired that reached a
     tank, grouped by the tank you hit. all: every shell at every player, grouped by the tank hit.
-    Zones and parts are estimated from the impact point against the target's hull and turret facing."""
-    all_shots, matches_total, matches_3d, *_ = _collect_all(db, me)
+    Zones and parts are estimated from the impact point against the target's hull and turret facing.
+
+    `days`, `match_id` and `map_name` narrow every number. `result` ("win", "loss", "none") narrows
+    them too, except `versus`: your wins beside your losses under the other filters."""
+    all_shots, matches_total, matches_3d, *_ = _collected(db, me)
     if not all_shots:
         return None
-    groups = {p: defaultdict(list) for p in PERSPECTIVES}
-    my_games = defaultdict(set)
-    for s in all_shots:
-        if not s["target_tank"] or s["outcome"] not in ("hit", "deflect"):
-            continue
-        groups["all"][s["target_tank"]].append(s)
-        if s["me_target"]:
-            groups["taken"][s["target_tank"]].append(s)
-        if s["me_fired"]:
-            groups["fired"][s["target_tank"]].append(s)
-    out = {"matches": matches_total, "matches_3d": matches_3d, "total": len(all_shots), "perspectives": {}}
-    for p in PERSPECTIVES:
-        out["perspectives"][p] = {
-            tank: _armor_entry(rows, p)
-            for tank, rows in sorted(groups[p].items(), key=lambda kv: -len(kv[1]))
-        }
-    return out
+    since = ((now or datetime.now()) - timedelta(days=days)).isoformat() if days else ""
+    games = {s["game"]["match_id"]: s["game"] for s in all_shots}
+    counts = Counter(s["game"]["match_id"] for s in all_shots if s["me_target"] and s["outcome"] in ("hit", "deflect"))
+    listed = sorted(({**g, "taken": counts.get(g["match_id"], 0)} for g in games.values()), key=lambda g: g["started_at"] or "", reverse=True)
+    keep = {g["match_id"] for g in games.values() if (g["started_at"] or "") >= since and (not map_name or g["map"] == map_name)}
+    if match_id:
+        keep &= {match_id}
+    wanted = {"win": True, "loss": False, "none": None}
+    chosen = {i for i in keep if result not in wanted or games[i]["won"] is wanted[result]}
+
+    def views(ids):
+        groups = {p: defaultdict(list) for p in PERSPECTIVES}
+        for s in all_shots:
+            if s["game"]["match_id"] not in ids or not s["target_tank"] or s["outcome"] not in ("hit", "deflect"):
+                continue
+            groups["all"][s["target_tank"]].append(s)
+            if s["me_target"]:
+                groups["taken"][s["target_tank"]].append(s)
+            if s["me_fired"]:
+                groups["fired"][s["target_tank"]].append(s)
+        return {p: {tank: {**_armor_entry(rows, p), "games": len({s["game"]["match_id"] for s in rows})}
+                    for tank, rows in sorted(groups[p].items(), key=lambda kv: -len(kv[1]))} for p in PERSPECTIVES}
+    tally = Counter("win" if games[i]["won"] else "none" if games[i]["won"] is None else "loss" for i in keep)
+    return {"matches": len(chosen), "matches_all": matches_total, "matches_3d": matches_3d,
+            "total": sum(s["game"]["match_id"] in chosen for s in all_shots), "total_all": len(all_shots),
+            "results": {k: tally.get(k, 0) for k in ("win", "loss", "none")}, "games": listed,
+            "maps": sorted({g["map"] for g in games.values() if g["map"]}),
+            "perspectives": views(chosen),
+            "versus": {k: views({i for i in keep if games[i]["won"] is wanted[k]}) for k in ("win", "loss")}}

@@ -1,11 +1,13 @@
-// 3D isometric view of the match (no dependencies): lit terrain from the measured elevation, tanks built from the game's own
-// model proportions, wrecks, shell tracers and ability effects, on a canvas.
+// 3D isometric view of the match (no dependencies): lit terrain from the measured elevation, the tanks' real armor models,
+// wrecks, shell tracers and ability effects, on a canvas.
 //
-// Speed: the ground (minimap picture laid on the height grid, lit, with its raised blocks) is drawn once into an offscreen
-// canvas per camera and blitted every frame; only tanks, wrecks, shells and effects are drawn per frame. Tanks that stand
-// behind a hill or block get that piece of the ground drawn back over them from the same picture.
+// Speed: gl3d.js draws the ground, tanks and smoke walls on the graphics card, whose depth buffer hides what a hill covers.
+// The ground is kept as a picture until the camera moves. Without WebGL a simple painter builds tanks from boxes instead and
+// puts the ground back over a tank that stands behind a hill.
 
-import { ABILITY_FX, layoutLabels, windowAt } from './viewmath.js';
+import { ABILITY_FX, SMOKE_WALL, layoutLabels, windowAt } from './viewmath.js';
+import { renderer } from './gl3d.js';
+import { drawBadges, outAt } from './modules.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, f) => a + (b - a) * f;
@@ -54,7 +56,7 @@ export function buildIsoTerrain(elev, fit, image) {
       const c = document.createElement('canvas'); c.width = N + 1; c.height = N + 1;
       const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0, N + 1, N + 1);
       tex = g.getImageData(0, 0, N + 1, N + 1).data;       // one colour per grid point, for blocks and the no-picture fallback
-      const side = Math.min(1024, image.width), big = document.createElement('canvas'); big.width = side; big.height = side;
+      const side = Math.min(2048, image.width), big = document.createElement('canvas'); big.width = side; big.height = side;
       big.getContext('2d').drawImage(image, 0, 0, side, side); texImg = big;
     } catch { tex = null; texImg = null; }
   }
@@ -208,26 +210,60 @@ function makeView(terrain, cam, w, h) {
     const dx = wx - cxW, dy = wy - cyW, dz = (zm - zMid) * zExag, rx = dx * cosY - dy * sinY, ry = dx * sinY + dy * cosY;
     return [ox + rx * baseScale, oy + (ry * sinT - dz * cosT) * baseScale, ry];
   };
-  return { proj, cosY, sinY, sinT, cosT, baseScale, zScale, zExag, cxW, cyW };
+  const rows = [[cosY, -sinY, 0], [-sinY * sinT, -cosY * sinT, cosT], [sinY * cosT, cosY * cosT, sinT]];   // screen right, screen up, toward the viewer
+  return { proj, cosY, sinY, sinT, cosT, baseScale, zScale, zExag, cxW, cyW, zMid, scene: ratio => ({ w, h, ratio, rows, scale: baseScale, ox, oy, reach: size * 1.6 }) };
 }
 
 const baseCache = new WeakMap();   // target canvas -> its cached ground
-function groundFor(g, terrain, V, cam, w, h, ratio, fast, showBlocks) {
-  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${showBlocks ? 1 : 0}|${fast ? 1 : 0}`;
+function groundFor(g, terrain, V, cam, w, h, ratio, fast, showBlocks, gl) {
+  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${showBlocks ? 1 : 0}|${fast ? 1 : 0}${gl ? 'g' : ''}`;
   const have = baseCache.get(g.canvas);
   if (have && have.terrain === terrain && (have.key === key(fast) || (fast && have.key === key(false)))) return have.base;
-  const base = buildGround(terrain, V, w, h, ratio, fast, showBlocks);
+  const base = gl ? glGround(gl, terrain, V, w, h, ratio, showBlocks, have?.base.canvas) : buildGround(terrain, V, w, h, ratio, fast, showBlocks);
   baseCache.set(g.canvas, { terrain, key: key(fast), base });
   return base;
 }
 
+// The ground as geometry for the graphics card: the height grid, a dark skirt round the edge, and the raised blocks.
+const blockHeight = terrain => clamp(terrain.zSpan * 0.1, 2.5, 5);
+function groundMesh(terrain, showBlocks) {
+  const { x0, y0, cellW, zGrid, zMin, blocks, G, gcell, tex, sampleZ } = terrain, W1 = N + 1, pos = [], uv = [], col = [], index = [];
+  const vert = (x, y, z, u = 0, v = 0, c = null) => { pos.push(x, y, z); uv.push(u, v); if (c) col.push(c[0], c[1], c[2], 255); else col.push(0, 0, 0, 0); return pos.length / 3 - 1; };
+  const quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) vert(x0 + i * cellW, y0 + j * cellW, zGrid[j * W1 + i], i / N, j / N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = j * W1 + i; quad(q, q + 1, q + W1 + 1, q + W1); }
+  const floorZ = zMin - 6, wall = (i0, j0, i1, j1, c) => quad(...[[i0, j0, 0], [i1, j1, 0], [i1, j1, 1], [i0, j0, 1]].map(([i, j, low]) => vert(x0 + i * cellW, y0 + j * cellW, low ? floorZ : zGrid[j * W1 + i], 0, 0, c)));
+  for (let k = 0; k < N; k++) { wall(k, 0, k + 1, 0, [14, 23, 28]); wall(k, N, k + 1, N, [14, 23, 28]); wall(0, k, 0, k + 1, [10, 18, 22]); wall(N, k, N, k + 1, [10, 18, 22]); }
+  if (showBlocks) for (const c of blocks) {
+    const ci = c % G, cj = (c - ci) / G, xa = x0 + ci * gcell, ya = y0 + cj * gcell, xb = xa + gcell, yb = ya + gcell, z = sampleZ((xa + xb) / 2, (ya + yb) / 2), top = z + blockHeight(terrain);
+    const ti = (Math.round((cj + 0.5) * gcell / cellW) * W1 + Math.round((ci + 0.5) * gcell / cellW)) * 4, tc = tex ? [tex[ti], tex[ti + 1], tex[ti + 2]] : [90, 104, 112], lit = f => tc.map(v => clamp(Math.round(v * f), 0, 255));
+    const cs = [[xa, ya], [xb, ya], [xb, yb], [xa, yb]];
+    [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([nx, ny], k) => { const a = cs[k], b = cs[(k + 1) % 4], f = lit(clamp(0.5 + 0.7 * (nx * LIGHT[0] + ny * LIGHT[1]), 0.28, 0.9) * 0.78); quad(vert(a[0], a[1], z - 1, 0, 0, f), vert(b[0], b[1], z - 1, 0, 0, f), vert(b[0], b[1], top, 0, 0, f), vert(a[0], a[1], top, 0, 0, f)); });
+    quad(...cs.map(([x, y]) => vert(x, y, top, 0, 0, lit(1.05))));
+  }
+  return { pos: new Float32Array(pos), uv: new Float32Array(uv), col: new Uint8Array(col), index: new Uint16Array(index) };
+}
+const groundPart = (terrain, V, showBlocks, extra) => {
+  const keys = terrain.glKeys ??= [{}, {}], b = showBlocks ? 1 : 0;
+  return { key: keys[b], build: () => groundMesh(terrain, showBlocks), texture: litTexture(terrain, V.zScale), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], ...extra };
+};
+function backdrop(g, w, h) {
+  const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75); bg.addColorStop(0, '#16222b'); bg.addColorStop(1, '#0a1013'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
+}
+function glGround(gl, terrain, V, w, h, ratio, showBlocks, reuse) {
+  const cv = reuse ?? document.createElement('canvas'), W = Math.max(1, Math.round(w * ratio)), H = Math.max(1, Math.round(h * ratio));
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext('2d', { alpha: false }); g.setTransform(ratio, 0, 0, ratio, 0, 0); backdrop(g, w, h);
+  gl.begin(V.scene(ratio)); gl.ground(groundPart(terrain, V, showBlocks)); g.drawImage(gl.canvas, 0, 0, w, h);
+  return { canvas: cv };
+}
+
 function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
-  const { x0, y0, cellW, zMin, zGrid, blocks: rawBlocks, G, gcell, tex, texImg, sampleZ, zSpan } = terrain, { proj, sinY, cosY, cxW, cyW, zScale } = V, W1 = N + 1;
+  const { x0, y0, cellW, zMin, zGrid, blocks: rawBlocks, G, gcell, tex, texImg, sampleZ } = terrain, { proj, sinY, cosY, cxW, cyW, zScale } = V, W1 = N + 1;
   const blocks = showBlocks ? rawBlocks : [];
   const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * ratio)); cv.height = Math.max(1, Math.round(h * ratio));
   const g = cv.getContext('2d'); g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
-  bg.addColorStop(0, '#16222b'); bg.addColorStop(1, '#0a1013'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  backdrop(g, w, h);
   const vx = new Float32Array(W1 * W1), vy = new Float32Array(W1 * W1), vz = new Float32Array(W1 * W1);
   for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const idx = j * W1 + i, p = proj(x0 + i * cellW, y0 + j * cellW, zGrid[idx]); vx[idx] = p[0]; vy[idx] = p[1]; vz[idx] = p[2]; }
 
@@ -244,7 +280,7 @@ function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
   // One list, sorted back to front: terrain quads (2 x 2 cells while the camera is moving) and raised blocks.
   const step = fast ? 2 : 1, lit = litTexture(terrain, zScale), items = [], blockPts = [];
   for (let j = 0; j < N; j += step) for (let i = 0; i < N; i += step) { const i0 = j * W1 + i, s = step; items.push([(vz[i0] + vz[i0 + s] + vz[i0 + s * W1 + s] + vz[i0 + s * W1]) * 0.25, 0, i, j]); }
-  const blockH = clamp(zSpan * 0.1, 2.5, 5);
+  const blockH = blockHeight(terrain);
   blocks.forEach((c, n) => { const ci = c % G, cj = (c - ci) / G, wx = x0 + (ci + 0.5) * gcell, wy = y0 + (cj + 0.5) * gcell; items.push([(wx - cxW) * sinY + (wy - cyW) * cosY + gcell * 0.5, 1, ci, cj, n]); });
   items.sort((a, b) => a[0] - b[0]);
 
@@ -364,7 +400,7 @@ const shapeOf = (code, tclass, silhouettes) => {
     ...base,
     L0: sil.L0, L1: sil.L1, W: sil.W, H: sil.H,
     tx: sil.tx, tl: sil.tl, tw: sil.tw, th: sil.th,
-    gl: base.gl || sil.gl, gy: base.gy || sil.gy,
+    gl: Math.max(1, (base.tx + base.gl) - sil.tx), gy: base.gy || sil.gy,   // the gun's tip, measured from the joint the turret turns about
     hullPoly: sil.hull?.length >= 3 ? sil.hull : null,
     turretPoly: sil.turret?.length >= 3 ? sil.turret : null,
   };
@@ -381,71 +417,18 @@ function bodyOutline(sh, f) {
 }
 
 // ---------- One frame ----------
-// Real 3D GLB mesh cache: splits each prepared armor mesh into hull+tracks vs turret triangles once,
-// and precomputes a fast low-poly LOD (~150 body + ~64 turret largest-area triangles) for smooth FPS while Tyr runs.
-const splitMeshCache = new WeakMap();
-let _scN = 0, _SX = new Float32Array(0), _SY = new Float32Array(0), _SD = new Float32Array(0), _seen = new Uint8Array(0);
-function ensureScratch(n) {
-  if (n <= _scN) return;
-  _scN = Math.max(n, _scN * 2, 1024);
-  _SX = new Float32Array(_scN); _SY = new Float32Array(_scN); _SD = new Float32Array(_scN); _seen = new Uint8Array(_scN);
-}
-function decimateByArea(M, list, cap) {
-  if (list.length <= cap) return Uint32Array.from(list);
-  const scored = list.map(ti => {
-    const a = M.tri[ti * 3] * 3, b = M.tri[ti * 3 + 1] * 3, c = M.tri[ti * 3 + 2] * 3;
-    const ux = M.P[b] - M.P[a], uy = M.P[b + 1] - M.P[a + 1], uz = M.P[b + 2] - M.P[a + 2];
-    const vx = M.P[c] - M.P[a], vy = M.P[c + 1] - M.P[a + 1], vz = M.P[c + 2] - M.P[a + 2];
-    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
-    return [cx * cx + cy * cy + cz * cz, ti];
-  });
-  scored.sort((x, y) => y[0] - x[0]);
-  const out = new Uint32Array(cap);
-  for (let i = 0; i < cap; i++) out[i] = scored[i][1];
-  return out;
-}
-function getSplitMesh(M, sh) {
-  let cached = splitMeshCache.get(M);
-  if (cached) return cached;
-  const n = M.P.length / 3;
-  let minUp = Infinity, txSum = 0, txCnt = 0;
-  for (let i = 0; i < n; i++) if (M.P[i * 3 + 2] < minUp) minUp = M.P[i * 3 + 2];
-  const body = [], turret = [];
-  for (let t = 0; t < M.T; t++) {
-    if (M.part[t] === 1) {
-      turret.push(t);
-      const a = M.tri[t * 3], b = M.tri[t * 3 + 1], c = M.tri[t * 3 + 2];
-      txSum += (M.P[a * 3 + 1] + M.P[b * 3 + 1] + M.P[c * 3 + 1]) / 3;
-      txCnt++;
-    } else {
-      body.push(t);
-    }
-  }
-  const turPivotFwd = txCnt ? txSum / txCnt : (sh?.tx ?? 0);
-  cached = {
-    M, minUp, turPivotFwd,
-    bodyTris: Uint32Array.from(body),
-    turretTris: Uint32Array.from(turret),
-    fastBodyTris: decimateByArea(M, body, 150),
-    fastTurretTris: decimateByArea(M, turret, 64),
-  };
-  splitMeshCache.set(M, cached);
-  return cached;
-}
-
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null, playing = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
-    const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
-    bg.addColorStop(0, '#16222b'); bg.addColorStop(1, '#0a1013'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    backdrop(g, w, h);
     g.fillStyle = '#a3b1b0'; g.font = '500 13px sans-serif'; g.textAlign = 'center'; g.fillText('No map fit data available for 3D view.', w / 2, h / 2); g.textAlign = 'left'; return;
   }
-  const { sampleZ, cellW } = terrain;
-  const V = makeView(terrain, cam, w, h), { proj, sinT, cosT, baseScale, zScale, zExag } = V;
-  const effRatio = playing ? Math.min(ratio, 1.25) : ratio;
-  const ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting, !!view.isoBlocks);
+  const { sampleZ, cellW } = terrain, up3 = zm => (zm - terrain.zMid) * V.zExag;
+  const V = makeView(terrain, cam, w, h), { proj, sinT, baseScale, zScale, zExag } = V;
+  const gl = renderer('replay'), effRatio = Math.min(ratio, 2);
+  const ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting && !gl, !!view.isoBlocks, gl);
   g.drawImage(ground.canvas, 0, 0, ground.canvas.width, ground.canvas.height, 0, 0, w, h);
   const byName = new Map(P.map(p => [p.name, p]));
 
@@ -495,19 +478,26 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
 
   const overlay = [];   // labels and health bars, drawn last so a tank behind a block can still be read
   const WRECK = [46, 42, 40], TRACK = [40, 46, 52];
-  // One tank or wreck. Returns where it sits on screen so the ground in front of it can be put back.
-  const drawTank = tk => {
+  // How see-through a cloaked tank is: fading out as the cloak forms, back in when it ends.
+  const cloakOf = (p, wreck) => {
+    const c = wreck ? null : windowAt(p.wins, t, 'cloak', 0.6); if (!c) return 1;
+    return t < c.tForm ? lerp(1, 0.38, clamp((t - c.t0) / Math.max(0.3, c.tForm - c.t0), 0, 1)) : t <= c.t1 ? 0.38 + 0.08 * Math.sin(t * 9) : lerp(0.38, 1, clamp((t - c.t1) / 0.6, 0, 1));
+  };
+  // One tank or wreck, in two passes: 'under' (its shadow and rings, before the models) and 'over' (the model when the graphics
+  // card isn't drawing it, and its markings). Returns where it sits on screen.
+  const drawTank = (tk, pass) => {
     const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass, silhouettes);
     const jetWin = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
     // Keep ground tanks anchored flush on the terrain; only flying Ikarus (jet form) lifts off the ground.
     const gz = sampleZ(here.x, here.y), air = jet && ori?.z != null && ori.z > gz + 1.5, tz = air ? ori.z : gz;
-    // Uniform world-relative scale (7.6 m reference length) so Light/Medium/Heavy tanks keep their real relative sizes!
-    const k = clamp(22 / (760 * baseScale), 0.95, 3.4), f = 100 * k, Hm = m => m * k / zScale;
+    // One scale for every tank, so they keep their real sizes next to each other. Zoomed in it is 1: true to the map. Zoomed
+    // out a tank would be a few pixels long, so all of them are drawn larger, by the same amount.
+    const k = clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, Hm = m => m * k / zScale;
     const hull = ((ori?.hull ?? 0) * Math.PI) / 180, hc = Math.cos(hull), hs = Math.sin(hull);
-    const cloakWin = !wreck ? windowAt(p.wins, t, 'cloak', 0.6) : null;
-    let alpha = 1;
-    if (cloakWin) alpha = t < cloakWin.tForm ? lerp(1, 0.38, clamp((t - cloakWin.t0) / Math.max(0.3, cloakWin.tForm - cloakWin.t0), 0, 1)) : t <= cloakWin.t1 ? 0.38 + 0.08 * Math.sin(t * 9) : lerp(0.38, 1, clamp((t - cloakWin.t1) / 0.6, 0, 1));
+    const alpha = cloakOf(p, wreck) * (here.held ? 0.55 : 1);
     const gp = proj(here.x, here.y, gz), tp = proj(here.x, here.y, tz), reach = Math.max(sh.L1, -sh.L0) * f, footR = reach * baseScale;
+    const place = () => { const top = proj(here.x, here.y, tz + Hm(sh.th + 0.3)); return { cx: tp[0], cy: (tp[1] + top[1]) / 2, R: Math.max(footR * 1.5, 18) + Math.abs(tp[1] - top[1]) * 0.6, anchor: top, gz, tz, reach, f, k, sh, jet, alpha }; };
+    if (pass === 'under') {
     g.save(); if (alpha < 1) g.globalAlpha = alpha;
     g.fillStyle = 'rgba(0,0,0,.42)'; g.beginPath(); g.ellipse(gp[0], gp[1], footR * (jet ? 1.3 : 1.0), footR * (jet ? 1.3 : 1.0) * sinT * 0.8, 0, 0, TAU); g.fill();
     if (!wreck) {
@@ -522,6 +512,10 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       if (p.name === focus && !p.me) { g.save(); g.strokeStyle = '#fff'; g.globalAlpha = .9; g.lineWidth = 1.6; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.3, footR * 1.3 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
       if (air) { g.save(); g.strokeStyle = col; g.globalAlpha = .55; g.lineWidth = 1; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(gp[0], gp[1]); g.lineTo(tp[0], tp[1]); g.stroke(); g.restore(); }
     }
+    if (sh.hover && !wreck && !jet) { g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 0.85, footR * 0.85 * sinT, 0, 0, TAU); g.stroke(); }
+    g.restore(); return place();
+    }
+    g.save(); if (alpha < 1) g.globalAlpha = alpha;
     if (jet) {
       // The plane form: a long fuselage, swept wings and a fin, flying at the altitude the replay recorded.
       const m = (a, b) => [a * f, b * f], wing = [m(1.1, -0.55), m(-1.6, -4.6), m(-2.7, -4.4), m(-1.8, -0.55), m(-1.8, 0.55), m(-2.7, 4.4), m(-1.6, 4.6), m(1.1, 0.55)];
@@ -548,76 +542,13 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const b0 = proj(bx0, by0, bz0), b1 = proj(bx1, by1, bz1), barrelBehind = b1[2] < b0[2], bw = clamp(0.55 * f * baseScale * (sh.fat ?? 1), 2, 6);
       const drawBarrel = () => { g.lineCap = 'round'; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = bw + 2; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.strokeStyle = wreck ? '#4a4540' : '#e8eef0'; g.lineWidth = bw; g.beginPath(); g.moveTo(b0[0], b0[1]); g.lineTo(b1[0], b1[1]); g.stroke(); g.lineCap = 'butt'; };
 
-      const detail = view.isoDetail ?? 'auto';
-      const zoom = cam.zoom ?? 1;
-      const useRealMesh = !!mesh && !interacting && (detail === 'high' || (detail === 'auto' && (zoom >= 1.75 || !playing)));
-      if (useRealMesh) {
-        const S = getSplitMesh(mesh, sh), M = S.M, nv = M.P.length / 3;
-        const useFull = detail === 'high' || zoom >= 3.4;
-        const bodyList = useFull ? S.bodyTris : S.fastBodyTris;
-        const turList = useFull ? S.turretTris : S.fastTurretTris;
-        const tcol = wreck ? [30, 28, 27] : TRACK;
-        const camSinY = V.sinY, camCosY = V.cosY, camSinT = V.sinT, camCosT = V.cosT;
-        const doStroke = useFull && zoom >= 3.0;
-        ensureScratch(nv);
-        const renderPart = (triList, oxW, oyW, rad, pivotFwd, zLift, rgbBoost) => {
-          if (!triList.length) return;
-          const cr = Math.cos(rad), sr = Math.sin(rad);
-          _seen.fill(0, 0, nv);
-          const xformV = i => {
-            if (_seen[i]) return;
-            _seen[i] = 1;
-            const right = M.P[i * 3] * f;
-            const fwd = (M.P[i * 3 + 1] - pivotFwd) * f;
-            const up = (M.P[i * 3 + 2] - S.minUp) * k / zScale + zLift;
-            const wx = oxW + fwd * cr - right * sr;
-            const wy = oyW + fwd * sr + right * cr;
-            const p3 = proj(wx, wy, tz + up);
-            _SX[i] = p3[0]; _SY[i] = p3[1]; _SD[i] = p3[2];
-          };
-          const vis = [], minArea = zoom > 3 ? 0.16 : 0.7;
-          for (let q = 0; q < triList.length; q++) {
-            const ti = triList[q], a = M.tri[ti * 3], b = M.tri[ti * 3 + 1], c = M.tri[ti * 3 + 2];
-            const nr = M.N[ti * 3], nf = M.N[ti * 3 + 1], nu = M.N[ti * 3 + 2];
-            const nwx = nf * cr - nr * sr, nwy = nf * sr + nr * cr, nwz = nu;
-            const nRy = nwx * camSinY + nwy * camCosY;
-            const vnZ = nRy * camCosT + nwz * camSinT;
-            if (vnZ <= -0.08) continue;
-            xformV(a); xformV(b); xformV(c);
-            const area = Math.abs((_SX[b] - _SX[a]) * (_SY[c] - _SY[a]) - (_SX[c] - _SX[a]) * (_SY[b] - _SY[a]));
-            if (area < minArea) continue;
-            const depth = (_SD[a] + _SD[b] + _SD[c]) / 3 + (nwz * 0.6);
-            const lit = clamp(0.46 + 0.62 * (nwx * LIGHT[0] + nwy * LIGHT[1] + nwz * LIGHT[2]), 0.34, 1.24) * rgbBoost;
-            vis.push([depth, ti, a, b, c, lit]);
-          }
-          vis.sort((x, y) => x[0] - y[0]);
-          for (let q = 0; q < vis.length; q++) {
-            const [, ti, a, b, c, lit] = vis[q];
-            const baseCol = M.part[ti] === 2 ? tcol : rgb;
-            const colCss = shade(baseCol, lit);
-            g.fillStyle = colCss;
-            g.beginPath(); g.moveTo(_SX[a], _SY[a]); g.lineTo(_SX[b], _SY[b]); g.lineTo(_SX[c], _SY[c]); g.closePath();
-            g.fill();
-            if (doStroke) { g.strokeStyle = colCss; g.lineWidth = 0.5; g.stroke(); }
-          }
-        };
-        if (sh.hover && !wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); }
-        renderPart(bodyList, here.x, here.y, hull, 0, 0, 1.0);
-        if (raise > 0) { g.strokeStyle = 'rgba(30,30,34,.85)'; g.lineWidth = 1.4; for (const s of [-1, 1]) { const a = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz + Hm(sh.H)), b = proj(tcx - hs * s * sh.tw * f * 0.6, tcy + hc * s * sh.tw * f * 0.6, tz0); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); } }
-        if (barrelBehind) drawBarrel();
-        if (turList.length) {
-          const turOx = here.x + hc * S.turPivotFwd * f + (wreck ? -hs * sh.W * f * 0.2 : 0);
-          const turOy = here.y + hs * S.turPivotFwd * f + (wreck ? hc * sh.W * f * 0.2 : 0);
-          renderPart(turList, turOx, turOy, turRad, S.turPivotFwd, raise - (wreck ? Hm(0.2) : 0), 1.08);
-        }
-        if (!barrelBehind) drawBarrel();
-      } else {
+      if (!(gl && mesh)) {
         const body = bodyOutline(sh, f), trackW = sh.W * f * 0.3;
         const ride = sh.hover ? Hm(0.5) : 0;
         const side = s => { const y0 = s * sh.W * f, y1 = s * (sh.W * f - trackW); return [[sh.L1 * f * 0.9, y0], [sh.L1 * f * 0.9, y1], [sh.L0 * f * 0.92, y1], [sh.L0 * f * 0.92, y0]]; };
         const sideDepth = s => proj(here.x - hs * s * sh.W * f, here.y + hc * s * sh.W * f, tz)[2];
         const farS = sideDepth(1) < sideDepth(-1) ? 1 : -1, tcol = wreck ? [30, 28, 27] : TRACK;
-        if (sh.hover) { prism(here.x, here.y, hull, body.map(([a, b]) => [a * 0.9, b * 0.9]), tz, tz + Hm(0.5), [30, 36, 44], 1.0); if (!wreck) { g.save(); g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); const e = ellipseAt(here.x, here.y, tz, reach * 0.85); g.ellipse(e[0], e[1], e[2], e[3], 0, 0, TAU); g.stroke(); g.restore(); } }
+        if (sh.hover) prism(here.x, here.y, hull, body.map(([a, b]) => [a * 0.9, b * 0.9]), tz, tz + Hm(0.5), [30, 36, 44], 1.0);
         else prism(here.x, here.y, hull, side(farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
         prism(here.x, here.y, hull, body, tz + (sh.hover ? ride : Hm(sh.H * 0.2)), tz + Hm(sh.H), rgb, 1.08);
         if (!sh.hover) prism(here.x, here.y, hull, side(-farS), tz, tz + Hm(sh.H * 0.5), tcol, 1.0);
@@ -631,9 +562,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       }
       // Subtle nose dot on real meshes too so heading pops at a glance.
       if (mesh && !wreck) { const noseP = proj(here.x + hc * sh.L1 * f * 0.9, here.y + hs * sh.L1 * f * 0.9, tz + Hm(sh.H * 0.7)); g.fillStyle = 'rgba(255,255,255,.85)'; g.beginPath(); g.arc(noseP[0], noseP[1], 1.6, 0, TAU); g.fill(); }
-      const tOutline = true;
       // A few signature touches, so the models do not all read the same.
-      if (!wreck && tOutline) {
+      if (!wreck) {
         const topP = proj(tcx, tcy, tz1);
         if (p.code === 'Slow') { g.strokeStyle = '#bae6fd'; g.lineWidth = 1.4; g.beginPath(); g.ellipse(topP[0], topP[1], sh.tl * f * baseScale * 0.55, sh.tl * f * baseScale * 0.55 * sinT, 0, 0, TAU); g.stroke(); }
         else if (p.code === 'Healer') { g.fillStyle = '#fff'; const a = sh.tw * f * baseScale * 0.5; g.fillRect(topP[0] - a, topP[1] - 1, 2 * a, 2); g.fillRect(topP[0] - 1, topP[1] - a * sinT - 1, 2, 2 * a * sinT + 2); }
@@ -648,9 +578,20 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       }
     }
     g.restore();
-    const top = proj(here.x, here.y, tz + Hm(sh.th + 0.3));
-    return { cx: tp[0], cy: (tp[1] + top[1]) / 2, R: Math.max(footR * 1.5, 18) + Math.abs(tp[1] - top[1]) * 0.6, anchor: top, gz, tz, reach, f, sh, jet };
+    return place();
   };
+  // The same tank as drawTank, on the graphics card: tilted to the slope it stands on, at full detail.
+  function glTank(tk) {
+    const { p, here, ori, wreck } = tk, mesh = meshes?.get(p.code) ?? meshes?.get(p.tank); if (!mesh) return;
+    const jetWin = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null; if (jetWin && t >= jetWin.tForm) return;   // the plane form has no armor model
+    const sh = shapeOf(p.code, p.tclass, silhouettes), k = clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, hull = (ori?.hull ?? 0) * Math.PI / 180, d = 300 * k;
+    const slope = [(sampleZ(here.x + d, here.y) - sampleZ(here.x - d, here.y)) * zExag / (2 * d), (sampleZ(here.x, here.y + d) - sampleZ(here.x, here.y - d)) * zExag / (2 * d)].map(v => clamp(v, -0.8, 0.8));
+    const turret = wreck ? ((ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40) * Math.PI / 180 : (ori?.turret ?? ori?.hull ?? 0) * Math.PI / 180;
+    const rw = !wreck && windowAt(p.wins, t, 'raise'), lift = wreck ? [0, sh.W * 0.22, -0.2] : [0, 0, rw ? 1.1 * clamp((t - rw.t0) / 1.2, 0, 1) : 0], pivot = mesh.pivot ? [mesh.pivot[1], mesh.pivot[0], mesh.pivot[2]] : [sh.tx, 0, sh.H];
+    gl.tank({ mesh, at: [here.x - V.cxW, here.y - V.cyW, up3(sampleZ(here.x, here.y)) - mesh.lo[2] * f], size: f, hull, turret, lift, pivot, slope, light: LIGHT, shade: [0.44, 0.56, 0.12, 1.25],
+      tint: (wreck ? WRECK : rgbOf(g, colors[p.side])).map(v => v / 255), tracks: (wreck ? [30, 28, 27] : TRACK).map(v => v / 255), alpha: cloakOf(p, wreck) * (here.held ? 0.55 : 1),
+      gun: { length: Math.max(1, (sh.tx + sh.gl) - pivot[0]), width: 0.3 * (sh.fat ?? 1) + 0.12 * Math.min(2, k - 1), pitch: wreck ? -0.18 : (ori?.pitch ?? 0) * Math.PI / 180, up: sh.gy, color: wreck ? [0.29, 0.27, 0.25] : [0.86, 0.9, 0.92] } });
+  }
   // Smoke rising from a wreck, drawn over everything near it.
   const wreckSmoke = (p, here, gz, sh, f) => {
     const age = t - p.died, strength = age < 40 ? 1 - age / 80 : 0.5 - Math.min(0.3, (age - 40) / 600), base = proj(here.x, here.y, gz);
@@ -703,11 +644,33 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
   }
 
-  // ---- The tanks and wrecks, back to front ----
+  // Smoke walls standing now: where, how high and which way. A wall runs across the way it faces.
+  const walls = view.abilities ? abilities.filter(a => a.kind === 'smoke' && a.x != null && a.yaw != null && a.t <= t && t <= (a.end ?? a.t + SMOKE_WALL.seconds)).map(a => {
+    const left = (a.end ?? a.t + SMOKE_WALL.seconds) - t, grow = clamp((t - a.t) / 1.2, 0, 1), rad = ((a.yaw ?? 0) + 90) * Math.PI / 180, tall = clamp(16 / (SMOKE_WALL.high * 100 * baseScale), 1, 3);
+    const len = Math.max(SMOKE_WALL.long * 100, 26 / baseScale) * (0.3 + 0.7 * grow), dir = [Math.cos(rad), Math.sin(rad)], z = Math.min(sampleZ(a.x, a.y), a.z != null ? a.z / 100 : Infinity);
+    return { a, z, len, dir, high: SMOKE_WALL.high * tall * (0.25 + 0.75 * grow), fade: left < 3 ? Math.max(0.15, left / 3) : 1, ends: [-0.5, 0.5].map(u => { const x = a.x + dir[0] * len * u, y = a.y + dir[1] * len * u; return [x, y, sampleZ(x, y)]; }) };
+  }) : [];
+  const loose = view.abilities ? abilities.filter(a => a.kind === 'smoke' && a.x != null && a.yaw == null && a.t <= t && t <= (a.end ?? a.t + SMOKE_WALL.seconds)) : [];
+  for (const a of loose) ringG(a.x, a.y, sampleZ(a.x, a.y), Math.max(SMOKE_WALL.long * 50, 13 / baseScale), '#e8eef5', 1.8, 0.85, [5, 5]);   // facing not in the replay: no wall is drawn
+  for (const q of walls) {   // its foot on the ground, so the exact line it blocks can be read from above
+    const [p0, p1] = q.ends.map(e => proj(...e)); g.save(); g.lineCap = 'round'; g.globalAlpha = 0.5 * q.fade; g.strokeStyle = 'rgba(10,16,20,.9)'; g.lineWidth = 5; g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.stroke(); g.restore();
+  }
+
+  // ---- The tanks and wrecks: shadows and rings, the models, then markings, back to front ----
   const smokes = [];
+  for (const tk of things) drawTank(tk, 'under');
+  if (gl) {
+    gl.begin(V.scene(effRatio)); gl.ground(groundPart(terrain, V, !!view.isoBlocks, { depthOnly: true, bias: 250 }));
+    for (const tk of things) glTank(tk);
+    for (const q of [...walls].sort((a, b) => proj(a.a.x, a.a.y, a.z)[2] - proj(b.a.x, b.a.y, b.z)[2])) {
+      const [e0, e1] = q.ends, foot = [(e0[0] + e1[0]) / 2 - V.cxW, (e0[1] + e1[1]) / 2 - V.cyW, (up3(e0[2]) + up3(e1[2])) / 2], along = [e1[0] - e0[0], e1[1] - e0[1], up3(e1[2]) - up3(e0[2])];
+      for (const side of [-1, 1]) gl.smoke({ at: [foot[0] - q.dir[1] * 60 * side, foot[1] + q.dir[0] * 60 * side, foot[2] - 60], along, up: [0, 0, q.high * 100], alpha: 0.72 * q.fade, time: t, seed: q.a.t % 17 + side });
+    }
+    g.drawImage(gl.canvas, 0, 0, w, h);
+  }
   for (const tk of things) {
-    const sh = shapeOf(tk.p.code, tk.p.tclass, silhouettes), at = drawTank(tk), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
-    occlude(at.cx, at.cy, at.R, depth, at.gz);
+    const sh = shapeOf(tk.p.code, tk.p.tclass, silhouettes), at = drawTank(tk, 'over'), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
+    if (!gl) occlude(at.cx, at.cy, at.R, depth, at.gz);
     if (tk.wreck) { smokes.push([tk, at, sh]); mark({ px: at.cx, py: at.cy, tank: tk.p }); continue; }
     overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 8, r: at.reach * baseScale });
     mark({ px: at.anchor[0], py: at.anchor[1], tank: tk.p });
@@ -750,16 +713,17 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         for (let n = 0; n < 2; n++) { const ph = (age * 0.6 + n / 2) % 1; g.strokeStyle = `rgba(186,230,253,${(0.6 * (1 - ph)).toFixed(2)})`; g.lineWidth = 1.2; g.beginPath(); g.ellipse(cp[0], cp[1], R * (0.35 + 0.65 * ph), R * (0.35 + 0.65 * ph) * sinT, 0, 0, TAU); g.stroke(); }
         if (a.end != null && grow >= 1) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${a.owner ? (a.owner.me ? 'Your' : a.owner.name) + ' ' : ''}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#bae6fd'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
         g.restore(); mark({ px: cp[0], py: cp[1] - R * 0.4, ability: a });
-      } else if (a.kind === 'smoke') {
-        const left = (a.end ?? a.t + 25) - t, fade = left < 3 ? Math.max(0.2, left / 3) : 1, puff = clamp(age / 1.5, 0, 1), cp = proj(a.x, a.y, zz);
-        g.save();
-        for (let n = 0; n < 11; n++) {
-          const ang = hash(a.t, n) * TAU, dist = (0.25 + 0.75 * hash(a.t, n + 20)) * 2200 * puff, lift = ((n % 3) * 420 + 300 * Math.sin(t * 0.5 + n)) / 100, rr = (900 + 700 * hash(a.t, n + 40)) * (0.5 + 0.5 * puff);
-          const q = proj(a.x + Math.cos(ang) * dist, a.y + Math.sin(ang) * dist, zz + lift / zScale), R = rr * baseScale;
-          g.globalAlpha = 0.3 * fade; const gr = g.createRadialGradient(q[0] - R * 0.25, q[1] - R * 0.3, 1, q[0], q[1], R); gr.addColorStop(0, '#f1f5f9'); gr.addColorStop(1, 'rgba(148,163,184,.1)'); g.fillStyle = gr; g.beginPath(); g.arc(q[0], q[1], R, 0, TAU); g.fill();
-        }
-        g.restore(); ringG(a.x, a.y, zz, 2300 * puff, '#cbd5e1', 1.4, 0.5 * fade, [5, 4]); mark({ px: cp[0], py: cp[1], ability: a });
       }
+    }
+    for (const a of loose) { const at = proj(a.x, a.y, sampleZ(a.x, a.y)); mark({ px: at[0], py: at[1], ability: a }); }
+    for (const q of walls) {
+      const [p0, p1] = q.ends.map(e => proj(...e)), rise = q.high * 100 * V.cosT * baseScale, mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2 - rise * 0.55;
+      if (!gl) { g.save(); g.globalAlpha = 0.72 * q.fade; g.fillStyle = '#dbe3ec'; g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p1[0], p1[1] - rise); g.lineTo(p0[0], p0[1] - rise); g.closePath(); g.fill(); g.restore(); }
+      // A line in its team's colour along the foot, and a countdown: from above, pale smoke looks much like the map's pale bridges.
+      const own = q.a.owner ? colors[q.a.owner.side] : '#e8eef5', text = `smoke ${Math.max(0, Math.ceil((q.a.end ?? q.a.t + SMOKE_WALL.seconds) - t))}s`, ty = Math.max(p0[1], p1[1]) + 14;
+      g.save(); g.globalAlpha = q.fade; g.lineCap = 'round'; g.strokeStyle = own; g.lineWidth = 2.2; g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.stroke();
+      g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(6,16,22,.85)'; g.strokeText(text, mx, ty); g.fillStyle = '#e8eef5'; g.fillText(text, mx, ty); g.restore();
+      mark({ px: mx, py: my, ability: q.a });
     }
     // Missiles: a bright head with a fading smoke trail, and a pop where it lands.
     for (const ms of missiles) {
@@ -831,6 +795,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
     const hp = hpAt(o.p, t);
     if (hp != null && o.p.maxHp) { const f = clamp(hp / o.p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(o.x - 11, o.y, 22, 3.2); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(o.x - 11, o.y, 22 * f, 3.2); }
+    const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x, o.y + 14, 8, t);
     if (view.labels === 'none') continue;
     const win = view.abilities ? windowAt(o.p.wins, t, null, 0) : null, tag = win && ABILITY_FX[win.kind] ? ` · ${ABILITY_FX[win.kind].short}` : '';
     const text = (view.labels === 'player' ? (o.p.me ? 'You' : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;

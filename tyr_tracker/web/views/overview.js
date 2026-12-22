@@ -1,6 +1,6 @@
 // The overview cockpit: headline numbers, form, where you win, and what stands out.
-import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, rankBuilds, MIN_GAMES, picture } from '../core.js';
-import { card, segmented, picker, empty, tile, tag, note, rateTip } from '../ui.js';
+import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, picture } from '../core.js';
+import { card, segmented, picker, empty, tile, tag, note, rateTip, resultChip } from '../ui.js';
 import { dateTicks, sparkline, lineChart, rangeRows, heatGrid, heatKey, scatter, legend, tableView, rangeDot } from '../charts.js';
 
 const KIND = { tank: 'Tank', map: 'Map', teammate: 'Teammate', enemy: 'Enemy tank' };
@@ -9,9 +9,9 @@ const TONE = { good: '▲', info: '●', warn: '!' };
 
 // The importer can hold the database for a moment; one more try usually gets through.
 const retry = work => work().catch(() => new Promise(done => setTimeout(done, 600)).then(work)).catch(() => null);
-const refilter = (key, value) => { state.filter[key] = value; show('record'); };
 
-export function filterBar(d) {
+export function filterBar(d, page = 'record') {
+  const refilter = (key, value) => { state.filter[key] = value; show(page); };
   const f = state.filter, pair = ([key, name]) => ({ key, name });
   const tankName = Object.fromEntries(d.played_tanks), period = { 1: 'Last 24 hours', 7: 'Last 7 days', 30: 'Last 30 days' };
   const tags = [f.days && tag(period[f.days], () => refilter('days', '')), f.tank && tag(tankName[f.tank] ?? f.tank, () => refilter('tank', '')), f.map && tag(f.map, () => refilter('map', ''))].filter(Boolean);
@@ -20,7 +20,7 @@ export function filterBar(d) {
     picker('Tank', [['', 'All tanks'], ...d.played_tanks].map(pair), f.tank, v => refilter('tank', v)),
     picker('Map', [['', 'All maps'], ...d.played_maps.map(m => [m, m])].map(pair), f.map, v => refilter('map', v)),
     el('span', { class: 'count' }, `${d.total.games} of ${games(d.every)}`),
-    tags.length ? el('span', { class: 'tags' }, tags, tags.length > 1 ? el('button', { class: 'link', type: 'button', onclick: () => { state.filter = { days: '', tank: '', map: '' }; show('record'); } }, 'Clear all') : null) : null);
+    tags.length ? el('span', { class: 'tags' }, tags, tags.length > 1 ? el('button', { class: 'link', type: 'button', onclick: () => { state.filter = { days: '', tank: '', map: '' }; show(page); } }, 'Clear all') : null) : null);
 }
 
 // Only a warning while your newest match has no replay; once replays save again the
@@ -67,10 +67,9 @@ const PERIOD = { 1: 'last 24 hours', 7: 'last 7 days', 30: 'last 30 days' };
 // the matches, a drill-down, or a filter it came from.
 export default async function overview() {
   const d = state.data, t = d.total;
-  const [c, community, progress, health, mine, replay, nudge, bests] = await Promise.all([
+  const [c, community, progress, health, nudge] = await Promise.all([
     retry(() => get('/api/cockpit', state.filter)), getCommunity(), get('/api/progress').catch(() => null), get('/api/health').catch(() => null),
-    get('/api/my-builds').catch(() => null), get('/api/replay-builds').catch(() => null), startupNudge().catch(() => null),
-    get('/api/build-bests', state.filter).catch(() => null)]);
+    startupNudge().catch(() => null)]);
   const bar = filterBar(d);
   if (!t.games) return [bar, nudge, replayWarning(health), card({ eyebrow: 'Overview', title: d.every ? 'No matches fit these filters' : 'No matches yet' },
     empty(d.every ? 'Nothing matches this period, tank and map.' : 'Play a match with this app open and it appears here.', d.every ? 'Remove a filter above to see more.' : 'Replays and Tyr\'s log are read in the background.'))].filter(Boolean);
@@ -93,39 +92,31 @@ export default async function overview() {
     t.unknown ? el('p', { class: 'answer-why' }, `A range, not one number: Tyr's log records wins but few losses, so ${t.unknown} ${t.unknown === 1 ? 'match has' : 'matches have'} no result${t.left ? ` (${t.left} left early)` : ''}.`) : null);
 
   // 2. Four supporting numbers, each with its trend over your last games.
-  const stat = (key, label, value, sub, cls = 'ally') => {
+  const stat = (key, label, value, sub, cls = 'ally', go = () => show('matches'), says = 'open these matches') => {
     const k = kpi(key);
-    return opens(tile(label, value, sub, { spark: k?.spark?.length > 2 ? sparkline(k.spark, { cls }) : null }), () => show('matches'), `${label}: open these matches`);
+    return opens(tile(label, value, sub, { spark: k?.spark?.length > 2 ? sparkline(k.spark, { cls }) : null }), go, `${label}: ${says}`);
   };
   const dpm = kpi('dpm')?.value;
   const numbers = el('div', { class: 'kpis four' },
-    stat('damage', 'Damage per match', num(t.damage), dpm != null ? `${num(dpm)} a minute` : null),
+    stat('damage', 'Damage per match', num(t.damage), dpm != null ? `${num(dpm)} a minute →` : 'every match →', 'ally', () => show('damage'), 'every match, its map and build'),
     stat('kills', 'Kills per match', one(t.kills), null),
     stat('blocked', 'Blocked per match', num(t.blocked), null),
     opens(tile('Survived', t.detailed ? pct(t.survived / t.detailed) : '–', t.detailed ? `${t.survived} of ${t.detailed} replays` : 'needs replays'), () => show('matches'), 'Survived: open these matches'));
   const hero = el('section', { class: 'card hero' }, answer, numbers);
 
-  // 3. What stands out: best build, tank, map, teammate; the enemy that beats you.
+  // 3. What stands out: best tank, map, teammate; the enemy that beats you.
   const rowOf = x => ({ tank: d.tanks, map: d.maps, enemy: d.against }[x.kind]?.find(r => r.key === x.key) ?? (x.kind === 'teammate' ? d.teammates.find(r => r.name === x.key) : null));
-  // Best build: the same evidence ranking as the Builds page. Builds ignore the period and map
-  // filters, so the card says it's all time, and it follows the tank filter.
-  const ranked = rankBuilds(mine, replay, { base, tankName }).filter(r => r.n > 0 && (!f.tank || r.tank === f.tank));
-  const bestBuild = ranked.find(r => r.n >= MIN_GAMES), leader = bestBuild ? null : ranked[0];
   const delta = p => p != null ? el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : '') }, pointsText(p)) : null;
   const focusCard = ({ cls, glyph, title, name, sub, open, tip }) => el('button', { class: `focus ${cls}`, type: 'button', onclick: open, title: tip },
     el('span', { class: 'focus-top' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, glyph), el('span', { class: 'eyebrow' }, title)),
     el('strong', {}, name), el('span', { class: 'focus-sub' }, sub));
-  const build = bestBuild ?? leader, bh = build && honest(build.record);
-  const buildCard = build ? focusCard({ cls: 'kind-build' + (leader ? ' provisional' : ''), glyph: '⬡', title: leader ? 'Leading build' : 'Best build', name: build.name,
-    open: () => show('builds', build.tank), tip: `${build.name}\n${leader ? `Not ranked until a build has ${MIN_GAMES} games. ` : ''}All time. Open ${build.tankName} builds.`,
-    sub: [`${rateText(build.record)} · n=${bh.n}`, leader ? el('span', { class: 'few' }, 'not ranked yet') : delta(points(bh.mid, base)), el('span', { class: 'focus-note' }, build.tankName)] }) : null;
-  const picks = (c?.focus ?? []).slice(0, buildCard ? 5 : 6).map(x => {
+  const picks = (c?.focus ?? []).slice(0, 6).map(x => {
     const row = rowOf(x), p = x.impact == null ? null : Math.round(x.impact * 100);
     return focusCard({ cls: `kind-${x.kind}`, glyph: GLYPH[x.kind], title: x.title, name: x.name, open: () => drill(x.kind, x.key), tip: `Open ${x.name}`,
       sub: x.count != null ? [`Killed you ${plural(x.count, 'time')}`, el('span', { class: 'focus-note' }, `in ${games(x.games)}`)]
         : [`${row ? rateText(row) : '–'} · n=${x.games}`, delta(p), few(x.games) ? el('span', { class: 'few' }, 'few games') : null] });
   });
-  const tiles = [buildCard, ...picks].filter(Boolean);
+  const tiles = picks;
   const focus = tiles.length ? el('section', { class: 'stands-out' }, el('div', { class: 'section-label' }, el('span', { class: 'eyebrow' }, 'What stands out'), el('small', {}, 'against your overall rate · click for details')),
     el('div', { class: 'focus-grid', style: `--wide:${Math.min(6, tiles.length)}` }, tiles)) : null;
 
@@ -139,7 +130,7 @@ export default async function overview() {
     y: { min: 0, max: 1, ticks: [0, .5, 1], format: v => pct(v) }, ref: { value: .5, label: '50%' }, xTicks, height: 160, tip: trendTip, open: openMatch, label: 'Rolling win rate over your matches' }),
   scored.length > 2 ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, `Damage per match · ${games(scored.length)} with damage known`), legend([['win', 'Win'], ['loss', 'Loss'], ['dim', 'No result'], ['ally', 'Average of last 10', 'line']])),
     lineChart({ rows: scored, series: [{ get: r => r.damage, cls: 'none', dots: true, thin: true }, { get: r => r.avg_damage, cls: 'ally' }], dotClass: r => r.won === true ? 'win' : r.won === false ? 'loss' : 'dim',
-      y: { min: 0, format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, xTicks: dateTicks(scored, r => r.at), height: 130, tip: trendTip, open: openMatch, label: 'Damage per match' })] : null,
+      y: { min: 0, format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, xTicks: dateTicks(scored, r => r.at), height: 130, tip: r => [...trendTip(r).filter(q => q !== 'Click to open the match'), 'Click to see what was behind it'], open: r => show('damage', r.match_id), label: 'Damage per match' })] : null,
   tableView([{ head: 'Played', cell: r => day(r.at) }, { head: 'Map', cell: r => r.map }, { head: 'Tank', cell: r => r.tank }, { head: 'Result', cell: r => r.won === true ? 'Win' : r.won === false ? 'Loss' : '–' },
     { head: 'Damage', num: true, cell: r => num(r.damage) }, { head: 'Last 10', num: true, cell: r => `${pct(r.low)}–${pct(r.high)}` }], trend.toReversed())) : null;
 
@@ -164,8 +155,9 @@ export default async function overview() {
     cell: (r, col) => { const v = m.cells.find(x => x.tank === r.key && x.map === col.key); return v && { n: v.games, mid: v.mid, text: shortRate(v), tip: [...rateTip(`${r.label} on ${col.label}`, v, base), `${num(v.damage)} damage a game`, 'Click to filter to this'], open: () => { state.filter = { ...state.filter, tank: r.key, map: col.key }; show('record'); } }; } })) : null;
 
   // 7. How you play: match length and staying with your team.
-  const lengths = c?.durations?.length ? card({ eyebrow: 'Match length', title: 'Short games or long ones', summary: lengthSummary(c.durations, base) },
-    rangeRows(c.durations.map(x => ({ label: x.name, r: x, sub: `${num(x.damage)} dmg` })), { base })) : null;
+  const lengths = c?.durations?.length ? card({ eyebrow: 'Match length', title: 'Do short or long games suit you?', summary: lengthVerdict(c.length) },
+    rangeRows(c.durations.map(x => ({ label: x.name, r: x, sub: `${num(x.damage)} dmg` })), { base }),
+    c.length?.won_pace != null && c.length.lost_pace != null ? note(`What does differ is pace: ${num(c.length.won_pace)} damage a minute when you win, ${num(c.length.lost_pace)} when you lose.`) : null) : null;
   const team = c?.team && c.team.matches ? card({ eyebrow: 'Teamplay', title: 'Near your team or alone', summary: teamSummary(c.team) },
     rangeRows([['close', `Within ${c.team.close_m} m`], ['mid', `${c.team.close_m}–${c.team.far_m} m`], ['far', `Over ${c.team.far_m} m`]].filter(([k]) => c.team[k]?.games)
       .map(([k, label]) => ({ label, r: c.team[k], sub: `${num(c.team[k].damage)} dmg` })), { base }),
@@ -174,13 +166,25 @@ export default async function overview() {
       tip: [`${p.map} · ${p.won === true ? 'Win' : p.won === false ? 'Loss' : 'No result'}`, `${p.gap} m from the nearest teammate on average`, `${num(p.damage)} damage`, 'Click to open the match'], open: () => show('match', p.match_id) })),
     x: { label: 'Metres to the nearest teammate', refs: [[c.team.close_m, `${c.team.close_m} m`], [c.team.far_m, `${c.team.far_m} m`]] }, y: { format: v => v >= 1000 ? `${v / 1000}K` : String(v) }, height: 170, label: 'Team gap against damage' })) : null;
 
+  // What changes between the matches you win and the ones you lose, and your latest matches.
+  const known = d.games.filter(g => g.won != null), sides = [true, false].map(w => known.filter(g => g.won === w));
+  const mean = (list, get2) => { const v = list.map(get2).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const FIGURES = [['Damage', g => g.damage, num], ['Kills', g => g.kills, one], ['Blocked', g => g.blocked, num], ['Assist', g => g.assist, num], ['Damage taken', g => g.damage_taken, num]];
+  const versus = sides.every(x => x.length >= 5) ? card({ eyebrow: 'Wins against losses', title: 'What you do differently when you win', summary: `Your averages in ${plural(sides[0].length, 'win')} and ${plural(sides[1].length, 'loss', 'losses')}. It shows what goes together, not what causes it.` },
+    el('div', { class: 'vs-rows' }, el('div', { class: 'vs-row vs-head' }, el('span', {}), el('b', { class: 'win-ink' }, 'Won'), el('b', { class: 'loss-ink' }, 'Lost'), el('span', {}, 'Difference')),
+      FIGURES.map(([name, get2, fmt]) => { const [w, l] = sides.map(x => mean(x, get2)); if (w == null || l == null) return null; const top = Math.max(w, l) || 1, change = l ? Math.round((w - l) / l * 100) : null;
+        const bar = (v, cls) => el('span', { class: 'vs-bar' }, el('i', { class: `f-${cls}`, style: `width:${v / top * 100}%` }), el('b', {}, fmt(v)));
+        return el('div', { class: 'vs-row' }, el('span', {}, name), bar(w, 'win'), bar(l, 'loss'), el('span', { class: 'num' }, change == null ? '–' : `${change > 0 ? '+' : change < 0 ? '−' : '±'}${Math.abs(change)}%`)); }))) : null;
+  const latest = card({ eyebrow: 'Latest', title: 'Your last matches', actions: el('button', { class: 'act ghost small', type: 'button', onclick: () => show('matches') }, 'All matches') },
+    el('div', { class: 'last-rows' }, d.games.slice(0, 7).map(g => el(g.detail ? 'button' : 'div', { class: 'last-row', type: g.detail ? 'button' : null, onclick: g.detail ? () => openMatch(g) : null }, resultChip(g.won, g.left), el('b', {}, g.map ?? '–'), el('span', {}, g.tank_name), el('span', { class: 'num' }, `${num(g.damage)} dmg · ${g.kills ?? '–'} K`), el('small', {}, date(g.started_at))))));
+
   // 8. Rank and highlights.
   const badges = c?.badges?.length ? card({ eyebrow: 'Highlights', title: 'Badges', cls: progress ? null : 'span-2' },
     el('div', { class: 'badges' }, c.badges.map(b => el(b.match_id ? 'button' : 'div', { class: `badge tone-${b.tone}`, type: b.match_id ? 'button' : null, onclick: b.match_id && detailed.has(b.match_id) ? () => show('match', b.match_id) : null },
       el('span', { class: 'glyph', 'aria-hidden': 'true' }, TONE[b.tone] ?? '●'), el('span', {}, el('b', {}, b.title), el('span', {}, b.text)))))) : null;
 
   return [bar, nudge, replayWarning(health), c ? null : el('div', { class: 'banner' }, el('span', {}, 'Some charts couldn\'t load just now. They come back when the page refreshes after the next match, or when you open Overview again.')),
-    hero, focus, el('div', { class: 'grid' }, bestsCard(bests, openMatch), formCard, tanksCard, mapsCard, matrix, lengths, team, progressCard(progress), badges),
+    hero, focus, el('div', { class: 'grid' }, formCard, versus, latest, tanksCard, mapsCard, matrix, lengths, team, progressCard(progress), badges),
     note(`Damage, blocked and kills are averages over the ${games(t.scored)} where they're known; survival is from the ${games(t.detailed)} with a replay.`)].filter(Boolean);
 }
 
@@ -192,7 +196,7 @@ const BEST_AVG = { damage: 'Best average damage', blocked: 'Best average blocked
 const partsText = b => [b.keystone, b.components?.join(' + '), b.shells?.join(' / ')].filter(Boolean).join(' · ') || 'Parts not shown in the replay';
 const buildName = b => b.source === 'saved' ? b.label : 'Unsaved loadout';
 
-function bestsCard(b, open) {
+export function bestsCard(b, open) {
   if (!b?.attributed) return null;
   const byKey = new Map(b.builds.map(x => [x.key, x]));
   let by = 'damage';
@@ -228,16 +232,18 @@ function streakSummary(rows) {
   const best = Math.max(0, ...rows.map(r => r.run)), worst = Math.min(0, ...rows.map(r => r.run)), now = rows.at(-1).run;
   return `Now ${now > 0 ? `${plural(now, 'win')} in a row` : now < 0 ? `${plural(-now, 'loss', 'losses')} in a row` : 'no run'}. Longest: ${plural(best, 'win')} and ${plural(-worst, 'loss', 'losses')}.${rows.some(r => r.unknown) ? ' A match without a result ends a run.' : ''}`;
 }
-function lengthSummary(rows, base) {
-  const known = rows.filter(r => r.games >= 5);
-  if (known.length < 2) return 'Few games in each band yet, so treat these as hints.';
-  const best = known.reduce((a, b) => b.mid > a.mid ? b : a), worst = known.reduce((a, b) => b.mid < a.mid ? b : a);
-  return `You do best in games ${best.name.toLowerCase()} (${pointsText(points(best.mid, base))}) and worst ${worst.name.toLowerCase()} (${pointsText(points(worst.mid, base))}).`;
+// Says there's a link between length and winning only when deepdive.length found one that unknown results can't explain away.
+function lengthVerdict(l) {
+  if (!l?.games) return 'Your win rate by how long the match ran.';
+  const middle = clock(l.middle_s), left = l.left ? ` ${plural(l.left, 'match', 'matches')} you left early ${l.left === 1 ? 'isn\'t' : 'aren\'t'} counted.` : '';
+  if (l.verdict) return `Yes: you win more of your ${l.verdict} games. Under ${middle} you win ${rateText(l.short)}, over it ${rateText(l.long)}.${left}`;
+  return `Not that these ${games(l.games)} can show. Under ${middle} you win ${rateText(l.short)}, over it ${rateText(l.long)}, too close to call.${left}`;
 }
 function teamSummary(t) {
   const c = honest(t.close), f = honest(t.far);
   if (!c?.n || !f?.n) return `From ${games(t.matches)} with a replay. Each dot is a match.`;
   const diff = Math.round((c.mid - f.mid) * 100);
+  if (Math.abs(diff) < 5) return `Little difference between staying within ${t.close_m} m of a teammate and roaming over ${t.far_m} m (${c.n} and ${f.n} games). Each dot is a match.`;
   return `Staying within ${t.close_m} m of a teammate ${diff >= 0 ? 'wins' : 'loses'} about ${Math.abs(diff)} points ${diff >= 0 ? 'more' : 'less'} than roaming over ${t.far_m} m (${c.n} and ${f.n} games${few(c.n) || few(f.n) ? ', few games' : ''}).`;
 }
 

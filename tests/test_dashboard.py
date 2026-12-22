@@ -57,6 +57,18 @@ class Dashboard(unittest.TestCase):
         names = [(p["name"], p["games"]) for p in analytics.teammates(self.store.db, "1")]
         self.assertEqual(names, [("Steady", 9), ("Lucky", 1)])
 
+    def test_someone_met_on_both_sides_keeps_two_records(self):
+        both = lambda team, name="Rival": [player("Me", "1", 1), player(name, "2", team), player("Mate", "3", 1)]
+        killed = {"t": 9, "victim": "Me", "killer": "Rival", "x": 1, "y": 1, "square": None}
+        self.save(game(1, 1, both(1)), game(2, 1, both(1)), game(3, 0, both(0), [killed]), game(4, None, both(0, "Renamed")))
+        found = analytics.with_and_against(self.store.db, "1")
+        self.assertEqual(len(found), 1)   # Mate was never an enemy
+        p = found[0]
+        self.assertEqual((p["with"]["games"], p["with"]["wins"], p["against"]["games"], p["against"]["losses"], p["against"]["unknown"]), (2, 2, 2, 1, 1))
+        self.assertIsNone(p["against"]["rate"])   # one of the two has no result
+        self.assertEqual((p["name"], p["killed_you"], p["you_killed"]), ("Renamed", 1, 0))
+        self.assertGreater(p["gap"], 0)
+
     def test_builds_are_only_suggested_with_enough_games(self):
         kit = ["CoreAmp", "ShellStabilizer", "VulnBreaker"]
         for n in range(1, 6):

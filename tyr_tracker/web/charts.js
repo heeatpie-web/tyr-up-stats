@@ -59,7 +59,7 @@ export function sparkline(values, { cls = 'me', height = 32, domain } = {}) {
 
 // ---- Line chart with optional band and crosshair --------------------------------
 // rows: data; x(r, i): number; series: [{get, cls, label, step, dots}]; band: {low, high, cls}
-export function lineChart({ rows, x = (r, i) => i, xDomain, xTicks = [], series = [], band, y = {}, ref, height = 220, tip, open, label, dotClass }) {
+export function lineChart({ rows, x = (r, i) => i, xDomain, xTicks = [], series = [], band, y = {}, ref, height = 220, tip, open, label, dotClass, picked }) {
   if (!rows.length) return el('div', {});
   return mount(w => {
     const xs = rows.map(x), [x0, x1] = xDomain ?? extent(xs);
@@ -71,7 +71,8 @@ export function lineChart({ rows, x = (r, i) => i, xDomain, xTicks = [], series 
     const sx = v => L + (v - x0) / (x1 - x0 || 1) * (w - L - R), sy = v => T + (1 - (v - lo) / (hi - lo || 1)) * (height - T - B);
     const g = svg('svg', { width: w, height, class: 'chart-svg' });
     for (const t of ticks) g.append(svg('line', { x1: L, x2: w - R, y1: sy(t), y2: sy(t), class: 'gl' }), tickText(L - 8, sy(t) + 4, fmt(t)));
-    for (const [v, text] of xTicks) g.append(tickText(sx(v), height - 8, text, 'middle'));
+    let lastTick = -Infinity;
+    for (const [v, text] of xTicks) { const at = sx(v); if (at - lastTick < text.length * 6.5 + 8) continue; lastTick = at; g.append(tickText(at, height - 8, text, 'middle')); }
     if (band) {
       const top = rows.map((r, i) => [sx(xs[i]), sy(band.high(r))]), bottom = rows.map((r, i) => [sx(xs[i]), sy(band.low(r))]).reverse();
       g.append(svg('path', { d: 'M' + [...top, ...bottom].map(p => p.map(v => v.toFixed(1)).join(',')).join('L') + 'Z', class: `f-${band.cls ?? 'me'} band` }));
@@ -92,7 +93,7 @@ export function lineChart({ rows, x = (r, i) => i, xDomain, xTicks = [], series 
       if (s.cls !== 'none' && d) g.append(svg('path', { d, class: `s-${s.cls} line${s.thin ? ' thin' : ''}` }));
     }
     const dotLayer = svg('g', {});
-    if (dotClass) rows.forEach((r, i) => { const s = series.find(s => s.dots); const v = s?.get(r); if (v != null) dotLayer.append(svg('circle', { cx: sx(xs[i]), cy: sy(v), r: 3.5, class: `f-${dotClass(r)} ring` })); });
+    if (dotClass) rows.forEach((r, i) => { const s = series.find(s => s.dots); const v = s?.get(r); if (v != null) dotLayer.append(svg('circle', { cx: sx(xs[i]), cy: sy(v), r: 3.5, class: `f-${dotClass(r)} ring` })); if (v != null && picked?.(r)) dotLayer.append(svg('circle', { cx: sx(xs[i]), cy: sy(v), r: 8, class: 'dot-picked' })); });
     g.append(dotLayer);
     // The crosshair: one invisible layer finds the nearest row.
     const hair = svg('line', { y1: T, y2: height - B, class: 'hair', visibility: 'hidden' }), marks = svg('g', {});

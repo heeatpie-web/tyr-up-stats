@@ -1,7 +1,7 @@
 // Armor: where shells land on each tank, what bounces, and what gets through.
 // Zones are estimated from the shell's end point and the target's hull and turret facing (see shots.py).
-import { el, svg, get, getCatalog, table, pct, num, plural, tipOn } from '../core.js';
-import { card, empty, tile, note, segmented } from '../ui.js';
+import { el, svg, get, getCatalog, table, pct, num, one, plural, tipOn, day, show } from '../core.js';
+import { card, empty, tile, note, segmented, picker } from '../ui.js';
 import { hbars, tableView } from '../charts.js';
 import { armorTank3d, shellPen } from '../armor3d.js';
 
@@ -19,30 +19,47 @@ const RANGE_SHORT = { close: 'Close <80 m', mid: 'Mid 80–200 m', long: 'Long >
 const FEW = 5;   // a zone with fewer shells than this is drawn faded
 
 const sel = { persp: null, tank: null, shade: 'plate', model: '3d', shooter: '', shell: 'Standard' };
+const filter = { days: '', match_id: '', result: '', map: '' };
 let CAT = null;   // the tank and shell catalogue, for the penetration check
 
 const rate = (a, b) => a + b ? pct(b / (a + b)) : '–';
 const ofTank = (data, persp) => data?.perspectives?.[persp] ?? {};
 
+// Which matches the page covers: a period, one match, wins or losses, one map.
+function filterBar(data) {
+  const set = change => { Object.assign(filter, change); show('armor'); }, r = data.results ?? {};
+  const label = g => `${day(g.started_at)} · ${g.map ?? '?'} · ${g.tank} · ${g.won === true ? 'Win' : g.won === false ? 'Loss' : 'No result'}`;
+  const on = Object.values(filter).some(Boolean);
+  return el('div', { class: 'tools filterbar' },
+    segmented('Period', [['', 'All time'], ['1', '24 h'], ['7', '7 days'], ['30', '30 days']], filter.days, v => set({ days: v, match_id: '' }), { small: true }),
+    segmented('Result', [['', 'All'], ['win', `Wins ${r.win ?? 0}`], ['loss', `Losses ${r.loss ?? 0}`]], filter.result, v => set({ result: v, match_id: '' }), { small: true }),
+    picker('Map', [{ key: '', name: 'All maps' }, ...(data.maps ?? []).map(m => ({ key: m, name: m }))], filter.map, v => set({ map: v, match_id: '' })),
+    picker('Match', [{ key: '', name: 'Every match' }, ...(data.games ?? []).map(g => ({ key: g.match_id, name: label(g) }))], filter.match_id, v => set({ match_id: v })),
+    el('span', { class: 'count' }, `${data.matches} of ${plural(data.matches_all, 'match', 'matches')}`),
+    on ? el('button', { class: 'link', type: 'button', onclick: () => set({ days: '', match_id: '', result: '', map: '' }) }, 'Clear all') : null);
+}
+
 export default async function armor() {
-  const [data, sa] = await Promise.all([get('/api/armor').catch(() => null), get('/api/shots-analytics').catch(() => null)]);
-  if (!data || !data.total) {
+  const [data, sa] = await Promise.all([get('/api/armor', { days: filter.days, match: filter.match_id, result: filter.result, map: filter.map }).catch(() => null), get('/api/shots-analytics').catch(() => null)]);
+  if (!data || !data.total_all) {
     return [card({ eyebrow: 'Armor', title: 'Armor' }, empty('No shell data yet.', 'Play a few matches with replays on, and impact maps show up here.'))];
   }
+  const bar = filterBar(data);
+  if (!data.total) return [bar, card({ eyebrow: 'Armor', title: 'No shells in these matches' }, empty('Nothing matches this period, result, map and match.', 'Remove a filter above to see more.'))];
   // Start on your own tank when you have shells taken; otherwise fall back to everyone's.
   if (!sel.persp || !Object.keys(ofTank(data, sel.persp)).length) sel.persp = Object.keys(ofTank(data, 'taken')).length ? 'taken' : 'all';
   if (!ofTank(data, sel.persp)[sel.tank]) sel.tank = Object.keys(ofTank(data, sel.persp))[0] ?? null;
 
   CAT = await getCatalog().catch(() => null);
   let live = [];
-  const build = () => [mapCard(data, redraw), outcomeCard(data), penCard(data)];
+  const build = () => [mapCard(data, redraw), versusCard(data), outcomeCard(data), penCard(data)];
   function redraw() {
     const fresh = build();
     live.forEach((old, i) => old.replaceWith(fresh[i]));
     live = fresh;
   }
   live = build();
-  return [el('div', { class: 'grid armor' }, ...live, tanksCard(data, redraw), allShellsCard(sa))];
+  return [bar, el('div', { class: 'grid armor' }, ...live, tanksCard(data, redraw), allShellsCard(sa))];
 }
 
 // ---- The top-down tank ----------------------------------------------------------------------
@@ -160,6 +177,29 @@ function mapCard(data, redraw) {
           tile('Placed on the tank', num(placed), entry.unplaced ? `${num(entry.unplaced)} had no height reading` : 'every one had a height reading')),
         tableView(cols, rows, 'Every zone as a table', { open: true }),
         note(`Estimated. A replay records where a shell stopped and which way the tank faced, not which plate it struck, so each zone is inferred: the side from the shell's bearing against the hull (or turret) heading, the part from the impact height above the tank. ${num(entry.exact_panels)} of ${num(entry.n)} are confirmed by a module-break cue. ${num(entry.exact_bounces)} of ${num(entry.bounces)} bounces are confirmed by the game's own block message; the rest are shells that stopped next to a tank without damage. Zones with fewer than ${FEW} shells are faded.`))));
+}
+
+// ---- Wins against losses ----------------------------------------------------------------------
+// Penetrations a match, not totals: more wins than losses would otherwise make wins look worse.
+function versusCard(data) {
+  const hidden = el('div', { hidden: true }); if (filter.match_id || filter.result) return hidden;
+  const [win, loss] = ['win', 'loss'].map(k => data.versus?.[k]?.[sel.persp]?.[sel.tank]);
+  if (!win?.games || !loss?.games) return hidden;
+  const fired = sel.persp === 'fired', per = (e, c) => (c?.hits ?? 0) / e.games, cell = (e, part, zone) => e.cells.find(c => c.part === part && c.zone === zone);
+  const zones = PARTS.flatMap(([part]) => ZONES.map(zone => ({ part, zone, w: cell(win, part, zone), l: cell(loss, part, zone) }))).filter(z => (z.w?.hits ?? 0) + (z.l?.hits ?? 0) > 0)
+    .map(z => ({ ...z, pw: per(win, z.w), pl: per(loss, z.l), n: (z.w?.hits ?? 0) + (z.l?.hits ?? 0) })).sort((a, b) => Math.max(b.pw, b.pl) - Math.max(a.pw, a.pl));
+  const top = Math.max(0.01, ...zones.map(z => Math.max(z.pw, z.pl))), name = z => `${PART_NAME[z.part]} · ${z.zone}`, solid = zones.filter(z => z.n >= 10);
+  const worst = [...solid].sort((a, b) => (b.pl - b.pw) - (a.pl - a.pw))[0], many = win.games >= 5 && loss.games >= 5;
+  const says = !many ? 'Few matches on one side, so treat this as a hint.' : worst && worst.pl > worst.pw * 1.15 ? `The biggest difference is ${name(worst).toLowerCase()}: ${worst.pl.toFixed(2)} a match when you lose, ${worst.pw.toFixed(2)} when you win.` : 'No zone stands out: you are hit in much the same places either way.';
+  const bar = (v, cls) => el('span', { class: 'vs-bar' }, el('i', { class: `f-${cls}`, style: `width:${v / top * 100}%` }), el('b', {}, v.toFixed(2)));
+  const side = (e, title, cls) => el('div', { class: 'armor-vs' }, el('h3', { class: cls }, title), el('p', { class: 'note' }, `${plural(e.games, 'match', 'matches')} with hits · ${one(e.hits / e.games)} penetrations and ${one(e.bounces / e.games)} bounces a match · ${rate(e.hits, e.bounces)} bounced`),
+    armorTank3d({ tank: sel.tank, cells: e.cells, mode: 'hit', label: sel.tank, width: 460, height: 310 }));
+  return card({ eyebrow: 'Wins against losses · estimated zones', title: fired ? `Where you penetrate ${sel.tank} when you win and when you lose` : `Where ${sel.tank} gets penetrated when ${sel.persp === 'taken' ? 'you win and when you lose' : 'your team wins and loses'}`, cls: 'span-2',
+    summary: `Penetrations a match, so having more wins than losses doesn't skew it. ${says}` },
+  el('div', { class: 'two' }, side(win, 'When you win', 'win-ink'), side(loss, 'When you lose', 'loss-ink')),
+  el('div', { class: 'vs-rows' }, el('div', { class: 'vs-row vs-head' }, el('span', {}, 'Penetrations a match'), el('b', { class: 'win-ink' }, 'Won'), el('b', { class: 'loss-ink' }, 'Lost'), el('span', {}, 'Count')),
+    zones.map(z => el('div', { class: 'vs-row' + (z.n < 10 ? ' is-few' : '') }, el('span', {}, name(z)), bar(z.pw, 'win'), bar(z.pl, 'loss'), el('span', { class: 'num' }, `${z.w?.hits ?? 0} · ${z.l?.hits ?? 0}`)))),
+  note('Zones with fewer than 10 penetrations in all are faded. Matches with no result are left out.'));
 }
 
 // ---- Bounce vs penetration by angle and range -------------------------------------------------

@@ -63,6 +63,28 @@ async function main() {
     step('heatmaps draw for every map');
   }
 
+  // The dashboard's damage tile opens the damage page, and a match there shows what was behind it.
+  await page.click('nav [data-view=record]'); await page.waitForSelector('#view[data-view=record]');
+  if (await page.locator('.kpis .tile').count()) {
+    await page.locator('.kpis .tile').first().click(); await page.waitForSelector('#view[data-view=damage]');
+    if (await page.locator('.dmg-picked').count()) await page.waitForSelector('.dmg-picked .dmg-fact');
+    step('damage per match opens the damage page');
+  }
+  // Armor filters: wins and losses never add up to more than every match.
+  await page.click('nav [data-view=armor]'); await page.waitForSelector('#view[data-view=armor]');
+  if (await page.locator('[aria-label=Result]').count()) {
+    const count = async () => parseInt(await page.textContent('.filterbar .count'), 10), every = await count(), sides = [];
+    for (const side of ['win', 'loss']) { await page.click(`[aria-label=Result] [data-value=${side}]`); await page.waitForSelector(`[aria-label=Result] [data-value=${side}][aria-checked=true]`); sides.push(await count()); }
+    assert.ok(sides[0] + sides[1] <= every, `${sides} of ${every}`);
+    await page.click('button:has-text("Clear all")'); await page.waitForFunction(n => parseInt(document.querySelector('.filterbar .count').textContent, 10) === n, every);
+    step('armor filters by result');
+    // Full screen is the one permission the page may use; the rest stay refused.
+    await page.locator('.armor3d-box button').first().click(); await page.waitForFunction(() => !!document.fullscreenElement);
+    await page.evaluate(() => document.exitFullscreen()); await page.waitForFunction(() => !document.fullscreenElement);
+    assert.notEqual(await page.evaluate(async () => (await navigator.permissions.query({ name: 'geolocation' })).state), 'granted');
+    step('full screen works and other permissions stay refused');
+  }
+
   await open('builds', 'Add builds from codes');
   await page.fill('textarea', 'not a code'); await page.click('button:has-text("Add builds")');
   await page.waitForSelector('#toast:has-text("No build code found")');

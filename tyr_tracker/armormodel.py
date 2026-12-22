@@ -146,7 +146,29 @@ def _build(code, blob, armor):
     if not all_pos or not tri:
         return None
     flat = [round(v * 100) for p in all_pos for v in p]
-    return {"pos": flat, "tri": tri, "thick": thick, "part": part, "absorb": absorb}
+    return {"pos": flat, "tri": tri, "thick": thick, "part": part, "absorb": absorb,
+            "pivot": _turret_pivot(j, blob, binstart, views, acc)}
+
+
+def _turret_pivot(j, blob, binstart, views, acc):
+    """[x, y, z] in cm of the joint the turret turns about, or None. A joint's inverse bind
+    matrix moves it to the origin, so with no rotation its place is minus the translation."""
+    skin = (j.get("skins") or [{}])[0]
+    if "inverseBindMatrices" not in skin:
+        return None
+    names = [(j["nodes"][n].get("name") or "") for n in skin.get("joints") or ()]
+    if "jnt_turret" not in names:
+        return None
+    m = _read_accessor_mat4(blob, binstart, views, acc, skin["inverseBindMatrices"], names.index("jnt_turret"))
+    if any(abs(m[k] - (k % 5 == 0)) > 0.01 for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)):
+        return None
+    return [round(-m[k] * 100) for k in (12, 13, 14)]
+
+
+def _read_accessor_mat4(blob, binstart, views, acc, i, index):
+    a = acc[i]
+    v = views[a["bufferView"]]
+    return struct.unpack_from("<16f", blob, binstart + v.get("byteOffset", 0) + a.get("byteOffset", 0) + index * (v.get("byteStride") or 64))
 
 
 def _radial_outline(pts, cx=0.0, cz=0.0, bins=24):
@@ -176,12 +198,13 @@ def _silhouette_for(code):
         return pos[vi * 3] / 100.0, pos[vi * 3 + 2] / 100.0, pos[vi * 3 + 1] / 100.0
 
     hull_pts, turret_pts, turret_3d, lower_l, lower_r = [], [], [], [], []
-    all_x, all_y, all_z = [], [], []
+    all_x, all_z = [], []   # the hull and tracks only: a turret that hangs over the tail doesn't make the tank longer
     for t in range(len(part)):
         p = part[t]
         for k in range(3):
             x, z, y = v_xz_y(tri[t * 3 + k])
-            all_x.append(x); all_y.append(y); all_z.append(z)
+            if p != 1:
+                all_x.append(x); all_z.append(z)
             if p == 1:
                 turret_pts.append((x, z))
                 turret_3d.append((x, z, y))
@@ -220,10 +243,11 @@ def _silhouette_for(code):
         if not body_pts:
             body_pts = turret_pts
         bxs = [p[0] for p in body_pts]; bzs = [p[1] for p in body_pts]
-        tx = (min(bxs) + max(bxs)) * 0.5
+        # The turret turns about its joint, not the middle of its plates.
+        tx = m["pivot"][0] / 100.0 if m.get("pivot") else (min(bxs) + max(bxs)) * 0.5
         tl = max(0.4, (max(bxs) - min(bxs)) * 0.5)
         tw = max(0.4, (max(bzs) - min(bzs)) * 0.5)
-        # Express turret polygon relative to turret pivot (tx, 0) so it rotates cleanly with turret yaw!
+        # Express turret polygon relative to that pivot so it rotates cleanly with turret yaw!
         turret_poly = _radial_outline([(x - tx, z) for x, z in body_pts], 0.0, 0.0, 18)
         # Barrel tip: furthest forward point near centerline.
         barrel_pts = [(x, y) for x, z, y in turret_3d if abs(z) < 0.55 and x > tx]
@@ -235,12 +259,13 @@ def _silhouette_for(code):
             gl = max(tl + 1.5, max(p[0] for p in turret_3d) - tx)
             gy = sum(ys) / len(ys)
 
+    if not all_x:
+        all_x, all_z = [p[0] for p in hull_pts], [p[1] for p in hull_pts]
     L0, L1 = min(all_x), max(all_x)
     W = max(abs(min(all_z)), abs(max(all_z)))
-    H = max(p[2] for p in turret_3d) if not hull_pts else max((pos[i * 3 + 1] / 100.0 for i in range(len(pos) // 3) if i * 3 < len(pos)))
     # Estimate hull top height excluding turret.
     hull_y = [pos[tri[t * 3 + k] * 3 + 1] / 100.0 for t in range(len(part)) if part[t] == 0 for k in range(3)]
-    hull_top = max(hull_y) if hull_y else H * 0.65
+    hull_top = max(hull_y) if hull_y else max(pos[1::3]) / 100.0 * 0.65
 
     return {
         "code": code,

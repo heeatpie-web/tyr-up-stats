@@ -9,7 +9,7 @@ const picked = {};  // the day and session chosen on the session card; kept whil
 
 export default async function briefing({ map, tank } = {}) {
   const d = state.data;
-  if (map === undefined && tank === undefined) delete picked.day, delete picked.number;  // coming in from the sidebar: start from today again
+  if (map === undefined && tank === undefined) delete picked.day, delete picked.session;  // coming in from the sidebar: start from today again
   const session = get('/api/session', picked).catch(() => null);  // asked for now, so it loads beside the map briefing
   map ??= d.played_maps.includes(d.death_maps[0]) ? d.death_maps[0] : d.played_maps[0];
   if (!map) return [card({ eyebrow: 'Briefing', title: 'Briefing' }, empty('Play a match and a briefing for its map appears here.'))];

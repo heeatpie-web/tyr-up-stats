@@ -9,13 +9,14 @@ import deaths from './views/heatmaps.js';
 import briefing from './views/briefing.js';
 import { builds, edit } from './views/builds.js';
 import people from './views/people.js';
+import damage from './views/damage.js';
 import meta from './views/meta.js';
 import insights from './views/insights.js';
 import armor from './views/armor.js';
 import settings, { updateText } from './views/settings.js';
 
-const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, armor, settings };
-const parent = { match: 'matches', edit: 'builds' };
+const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, armor, settings, damage };
+const parent = { match: 'matches', edit: 'builds', damage: 'record' };
 const view = $('#view');
 
 export const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
@@ -35,7 +36,7 @@ async function show(name, arg) {
   disposeCharts();  // the old page's charts; the new page's are made below
   const wait = view.dataset.view !== name ? setTimeout(() => { if (mine === turn) view.replaceChildren(skeleton()); }, 120) : null;  // only if it is slow
   try {
-    if (name !== 'match' && name !== 'edit') await load(name === 'record');  // new matches may have been imported
+    if (name !== 'match' && name !== 'edit') await load(name === 'record' || name === 'damage');  // new matches may have been imported
     if (mine !== turn) return;
     const parts = await views[name](arg, { isStale: () => mine !== turn }); if (mine !== turn) return;
     redraw = parts.find(p => typeof p === 'function') ?? null;

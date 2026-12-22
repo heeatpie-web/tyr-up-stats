@@ -2,11 +2,14 @@
 
 What a replay gives, and so what is exact here: where every tank the recording player
 could see was, once a second; every change to each tank's health; and every kill with
-its killer. What it does not give is who hit whom: the game never sends that. So a hit's
-source is the nearest enemy tank in range at that moment, and is always called "likely".
+its killer. Who hit whom is never sent as such, but every player's running damage total is,
+and damage.py matches those to the health losses; `proof` on a hit says how sure that is.
+Replays without the totals fall back to the nearest enemy in range, a guess.
 """
 import bisect
 import math
+
+from . import damage
 
 FRESH = 3          # seconds a position stays usable after it was recorded
 REACH = 25_000     # world units (about 250 m): farther than this, an enemy isn't a likely source
@@ -213,6 +216,8 @@ def review(match, me_name):
     me = next((p for p in players if p["name"] == me_name), None)
     my_team = me["team"] if me else None
     hit_list = hits(players, deaths, tracks)
+    unplaced = damage.attribute(hit_list, players, tracks, match.get("telemetry"))
+    damage.mark_rams(hit_list, tracks, match.get("telemetry"))
     touches = contacts(players, deaths, tracks, end)
     fight_list = fights(touches, hit_list, deaths, team_of, my_team)
     mine = summary(me, players, hit_list, deaths, tracks, end)
@@ -227,5 +232,5 @@ def review(match, me_name):
             total += amount
             line.append([t, total])
         damage_over_time[team] = line
-    return {"hits": hit_list, "contacts": touches, "fights": fight_list, "me": mine,
+    return {"hits": hit_list, "contacts": touches, "fights": fight_list, "me": mine, "unplaced_damage": unplaced,
             "lessons": lessons(mine, fight_list, deaths, team_of, my_team, end), "damage_over_time": damage_over_time}

@@ -210,11 +210,12 @@ def team_play(db, me, games, limit=80):
 def cockpit(db, me, days=None, tank=None, map_name=None):
     every = analytics.all_games(db, me)
     games = analytics.keep(every, days, tank, map_name)
+    from . import deepdive  # it uses this module's helpers
     overview = analytics.overview(db, me, days, tank, map_name, every=every)
     line = trend(games)
     team = team_play(db, me, games)
     return {"kpis": kpis(games, every), "trend": line, "streak": streak_line(games), "focus": focus(db, me, games, overview),
-            "matrix": matrix(games), "durations": durations(games), "team": team, "badges": badges(games, line, team)}
+            "matrix": matrix(games), "durations": durations(games), "length": deepdive.length(games), "team": team, "badges": badges(games, line, team)}
 
 
 def drill(db, me, kind, key):

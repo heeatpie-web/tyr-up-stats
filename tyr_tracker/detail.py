@@ -382,8 +382,9 @@ def add_extras(decoder, state, match):
     match["phase_start"] = phase_start(state)
     match["team_alive"] = {team: [list(p) for p in line] for team, line in collect_team_counts(decoder, state, table).items()}
     match["telemetry"] = collect_telemetry(decoder, state, match, table)
-    from . import spotting  # after the timelines it reads
+    from . import damage, spotting  # spotting after the timelines it reads
     match["telemetry"]["spotting"] = spotting.collect(stats, match)
+    match["telemetry"]["damage_log"] = damage.log(stats)
     from . import replay_state  # energy, the recorder's shots, effective stats, cues, driving state, aim, clock
     extra, match["series"] = replay_state.collect(decoder, state, match, table)
     match["telemetry"].update(extra)
@@ -902,8 +903,8 @@ def _double(payload, bits):
 
 def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
     """[{kind, t, end, x, y, player, likely}] for every ability actor the replay shows: Helio
-    bubbles, Tricera smoke walls, Ark bushes, Pyre mortars and spotting pulses. end is None
-    when the replay doesn't say (bushes and pulses only go dormant). player is None when
+    bubbles, Tricera smoke walls, Ark bushes, Pyre mortars and spotting pulses. A smoke wall
+    also has `yaw`, the way it faces; the wall itself runs across that. end is None
     unknown; likely marks a smoke wall credited to the only Tricera near it."""
     closes, died = _closes_by_actor(state), {}
     for d in deaths:
@@ -947,6 +948,9 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
                  "x": xy[0], "y": xy[1], "player": player, "likely": likely}
         if xyz[2] is not None:
             entry["z"] = xyz[2]
+        turn = opened.get("rotation")
+        if kind == "smoke" and turn and math.isfinite(turn[1]):
+            entry["yaw"] = round(turn[1] % 360, 1)   # the way the wall faces, usually away from whoever placed it
         out.append(entry)
     return sorted(out, key=lambda a: (a["t"], a["kind"], a["x"], a["y"]))
 

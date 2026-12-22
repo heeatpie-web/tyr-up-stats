@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from tyr_tracker import briefing, cache
 from tyr_tracker.store import Store
@@ -28,6 +29,21 @@ class SessionSplitTest(unittest.TestCase):
         others = [game(i * 100, damage=500, tank="A") for i in range(3)] + [game(i * 100 + 5000, damage=2000, tank="B") for i in range(3)]
         self.assertEqual(briefing._usual(others, "damage", "A")[::2], (500, "tank"))
         self.assertEqual(briefing._usual(others, "damage", "C")[::2], (1250, "all"))
+
+
+class WholeDayTest(unittest.TestCase):
+    def test_zero_joins_every_sitting_of_the_day_and_nothing_else(self):
+        rows = [{**g, "blocked": 0, "assist": 0} for g in (game(0), game(10, won=False), game(300, damage=2000), game(24 * 60))]   # two sittings, then the next day
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        pens = {"pens": 0, "bounced": 0, "shells": 0, "by_zone": [], "by_part": [], "by_tank": [], "by_square": []}
+        with mock.patch.object(briefing.analytics, "all_games", return_value=rows), mock.patch.object(briefing, "session_pens", return_value=pens):
+            ask = lambda number: briefing.day_sessions(store.db, "me", {}, "2026-05-04", number, date(2026, 5, 6))
+            whole, last, first = ask(0), ask(None), ask(1)
+        self.assertEqual([len(x["session"]["matches"]) for x in (whole, last, first)], [3, 1, 2])
+        self.assertEqual((whole["number"], last["number"], len(whole["sessions"])), (0, 2, 2))
+        self.assertEqual((whole["session"]["total"]["wins"], whole["session"]["total"]["losses"]), (2, 1))
+        self.assertEqual((whole["session"]["start"], whole["session"]["end"]), (first["session"]["start"], last["session"]["end"]))
 
 
 class TakeawayTest(unittest.TestCase):

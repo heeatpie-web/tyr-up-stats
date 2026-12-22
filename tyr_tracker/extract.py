@@ -10,7 +10,7 @@ from pathlib import Path
 from . import decoder_fixes, detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 16
+EXTRACTOR_VERSION = 17
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 

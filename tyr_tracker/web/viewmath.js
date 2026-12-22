@@ -110,6 +110,10 @@ export function layoutLabels(items, { gap = 2, bounds = null } = {}) {
   return out;
 }
 
+// Tricera's smoke wall. Where it stands, the way it faces and its 25 s are exact; its length and height in metres are estimates
+// (the replay and GameData don't give them).
+export const SMOKE_WALL = { long: 40, high: 7, seconds: 25 };
+
 // ---- Ability effects: one table of colours and names the HUD, the 2D map and the 3D view all share.
 export const ABILITY_FX = {
   bubble: { label: 'Repulsor bubble', short: 'Bubble', color: '#38bdf8' },

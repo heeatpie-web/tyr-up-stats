@@ -481,8 +481,10 @@ else {
   setInterval(() => { try { const m = process.memoryUsage().rss / 1048576; if (m > 1500) log(`memory: main process using ${Math.round(m)} MB`); } catch { /* ignore */ } }, 5 * 60_000).unref();
   app.whenReady().then(async () => {
     loadConfig();
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-    session.defaultSession.setPermissionCheckHandler(() => false);
+    // Full screen is the one thing our own page may ask for; everything else (camera, location, notifications...) stays refused.
+    const allowed = (contents, permission) => permission === 'fullscreen' && !!window && contents === window.webContents && contents.getURL().startsWith(address());
+    session.defaultSession.setPermissionRequestHandler((contents, permission, answer) => answer(allowed(contents, permission)));
+    session.defaultSession.setPermissionCheckHandler((contents, permission) => allowed(contents, permission));
     if (app.isPackaged) Menu.setApplicationMenu(null);
     await startBackend();
     makeTray();

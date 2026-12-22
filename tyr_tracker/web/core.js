@@ -41,7 +41,7 @@ export const svg = (tag, props, ...kids) => add(document.createElementNS(SVG, ta
 // opening asks the overview first, so what is kept is dropped before a page reads it.
 // Never kept: status, health, settings and the overview, which carry what the importer is doing.
 const KEEP = new Set(['/api/cockpit', '/api/my-builds', '/api/replay-builds', '/api/build-bests', '/api/builds', '/api/briefing', '/api/tips',
-  '/api/session', '/api/insights', '/api/cross', '/api/activations', '/api/shots-analytics', '/api/armor', '/api/ability-impact', '/api/heat-maps',
+  '/api/session', '/api/insights', '/api/cross', '/api/activations', '/api/shots-analytics', '/api/armor', '/api/damage', '/api/ability-impact', '/api/heat-maps',
   '/api/death-summary', '/api/heat-results', '/api/deaths', '/api/positions', '/api/team-map', '/api/match-compare', '/api/map-elevation']);
 let kept = new Map(), keptVersion = null;
 export const forgetAnswers = () => { kept = new Map(); keptVersion = null; };
@@ -86,7 +86,8 @@ export const getCatalog = async () => state.catalog ??= await get('/api/catalog'
 export const getCommunity = async () => state.community ??= await get('/api/community').catch(() => null);
 
 // Numbers
-export const num = v => v == null ? '–' : Math.round(v).toLocaleString();
+const whole = new Intl.NumberFormat();   // one formatter: toLocaleString builds a new one on every call, and the replay formats numbers every frame
+export const num = v => v == null ? '–' : whole.format(Math.round(v));
 export const one = v => v == null ? '–' : v.toFixed(1);
 export const pct = v => v == null ? '–' : Math.round(v * 100) + '%';
 export const compact = v => v == null ? '–' : Math.abs(v) >= 10000 ? (v / 1000).toFixed(0) + 'K' : Math.abs(v) >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(Math.round(v));

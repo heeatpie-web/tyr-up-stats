@@ -1,8 +1,10 @@
 """Tests for the Armor page data: impact zones per tank and point of view."""
 import json
+import struct
 import unittest
+from datetime import datetime, timezone
 
-from tyr_tracker import shots, store
+from tyr_tracker import armormodel, shots, store
 
 
 def _shot(outcome, target_tank, part, zone, *, me_target=False, me_fired=False, by_tank="Maul", ammo="Standard",
@@ -69,6 +71,37 @@ class ArmorRouteTests(unittest.TestCase):
         self.assertEqual(taken["Helio"]["cells"][0]["zone"], "Front")
         self.assertEqual(fired["Maul"]["cells"][0]["zone"], "Front")
         self.assertEqual(fired["Maul"]["n"], 1)
+
+    def test_filters_and_the_win_loss_split(self):
+        s = store.Store(":memory:")
+        self.addCleanup(s.db.close)
+        still = lambda x: json.dumps([[float(t), x, 0.0] for t in range(30)])
+        shot = {"t": 10.0, "end": 10.5, "x0": 3000.0, "y0": 0.0, "z0": 200.0, "x1": 0.0, "y1": 0.0, "z1": 150.0, "by": "Foe", "ammo": "Standard", "blocked": True}
+        with s.db:   # a win on Scorch today, a loss on Fields ten days before, and one without a result
+            for mid, at, name, winner in (("m1", "2026-12-19", "Scorch", 0), ("m2", "2026-12-09", "Fields", 1), ("m3", "2026-12-18", "Fields", None)):
+                s.db.execute("INSERT INTO replays (sha256, archive_path, match_id, extractor_version) VALUES (?,?,?,17)", (mid, mid, mid))
+                s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, winning_team, warnings) VALUES (?,?,?,240,?,'complete',?,'[]')", (mid, mid, at + "T12:00:00", name, winner))
+                for sid, who, team, tank, x in (("me1", "Me", 0, "Helio", 0.0), ("f1", "Foe", 1, "Maul", 3000.0)):
+                    s.db.execute("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)", (mid, sid, who, team, tank))
+                    s.db.execute("INSERT INTO timelines VALUES (?,?,?,?)", (mid, who, json.dumps([[0, 1000]]), still(x)))
+                s.db.execute("INSERT INTO match_extra VALUES (?,?)", (mid, json.dumps({"telemetry": {"shots": [shot]}})))
+        now = datetime(2026, 12, 19, 18, tzinfo=timezone.utc)
+        every = shots.armor_summary(s.db, "me1", now=now)
+        self.assertEqual((every["matches"], every["results"]), (3, {"win": 1, "loss": 1, "none": 1}))
+        self.assertEqual([every["versus"][k]["taken"]["Helio"]["n"] for k in ("win", "loss")], [1, 1])   # the unknown one is in neither
+        for f, matches in (({"days": 7}, 2), ({"result": "win"}, 1), ({"result": "loss"}, 1), ({"map_name": "Fields"}, 2), ({"match_id": "m2"}, 1), ({"result": "win", "map_name": "Fields"}, 0)):
+            out = shots.armor_summary(s.db, "me1", now=now, **f)
+            self.assertEqual((out["matches"], out["matches_all"]), (matches, 3), f)
+
+    def test_turret_joint_is_read_from_its_bind_matrix(self):
+        turned = lambda *t: struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *t, 1)
+        blob = turned(0, 0, 0) + turned(1.36, -2.7, 0)
+        j = {"skins": [{"joints": [0, 1], "inverseBindMatrices": 0}], "nodes": [{"name": "jnt_hull"}, {"name": "jnt_turret"}]}
+        views, acc = [{"byteOffset": 0}], [{"bufferView": 0}]
+        self.assertEqual(armormodel._turret_pivot(j, blob, 0, views, acc), [-136, 270, 0])
+        j["nodes"][1]["name"] = "jnt_gun"
+        self.assertIsNone(armormodel._turret_pivot(j, blob, 0, views, acc))
+        self.assertIsNone(armormodel._turret_pivot({}, blob, 0, views, acc))
 
     def test_empty_database_gives_none(self):
         s = store.Store(":memory:")

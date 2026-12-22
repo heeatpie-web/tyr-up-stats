@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, gamedata, importer, insights, narrative, shots, tanks, tips
+from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -193,7 +193,11 @@ def answer(store, path, query, saved=None):
     if path == "/api/tank-silhouettes":
         return armormodel.silhouettes()
     if path == "/api/armor":
-        return shots.armor_summary(store.db, me)
+        days = first("days")
+        return shots.armor_summary(store.db, me, int(days) if days.isdigit() else None, first("match") or None, first("result") or None, first("map") or None)
+    if path == "/api/damage":
+        days = first("days")
+        return deepdive.damage(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None) if me else None
     if path == "/api/ability-impact":
         return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":
