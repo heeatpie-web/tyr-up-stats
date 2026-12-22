@@ -186,14 +186,15 @@ def wake_reason(demos, seen, woke, last_pass, requested=None, now=None, settle=W
     return None
 
 
-def reprocess(store, archive_dir, everything=False, read=extract, starting=None):
-    """Looks in the current archive folder, so moving the app folder is safe."""
-    rows = store.outdated(EXTRACTOR_VERSION, everything)
+def reprocess(store, archive_dir, everything=False, read=extract, starting=None, unread_only=False):
+    """Reads saved replays again; `unread_only` leaves alone those an older version read fine.
+    Looks in the current archive folder, so moving the app folder is safe."""
+    rows = store.outdated(None if unread_only else EXTRACTOR_VERSION, everything)
     for number, row in enumerate(rows, 1):
         path = archive_dir / f"{row['sha256']}.replay"
         if not path.exists():
             continue
         if starting:
-            starting("Updating saved matches with this version's improvements", number, len(rows))
+            starting("Reading saved replays again", number, len(rows))
         yield path.name[:12], (skip(store, row["sha256"], path, archive_dir, row["match_id"])
                                or process(store, row["sha256"], path, read))

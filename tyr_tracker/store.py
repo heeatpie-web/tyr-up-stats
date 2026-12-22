@@ -256,6 +256,7 @@ class Store:
             (sha, Path(archive_path).name, match_id, version, error))
 
     def outdated(self, version, everything=False):
+        """Replays to read again. Without a version, only those that failed or were never read."""
         return self.db.execute(
             "SELECT * FROM replays WHERE ? OR error IS NOT NULL OR extractor_version IS NULL OR extractor_version < ?",
             (everything, version)).fetchall()

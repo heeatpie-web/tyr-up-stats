@@ -126,6 +126,12 @@ class Dashboard(unittest.TestCase):
         shas = [r["sha256"] for r in self.store.outdated(12)]
         self.assertIn("snull", shas)
 
+    def test_starting_up_reads_only_failed_or_unread_replays_again(self):
+        with self.store.db:
+            self.store.db.executemany("INSERT INTO replays (sha256, archive_path, extractor_version, error) VALUES (?, ?, ?, ?)",
+                                      [("old", "old.replay", 1, None), ("bad", "bad.replay", 1, "broke"), ("new", "new.replay", None, None)])
+        self.assertEqual({r["sha256"] for r in self.store.outdated(None)}, {"bad", "new"})
+
     def test_reviews_cache_invalidates_on_extractor_version_change(self):
         self.save(game(1, 1, [player("Me", "1", 1)]))
         first = analytics.match(self.store.db, "1", "m1")

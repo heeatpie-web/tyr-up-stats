@@ -137,8 +137,9 @@ def main():
                 store.set_setting("activity", json.dumps({"text": text, "number": number, "total": total,
                                                           "since": datetime.now().isoformat(timespec="seconds")}))
             try:
-                # Matches saved by an older version are read again with this one's fixes.
-                for item in importer.reprocess(store, archive_dir, starting=starting):
+                # Only replays that failed: reading every old match again takes over an hour and
+                # holds up new ones. The `reprocess` command does it when it's wanted.
+                for item in importer.reprocess(store, archive_dir, starting=starting, unread_only=True):
                     show(*item)
                 woke = {}
                 while True:

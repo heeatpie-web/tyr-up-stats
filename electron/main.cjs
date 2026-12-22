@@ -175,7 +175,8 @@ function applyStartup() {
 let lastCode = null;
 async function pickUpBuild() {
   if (!config.pickUpBuilds || !port) return;
-  const code = clipboard.readText().trim();
+  let code;
+  try { code = (await clipboard.readText()).trim(); } catch { return; }  // another program can hold the clipboard; the next look is a second away
   if (code === lastCode || code.length > 10_000 || !/^TYR01_[\w=-]+$/.test(code)) return;
   lastCode = code;
   try {
