@@ -1,7 +1,7 @@
 // Checks the replay viewer's pure maths: which side of a tank a shell struck (world +Y is south).
 const assert = require('assert'), path = require('path'), { pathToFileURL } = require('url');
 (async () => {
-  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
+  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
   // A tank at the origin facing east (hull 0). Screen up is north, which is -Y.
   const at = (hull, fx, fy) => impactZone(hull, 0, 0, fx, fy);
   assert.equal(at(0, 0, -1000).zone, 'Left side', 'shooter to the north of an east-facing tank hits its left');
@@ -56,5 +56,14 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   const twice = abilityWindows([[10, 'SiegeMode.Windup'], [10.1, 'SiegeMode.Windup'], [14, 'SiegeMode.Cancel'], [20, 'SiegeMode.Windup']], 25);
   assert.equal(twice.length, 2, 'a repeated start cue is one window');
   assert.equal(twice[1].t1, 25, 'an unclosed window stops at the end of the match');
+  // The group camera has pulled back before a far tank arrives, and never jumps.
+  const small = { x0: 45, x1: 55, y0: 45, y1: 55 }, big = { x0: 10, x1: 60, y0: 40, y1: 60 }, boxes = Array.from({ length: 60 }, (_, i) => (i >= 30 && i < 40 ? big : small));
+  const cam = groupCamera(boxes, { width: 100, height: 100, step: .5 });
+  assert.ok(Math.abs(cam(0).zoom - 10) < .01 && cam(30).zoom < 3.2 && cam(35).zoom < 2.2, 'zooms to fit the group');
+  for (let i = 0; i < 59; i += .25) assert.ok(Math.abs(Math.log(cam(i + .25).zoom / cam(i).zoom)) < .2, 'the zoom moves smoothly');
+  // Action cam cards in a clip: at 2x speed, with shots close together, each stays up at least 2.5 s of video.
+  const shots = [{ end: 1, p: 0 }, { end: 2, p: 5 }, { end: 20, p: 1 }], next = shotQueue(shots, q => q.p), runs = [];
+  for (let f = 0; f < 600; f++) { const got = next(f / 30 * 2, f / 30)?.shot ?? null; if (runs.at(-1)?.s !== got) runs.push({ s: got, n: 0 }); runs.at(-1).n++; }
+  assert.deepEqual(runs.filter(q => q.s).map(q => q.s.end), [1, 2, 20], 'each shot is shown once, in turn'); assert.ok(runs.filter(q => q.s).every(q => q.n >= 74), 'no card flickers');
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

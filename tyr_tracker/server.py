@@ -17,12 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, importer, insights, narrative, shots, tanks, tips
+from . import history
+from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, guest, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-         "/style.css": ("style.css", "text/css")}
+         "/style.css": ("style.css", "text/css"), "/notices.txt": ("notices.txt", "text/plain; charset=utf-8")}
 PORT = 47610
 
 # Where each minimap picture sits in the game world: width in world units, and the
@@ -96,7 +97,7 @@ def answer(store, path, query, saved=None):
     if path == "/api/match":
         found = analytics.match(store.db, me, first("id"))
         if not found:
-            return None
+            return guest_match(store, me, first("id"))
         fit = MAP_FIT.get(found["map"])
         if fit:  # name places the way the in-game minimap does
             for item in found["review"]["fights"] + found["review"]["hits"]:
@@ -171,6 +172,8 @@ def answer(store, path, query, saved=None):
         return insights.everything(store.db, me) if me else None
     if path == "/api/cross":  # every tank in your replays: winners against losers, and you
         return {**insights.cross_match(store.db, me), "tips": tips.dynamic(store.db, me), "tips_source": tips.DYNAMIC_SOURCE} if me else None
+    if path == "/api/position-history":  # your team's places in won and lost games like this one
+        return history.positions(store.db, me, first("match")) if me else None
     if path == "/api/match-compare":
         row = store.db.execute("SELECT p.tank, m.map FROM matches m JOIN match_players p ON p.match_id = m.match_id AND p.steam_id = ?"
                                " WHERE m.match_id = ?", (me, first("id"))).fetchone() if me else None
@@ -202,6 +205,8 @@ def answer(store, path, query, saved=None):
         return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":
         return analytics.map_elevation(store.db, first("map"))
+    if path == "/api/guest-matches":
+        return guest.matches(data_dir_of(store), me) if data_dir_of(store) else []
     if path == "/api/compositions":
         return analytics.compositions(store.db, me, community=settings(store)["community"])
     if path == "/api/build-bests":
@@ -215,6 +220,41 @@ def answer(store, path, query, saved=None):
         return {**settings(store), "me": me, "people": store.people(), "version": __version__,
                 "game_data": gamedata.catalog()["changelist"]}
     return None
+
+
+def data_dir_of(store):
+    db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
+    return Path(db_file).parent if db_file else None
+
+
+def guest_match(store, me, match_id):
+    """A match from somebody else's replay, told from the side of whoever recorded it (or
+    you, if you played in it). Nothing that compares it with your own play is included."""
+    data_dir = data_dir_of(store)
+    if not data_dir or not guest.exists(data_dir):
+        return None
+    theirs = guest.open_store(data_dir)
+    try:
+        steam_id, name = guest.viewpoint(theirs.db, me, match_id)
+        found = analytics.match(theirs.db, steam_id, match_id)
+        if not found:
+            return None
+        fit = MAP_FIT.get(found["map"])
+        if fit:
+            for item in found["review"]["fights"] + found["review"]["hits"]:
+                item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
+        out = {**found, "fit": fit, "breakdown": None, "tips": [], "tips_source": None, "narrative": None,
+               "guest": {"player": name, "you": bool(me) and steam_id == me}}
+        out["review"]["advice"] = []
+        for key, work in (("shot_analysis", shots.summarize_match), ("ability_impact", abilities.summarize_match)):
+            try:
+                out[key] = work(out)
+            except Exception as error:
+                print(f"{key}({match_id}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+                out[key] = None
+        return out
+    finally:
+        theirs.close()
 
 
 def _clean_ocr_lines(lines):
@@ -310,6 +350,10 @@ def act(store, path, body):
         db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
         community_started = bool(db_file) and settings(store)["community"] and refresh_community(Path(db_file).parent)
         return {"requested": True, "community": community_started}
+    if path == "/api/guest-remove":
+        if not guest.remove(data_dir_of(store), str(body.get("match_id", ""))):
+            raise ValueError("That match isn't in the list any more.")
+        return {}
     if path == "/api/backup":
         db_file = store.db.execute("PRAGMA database_list").fetchone()["file"]
         if not db_file:
@@ -474,6 +518,10 @@ def _render(work, store, label):
     return status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
 
 
+def _refuse(message):
+    raise ValueError(message)
+
+
 def data_version(store, answers):
     """A short code that changes when anything the answers are built from does (cache.py)."""
     return cache.signature(store.db, cache.data_dir_of(store.db), answers.generation)
@@ -512,6 +560,7 @@ def make_server(db_path, port=PORT, saved=None, token=None):
     # Run schema setup, WAL mode and stub cleanup once at startup instead of on every request.
     Store(db_path).close()
     answers = cache.Answers()
+    opened = guest.Jobs(Path(db_path).parent)
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15  # a client that stops sending can't hold a thread for ever
@@ -555,6 +604,8 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 path = gamedata.image(*url.path[5:].removesuffix(".png").split("/"))
                 return self.reply(200, path.read_bytes(), "image/png", "max-age=86400") if path else self.reply(404, b"", "text/plain")
             query = parse_qs(url.query)
+            if url.path == "/api/guest-replay":
+                return self.run(lambda store: opened.state((query.get("id") or [""])[0]))
             self.run(lambda store: answer(store, url.path, query, saved), get=(url.path, query) if url.path.startswith("/api/") else None)
 
         def do_POST(self):
@@ -565,8 +616,19 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return self.reply(400, b"", "text/plain")
-            if size < 0 or size > MAX_BODY:
+            replay = urlsplit(self.path).path == "/api/guest-replay"
+            if size < 0 or size > (guest.MAX_REPLAY if replay else MAX_BODY):
+                self.close_connection = True  # the body is never read
                 return self.reply(413, b"", "text/plain")
+            if replay:  # the file's own bytes, not JSON
+                start = self.rfile.read(min(size, 4096))
+                if not guest.looks_like_replay(start):
+                    self.close_connection = True
+                    return self.run(lambda store: _refuse(guest.NOT_A_REPLAY))
+                data = start + self.rfile.read(size - len(start))
+                if len(data) != size:
+                    return self.reply(400, b"", "text/plain")
+                return self.run(lambda store: opened.add(data))
             try:
                 body = json.loads(self.rfile.read(size) or b"{}")
             except ValueError:

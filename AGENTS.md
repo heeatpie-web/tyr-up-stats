@@ -26,6 +26,15 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - `tyr_tracker/builds.py`: saved builds, which one was in use for a match, and
   replay loadouts that match no saved build (`/api/replay-builds`)
 - `tyr_tracker/loadout.py`: your own build from the game effects sent when you spawn
+- `tyr_tracker/points.py`: talent points from the stats a tank had against its base
+- `tyr_tracker/history.py`, `web/history.js`: your team's positions in won and lost
+  games. `match_samples` stores x and y in tenths of a metre, not centimetres.
+  Positions didn't predict results (107 games), so the view must never call one right or wrong
+- `tyr_tracker/guest.py`, `web/guest.js`: replays from other people. They live in
+  `data/guest/` with their own database and never touch your stats
+- `tyr_tracker/web/webm.js`: video export (WebCodecs, exact frame times)
+- `tyr_tracker/web/relief.js`: rocks and buildings in the 3D view, from the map
+  picture and where tanks drove. Heights are guesses, and the page says so
 - `tyr_tracker/gamedata.py`: official names, talent trees and images
 - `electron/`: desktop shell only (window, tray, startup, updates). It starts the
   Python backend, reads its port from stdout, and ends it by closing stdin. HUD
@@ -47,6 +56,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   publishes the data at https://github.com/StokeGames/GameData (own licence).
 - **Don't use the decoder's own `tank` field.** It is wrong on newer game
   versions. Use the tag table inside each replay, as `tags.py` does.
+- Licences: `tyr_tracker/web/notices.txt` is made by `node tests/notices.cjs --write`. Run
+  that after changing a dependency, the decoder or GameData. Credit Stoke Games on every clip.
 - Never guess. Unknown values are `None`, and suspicious data gets a warning.
 - Archive a replay before decoding it. Never write to Tyr's folders.
 - Raise `EXTRACTOR_VERSION` when `extract.py` output changes.
@@ -105,5 +116,5 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   reads every archived copy without a `replays` row on each pass. A locked database
   (`sqlite3.OperationalError`) writes nothing so the next pass retries; other save
   errors are recorded as failures.
-- Run `python -m unittest`, `node tests/hudreader.test.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
+- Run `python -m unittest`, every `tests/*.test.cjs`, `node tests/notices.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.

@@ -40,6 +40,7 @@ same dashboard without Electron. It only answers to this PC.
 | `import` | Imports finished replays once |
 | `watch` | Keeps importing while you play |
 | `history` | Lists your matches |
+| `open <file>` | Reads someone else's replay, apart from your own |
 | `me "Name"` | Sets which player is you, if it can't work it out |
 | `reprocess` | Re-reads replays that failed or are out of date (`--all` for every one) |
 
@@ -60,6 +61,15 @@ shows the rest as unknown. The game deletes old logs, so import regularly.
 The Heatmaps page shows where you, your team and enemies died or spent time, and
 counts your deaths and time per square of Tyr's own minimap. Maps without a measured
 minimap position say so. Few matches make a weak pattern, and the page says that too.
+
+## Watching a match
+
+Click a tank for its build and stats; double-click it (or press F) to have the view follow
+it. Export clip saves a WebM video up to 4K, or a GIF, of the whole map, the current view or
+one tank, with the names, distance and Action cam you pick. "Wins vs losses" shows where your team stood in your other games on that map.
+
+**Someone else's replay:** drop a `.replay` file on the window, or use "Open a replay" on the
+Matches page. It stays apart from your own matches and never counts in your stats.
 
 ## Your builds
 
@@ -90,6 +100,15 @@ path of a packaged exe to test that. `tests/update.cjs` explains how to test upd
 
 ## Credits
 
-Game data and images: [Stoke Games' GameData](https://github.com/StokeGames/GameData),
-under its own licence. Stoke Games doesn't make or endorse this app. Replay decoder
-and community data: see `vendor/`.
+Tyr, its map pictures, icons and tank models belong to Stoke Games, Inc. They come from
+[Stoke Games' GameData](https://github.com/StokeGames/GameData), unmodified, under the
+[Stoke Games Data and Assets License](https://github.com/StokeGames/GameData/blob/main/LICENSE).
+This is a fan project. Stoke Games doesn't make, sponsor or endorse it.
+
+- Replay decoder: [tyr-replay-tools](https://github.com/legomaster188/tyr-replay-tools) by legomaster188, with parts of
+  [FortniteReplayDecompressor](https://github.com/Shiqan/FortniteReplayDecompressor) by Shiqan (both MIT).
+- Community averages in `vendor/community`: 938 matches shared by other players (CC0). Win rates and popular builds: TyrStats.
+- Working out talent points from base and real stats is PoPi's idea.
+- Reading builds from the screen: PaddleOCR models (Apache 2.0) and ONNX Runtime (MIT).
+
+Every licence text is in `tyr_tracker/web/notices.txt`, and in the app under Settings > About.

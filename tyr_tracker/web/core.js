@@ -126,8 +126,9 @@ export const sampleText = n => `n=${n}${few(n) ? ' · few games' : ''}`;
 // The tooltip: a title line, then lines of detail.
 const tip = () => $('#tip');
 export function showTip(event, text) {
-  const box = tip(), lines = Array.isArray(text) ? text : String(text).split('\n');
-  box.replaceChildren(el('b', {}, lines[0]), ...lines.slice(1).map(l => el('span', {}, l)));
+  const box = tip(), card = text instanceof Node, lines = card ? [] : Array.isArray(text) ? text : String(text).split('\n');   // or a ready-made card
+  box.classList.toggle('card-tip', card);
+  if (card) box.replaceChildren(text); else box.replaceChildren(el('b', {}, lines[0]), ...lines.slice(1).map(l => el('span', {}, l)));
   box.hidden = false;
   const x = event.clientX ?? event.x, y = event.clientY ?? event.y;
   box.style.left = Math.max(8, Math.min(x + 16, innerWidth - box.offsetWidth - 8)) + 'px';

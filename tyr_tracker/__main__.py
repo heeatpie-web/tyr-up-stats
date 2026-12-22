@@ -1,12 +1,13 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import backup, gamelog, importer, server, tanks
+from . import backup, gamelog, guest, importer, server, tanks
 from .store import Store
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
@@ -108,7 +109,20 @@ def main():
     commands.add_parser("history", help="list your matches")
     commands.add_parser("me", help="set which player is you").add_argument("name")
     commands.add_parser("reprocess", help="re-read archived replays").add_argument("--all", action="store_true")
+    commands.add_parser("open", help="add somebody else's replay to the viewer, apart from your own matches").add_argument("file", type=Path)
+    commands.add_parser("read-guest", help="used by the app to read an opened replay").add_argument("sha")
     args = parser.parse_args()
+
+    if args.command == "open":
+        try:
+            sha = guest.keep(args.data, args.file.read_bytes())
+        except (OSError, ValueError) as error:
+            sys.exit(str(error))
+        return show(args.file.name, guest.read(args.data, sha))
+    if args.command == "read-guest":
+        if not re.fullmatch(r"[0-9a-f]{64}", args.sha):
+            sys.exit("Not a replay id.")
+        return show(args.sha[:12], guest.read(args.data, args.sha))
 
     store = Store(args.data / "tyr.db")
     saved = args.saved or importer.saved_dir()

@@ -1,0 +1,42 @@
+// The video file writer and the follow camera: node tests/webm.test.cjs.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const load = name => import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web', name)));
+
+// Reads EBML back: [id, start of data, size] for each element between two places.
+function read(b, from, to) {
+  const out = [];
+  for (let i = from; i < to;) {
+    const lead = b[i], idLen = Math.clz32(lead) - 23; let id = 0; for (let k = 0; k < idLen; k++) id = id * 256 + b[i + k]; i += idLen;
+    const len = Math.clz32(b[i]) - 23; let size = b[i] & (0xff >> len); for (let k = 1; k < len; k++) size = size * 256 + b[i + k]; i += len;
+    out.push([id, i, size]); i += size;
+  }
+  return out;
+}
+const num = (b, [, at, size]) => { let v = 0; for (let k = 0; k < size; k++) v = v * 256 + b[at + k]; return v; };
+
+(async () => {
+  const { writeWebm, vint } = await load('webm.js'), { steadyPoint } = await load('viewmath.js');
+  assert.deepEqual([...vint(5)], [0x85]); assert.deepEqual([...vint(127)], [0x40, 127]); assert.equal(vint(3, true).length, 8);
+
+  const frames = Array.from({ length: 150 }, (_, i) => ({ key: i % 60 === 0, data: new Uint8Array(20 + i).fill(i) }));
+  const b = Buffer.concat(writeWebm({ width: 640, height: 480, fps: 30, frames }));
+  const top = read(b, 0, b.length); assert.deepEqual(top.map(x => x[0]), [0x1A45DFA3, 0x18538067]);
+  const [, segAt, segSize] = top[1]; assert.equal(segAt + segSize, b.length, 'the segment ends with the file');
+  const parts = read(b, segAt, b.length), find = id => parts.filter(p => p[0] === id);
+  const info = read(b, find(0x1549A966)[0][1], find(0x1549A966)[0][1] + find(0x1549A966)[0][2]);
+  assert.equal(b.readDoubleBE(info.find(x => x[0] === 0x4489)[1]), 5000, 'five seconds long');
+  // Every frame is there, once, evenly spaced.
+  const times = [];
+  for (const [, at, size] of find(0x1F43B675)) { const kids = read(b, at, at + size), start = num(b, kids[0]); for (const k of kids.slice(1)) times.push(start + b.readInt16BE(k[1] + 1)); }
+  assert.equal(times.length, 150); times.forEach((t, i) => assert.equal(t, Math.round(i * 1000 / 30)));
+  // The index points at real clusters, one for each keyframe.
+  const cues = read(b, find(0x1C53BB6B)[0][1], find(0x1C53BB6B)[0][1] + find(0x1C53BB6B)[0][2]); assert.equal(cues.length, 3);
+  for (const c of cues) { const [time, track] = read(b, c[1], c[1] + c[2]), pos = num(b, read(b, track[1], track[1] + track[2])[1]); assert.equal(b.readUInt32BE(segAt + pos), 0x1F43B675); assert.equal(num(b, time) % 2000, 0); }
+  assert.throws(() => writeWebm({ width: 2, height: 2, fps: 30, frames: [{ key: false, data: new Uint8Array(1) }] }));
+
+  const line = t => (t < 0 || t > 10 ? null : { x: t * 100, y: 5 });
+  assert.ok(Math.abs(steadyPoint(line, 5).x - 500) < 1e-9); assert.ok(steadyPoint(line, 0).x > 0); assert.equal(steadyPoint(() => null, 3), null);
+  console.log('webm and follow camera: ok');
+})().catch(e => { console.error(e); process.exit(1); });

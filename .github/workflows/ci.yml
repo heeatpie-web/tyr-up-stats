@@ -25,3 +25,6 @@ jobs:
         run: |
           node tests/hudreader.test.cjs
           node tests/viewmath.test.cjs
+          node tests/webm.test.cjs
+          node tests/relief.test.cjs
+          node tests/history.test.cjs

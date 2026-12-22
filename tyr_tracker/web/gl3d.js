@@ -101,6 +101,7 @@ function createRenderer() {
   const canvas = document.createElement('canvas');
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
   if (!gl) return null;
+  const sharp = gl.getExtension('EXT_texture_filter_anisotropic');   // keeps ground seen at a slant from blurring
   const tank = program(gl, TANK_VS, TANK_FS, ['aPos', 'aNrm', 'aPart', 'aCol']), ground = program(gl, GROUND_VS, GROUND_FS, ['aPos', 'aUv', 'aCol']), smoke = program(gl, SMOKE_VS, SMOKE_FS, ['aUv']);
   const meshes = new WeakMap(), grounds = new WeakMap();
   let lost = false; canvas.addEventListener('webglcontextlost', () => { lost = true; });
@@ -146,17 +147,17 @@ function createRenderer() {
         const d = build(), vao = gl.createVertexArray(); gl.bindVertexArray(vao);
         buffer(d.pos); attr(0, 3, gl.FLOAT, false, 0, 0); buffer(d.uv); attr(1, 2, gl.FLOAT, false, 0, 0); buffer(d.col); attr(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
         const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.index, gl.STATIC_DRAW);
-        q = { vao, n: d.index.length, tex: gl.createTexture(), version: undefined }; grounds.set(key, q);
+        q = { vao, n: d.index.length, type: d.index.BYTES_PER_ELEMENT === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: gl.createTexture(), version: undefined }; grounds.set(key, q);
       }
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, q.tex);
       if (q.version !== version) {
         if (texture) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texture); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([70, 84, 92, 255]));
-        gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.generateMipmap(gl.TEXTURE_2D); if (sharp) gl.texParameterf(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         q.version = version;
       }
       gl.useProgram(ground.p); camera(ground.at); gl.uniform3fv(ground.at.uAt, at); gl.uniform3fv(ground.at.uSize, size); gl.uniform1f(ground.at.uBias, bias); gl.uniform1i(ground.at.uTex, 0);
       if (depthOnly) gl.colorMask(false, false, false, false);
-      gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, gl.UNSIGNED_SHORT, 0); gl.colorMask(true, true, true, true);
+      gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, q.type, 0); gl.colorMask(true, true, true, true);
     },
     // One tank. colors: a byte RGBA per triangle (armor), or null to use tint/tracks (replay).
     tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0] }) {

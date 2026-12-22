@@ -3,10 +3,16 @@ import { el, get, show, num, clock, day, state, nav, pct, showTip, hideTip, tabl
 import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
-import { buildIsoTerrain, drawIsoFrame, ISO_DEFAULT } from '../iso3d.js';
+import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue } from '../viewmath.js';
+import { videoWriter } from '../webm.js';
+import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
+import { guestNote } from '../guest.js';
 import { MODULES, drawBadges, moduleIcon, outAt } from '../modules.js';
+
+// What the page calls the player it follows: you, or whoever recorded somebody else's replay.
+let YOU = 'You', OURS = 'Your team';
 
 let _silPromise = null;
 const getSilhouettes = () => (_silPromise ??= get('/api/tank-silhouettes').catch(() => ({})));
@@ -33,6 +39,8 @@ export default async function match(id, navCtx) {
   const [m, catalog, silhouettes] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null), getSilhouettes()]);
   if (navCtx?.isStale?.()) return [];
   const r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
+  const theirs = !!m.guest && !m.guest.you;   // somebody else's match
+  YOU = theirs ? me?.name ?? 'Recorder' : 'You'; OURS = theirs ? (me ? `${me.name}'s team` : 'Team A') : 'Your team';
   const fullElev = m.map ? await get('/api/map-elevation', { map: m.map }).catch(() => null) : null;
   if (navCtx?.isStale?.()) return [];
   const tel = m.telemetry ?? {};
@@ -322,12 +330,12 @@ export default async function match(id, navCtx) {
   // ---------- The viewer ----------
   const saved = prefs();
   const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
-    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, isoBlocks: saved.isoBlocks ?? false,
+    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, relief: saved.relief ?? true, trueSize: saved.trueSize ?? false,
     actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false,
-    labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null };
+    labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null, follow: null, you: YOU };   // follow: the player the camera is locked on
   const cam = { z: 1, ox: 0, oy: 0 };
   let pinned = null;  // clicked item popup: { kind, data, wx, wy }
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, isoBlocks: view.isoBlocks, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, relief: view.relief, trueSize: view.trueSize, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
@@ -372,24 +380,48 @@ export default async function match(id, navCtx) {
     if (!V) return;
     const prevZ = cam.z, nextZ = clamp(prevZ * factor, 1, 24);
     if (Math.abs(nextZ - prevZ) < 0.001) return;
-    const cx = sx ?? V.w / 2, cy = sy ?? V.h / 2;
+    const cx = view.follow ? V.w / 2 : sx ?? V.w / 2, cy = view.follow ? V.h / 2 : sy ?? V.h / 2;
     const bx = (cx - V.w / 2 - cam.ox) / prevZ, by = (cy - V.h / 2 - cam.oy) / prevZ;
     cam.z = nextZ; cam.ox = cx - V.w / 2 - bx * nextZ; cam.oy = cy - V.h / 2 - by * nextZ;
     clampCam(); heatKey = null; updateZoomUI(); render();
   };
-  const resetZoom = () => { cam.z = 1; cam.ox = 0; cam.oy = 0; heatKey = null; updateZoomUI(); render(); };
-  const camView = base => {
-    if (cam.z <= 1.001) return base;
+  const resetZoom = () => { view.follow = null; cam.z = 1; cam.ox = 0; cam.oy = 0; heatKey = null; updateZoomUI(); render(); };
+  const camView = (base, { z, ox, oy } = cam) => {
+    if (z <= 1.001) return base;
     const at = (wx, wy) => {
       const [bx, by] = base.at(wx, wy);
-      return [base.w / 2 + (bx - base.w / 2) * cam.z + cam.ox, base.h / 2 + (by - base.h / 2) * cam.z + cam.oy];
+      return [base.w / 2 + (bx - base.w / 2) * z + ox, base.h / 2 + (by - base.h / 2) * z + oy];
     };
-    return { ...base, k: base.k * cam.z, at, z: cam.z, ox: cam.ox, oy: cam.oy };
+    return { ...base, k: base.k * z, at, z, ox, oy };
+  };
+  // Following a tank: where the camera looks at time t (it stays on the wreck), and the map offset that centres it.
+  const followPoint = (name, t) => {
+    const p = PB.get(name); if (!p) return null; const stop = p.died != null ? Math.max(0, p.died - .05) : end; const seen = steadyPoint(u => where(p, clamp(u, 0, stop)), Math.min(t, stop)); if (seen || !p.track.length) return seen;
+    const q = p.track.findLast(x => x[0] <= t) ?? p.track[0]; return { x: q[1], y: q[2] };   // out of sight: where it was last, or will first be, seen
+  };
+  const centred = (base, z, at, shift = 0) => { const [bx, by] = base.at(at.x, at.y), mx = base.w * (z - 1) / 2, my = base.h * (z - 1) / 2; return { z, ox: clamp(-(bx - base.w / 2) * z + shift, -mx, mx), oy: clamp(-(by - base.h / 2) * z, -my, my) }; };
+  const FOLLOW_ZOOM = 3.2, followZoom = z => (z > 1.5 ? z : FOLLOW_ZOOM);
+  const followChip = el('button', { class: 'mv-follow', type: 'button', hidden: true, title: 'Let go of this tank (F)', onclick: () => setFollow(null) });
+  function setFollow(name) {
+    view.follow = name; followChip.hidden = !name;
+    if (name) {
+      view.focus = name; const p = PB.get(name);
+      followChip.replaceChildren('Following ', Object.assign(document.createElement('b'), { textContent: p.me ? YOU : p.name }), ` · ${p.tank} ×`);
+      if (view.layer === 'iso') isoCam.zoom = followZoom(isoCam.zoom); else cam.z = followZoom(cam.z);
+    }
+    if (!(pinned?.tank && (!name || pinned.tank.name === name))) closePopup();   // the followed tank's own card may stay open
+    sideKey = -1; heatKey = null; updateZoomUI(); render();
+  }
+  const aimFollow = t => {
+    followChip.hidden = !view.follow; if (!view.follow) return;
+    const at = followPoint(view.follow, t); if (!at) return;
+    const shift = pinned?.tank?.name === view.follow ? -(popup.offsetWidth + 8) / 2 : 0;   // the open card covers the right side
+    if (view.layer === 'iso') { const land = ensureIso(); if (land) { Object.assign(isoCam, panTo(land, isoCam, V.w, V.h, at.x, at.y)); isoCam.panX += shift; } } else Object.assign(cam, centred(V, cam.z, at, shift));
   };
 
   // The map picture, squares and routes, drawn once per size.
   const makeView = (w, h, ratio) => {
-    const base = el('canvas'), v = plot(base, allPoints, m.fit, image, { w, h, ratio });
+    const base = el('canvas'), v = plot(base, allPoints, m.fit, image, { w, h, ratio: Math.max(ratio, Math.min(4, 1600 / Math.min(w, h))) });   // kept big enough that zooming in shows the picture's own detail
     drawRoutes(v, routes); if (v.pictured) drawSquares(v, m.fit, Math.max(10, Math.min(13, w / 70)));
     return { ...v, base, ratio };
   };
@@ -648,7 +680,7 @@ export default async function match(id, navCtx) {
     if (sil && sil.hull?.length >= 3) {
       // Pixels per metre, the same for every tank, so they keep their real sizes next to each other. Zoomed in it is the map's own
       // scale; zoomed out a tank would be two pixels long, so all are drawn larger by the same amount.
-      const mpx = Math.max(perM, sScale * 2.15);
+      const mpx = view.trueSize && perM ? perM : Math.max(perM, sScale * 2.15);
       const mx = (vx, vz) => [vx * mpx, vz * mpx];
       g.save(); g.translate(x, y); g.rotate(hr);
       // Real tracks / lower hull boxes
@@ -878,7 +910,7 @@ export default async function match(id, navCtx) {
     if (view.labels === 'none') return;
     font(g, labelFont, 600);
     const items = drawn.map((d, i) => {
-      const win = view.abilities ? windowAt(d.p.wins, t) : null, fx = win && ABILITY_FX[win.kind], base = view.labels === 'player' ? (d.p.me ? 'You' : d.p.name) : d.p.tank, text = base + (fx ? ` · ${fx.short}` : ''), tw = g.measureText(text).width;
+      const win = view.abilities ? windowAt(d.p.wins, t) : null, fx = win && ABILITY_FX[win.kind], base = view.labels === 'player' ? (d.p.me ? view.you : d.p.name) : d.p.tank, text = base + (fx ? ` · ${fx.short}` : ''), tw = g.measureText(text).width;
       return { id: i, x: d.x + d.size + 3, y: d.y + 3.5 - labelFont, w: tw + 4, h: labelFont + 3, pri: d.p.me ? 1e6 : d.p.name === view.focus ? 9e5 : 1000 - i, key: d.p.name, text, tw, fx, base };
     });
     const placed = layoutLabels(items, { gap: 1, bounds: [2, 2, v.w - 2, v.h - 2] }).map(l => ({ l, it: items[l.id] })).sort((a, b) => a.it.pri - b.it.pri);
@@ -920,41 +952,98 @@ export default async function match(id, navCtx) {
       }
     }
   }
+  // ---------- Wins vs losses: where your team stood in your other games on this map and side ----------
+  const WON = '#34d399', LOST = '#f472b6', hist = { data: null, asked: false, at: null, now: null };
+  const histBox = el('section', { class: 'mv-hist', hidden: true, 'aria-label': 'This match next to your wins and losses' });
+  const askHistory = () => {
+    if (hist.asked) return; hist.asked = true; histBox.replaceChildren(note('Looking through your other games…'));
+    get('/api/position-history', { match: m.match_id }).then(d => { hist.data = d; buildHistory(); heatKey = null; render(); }).catch(() => { hist.asked = false; histBox.replaceChildren(note('Could not load your other games. Switch to another view and back to try again.')); });
+  };
+  const historyNow = t => { const key = Math.floor(t); if (hist.at !== key) { hist.at = key; hist.now = around(hist.data.games, t); } return hist.now; };
+  const placeOf = (p, t) => { const at = hist.data?.enough && p.side !== 'enemy' && !(p.died != null && t >= p.died) ? where(p, t) : null; return at ? placeAt(historyNow(t), at.x / 100, at.y / 100) : null; };
+  const HGRID = 56, histHeat = el('canvas', { width: HGRID, height: HGRID }), rgbWon = [52, 211, 153], rgbLost = [244, 114, 182];
+  function drawHistory(g, v, t) {
+    askHistory();
+    if (hist.data?.enough && m.fit) {
+      const past = historyNow(t), size = m.fit.size / 100, x0 = -m.fit.x * size, y0 = -m.fit.y * size, q = histHeat.getContext('2d'), img = q.createImageData(HGRID, HGRID), cells = [];
+      let most = 0; for (let j = 0; j < HGRID; j++) for (let i = 0; i < HGRID; i++) { const p = placeAt(past, x0 + (i + .5) / HGRID * size, y0 + (j + .5) / HGRID * size); cells.push(p); most = Math.max(most, p.win, p.loss); }
+      cells.forEach((p, k) => { const c = p.tilt > 0 ? rgbWon : rgbLost, seen = p.wins + p.losses; img.data.set([...c, seen < 2 ? 0 : 215 * Math.min(1, Math.abs(p.tilt) * 1.25) * Math.sqrt(Math.max(p.win, p.loss) / (most || 1))], k * 4); });
+      q.putImageData(img, 0, 0);
+      const [ax, ay] = v.at(x0 * 100, y0 * 100), [bx, by] = v.at((x0 + size) * 100, (y0 + size) * 100);
+      g.save(); g.fillStyle = 'rgba(8,12,15,.42)'; g.fillRect(ax, ay, bx - ax, by - ay); g.imageSmoothingEnabled = true; g.drawImage(histHeat, ax, ay, bx - ax, by - ay); g.restore();
+    }
+    drawTanks(g, v, t);
+    if (hist.data?.enough) for (const p of P) { const a = placeOf(p, t), at = a && where(p, t), kind = a && verdict(a); if (!a || kind === 'few') continue; const [x, y] = v.at(at.x, at.y); ring(g, x, y, 17 * clamp(v.w / 900, .9, 1.35), kind === 'win' ? WON : kind === 'loss' ? LOST : '#fff', 3, kind === 'both' ? .55 : 1); }
+  }
+  let histRows = null, histCursor = null;
+  const SHAPE = [['alive', 'Tanks alive', '', 'How many of your team are still in the match'], ['gap', 'To the nearest teammate', ' m', 'Average distance from each tank to its closest teammate'], ['spread', 'Team spread', ' m', 'Average distance from the middle of the team'], ['moved', 'Moved up from the start', ' m', 'How far the middle of the team is from where it began']];
+  function buildHistory() {
+    const d = hist.data; if (!d) return histBox.replaceChildren(note('Your own games on this map are needed for this view.'));
+    const count = `${d.wins} ${d.wins === 1 ? 'win' : 'wins'} and ${d.losses} ${d.losses === 1 ? 'loss' : 'losses'}`;
+    if (!d.enough) return histBox.replaceChildren(note(`You have ${count} on ${d.map} from this side, besides this match. The comparison needs at least ${d.least} of each.`));
+    histRows = SHAPE.map(([key, text, unit, help]) => { const dots = [WON, LOST, C.ink].map((c, i) => el('i', { class: i === 2 ? 'now' : '', style: `--c:${c}` })), vals = [0, 1, 2].map(() => el('span', { class: 'num' })); return { key, unit, dots, vals, node: el('div', { class: 'mv-hist-row', title: help }, el('span', {}, text), el('div', { class: 'mv-hist-track' }, dots), vals) }; });
+    const line = tiltLine(d.own, d.games, end), bar = el('div', { class: 'mv-hist-line', role: 'slider', tabindex: 0, 'aria-label': 'Your team\'s spots through the match, against wins and losses', 'aria-valuemin': 0, 'aria-valuemax': Math.round(end) },
+      line.map(([t, v]) => el('i', { style: `left:${(t - 5) / end * 100}%;width:${Math.min(10, end - t + 5) / end * 100}%;${v == null ? '' : `--h:${Math.min(1, Math.abs(v) * 1.5) * 50}%;--c:${v > 0 ? WON : LOST}`}`, class: v == null ? 'none' : v > 0 ? 'up' : 'down' })), histCursor = el('b'));
+    bar.addEventListener('click', e => { const b = bar.getBoundingClientRect(); seek((e.clientX - b.left) / b.width * end); });
+    bar.addEventListener('keydown', e => { const by = { ArrowRight: 5, ArrowLeft: -5 }[e.key]; if (by) { e.preventDefault(); seek(now + by); } });
+    histBox.replaceChildren(el('div', { class: 'mv-hist-head' }, el('b', {}, 'This match next to your other games'), el('small', {}, `${count} on ${d.map}, same side. This match isn't counted.`)),
+      el('div', { class: 'mv-hist-row head' }, el('span', {}, 'Right now'), el('span'), el('span', { style: `color:${WON}` }, 'Wins'), el('span', { style: `color:${LOST}` }, 'Losses'), el('span', {}, 'You')), ...histRows.map(q => q.node),
+      el('div', { class: 'mv-hist-cap' }, 'Your team\'s spots over the match: up is like your wins, down is like your losses. Click to jump.'), bar,
+      note('Wins and losses are the middle game of each. This shows what was different, not what decided it: checked on 107 past games, where a team stood did not predict who won. Use it to find moments worth a second look.'));
+  }
+  const updateHistory = t => {
+    histBox.hidden = view.layer !== 'history'; if (histBox.hidden || !hist.data?.enough || !histRows) return;
+    if (histCursor) { histCursor.style.left = `${end ? t / end * 100 : 0}%`; histCursor.parentNode.setAttribute('aria-valuenow', Math.round(t)); histCursor.parentNode.setAttribute('aria-valuetext', clock(t)); }
+    const key = Math.floor(t); if (hist.rowsAt === key) return; hist.rowsAt = key;
+    const past = hist.data.games.map(q => ({ won: q.won, s: shape(q.tracks, t) })), mine = shape(hist.data.own, t);
+    for (const q of histRows) {
+      const vals = [middle(past.filter(x => x.won).map(x => x.s[q.key])), middle(past.filter(x => !x.won).map(x => x.s[q.key])), mine[q.key]], most = q.key === 'alive' ? 8 : Math.max(1, ...vals.filter(v => v != null)) * 1.15;
+      vals.forEach((v, i) => { q.vals[i].textContent = v == null ? '–' : `${Math.round(v)}${q.unit}`; q.dots[i].hidden = v == null; q.dots[i].style.left = `${(v ?? 0) / most * 100}%`; });
+    }
+  };
   // Interactive 3D Isometric camera state (yaw/tilt/zoom + vertical exaggeration).
   const isoCam = { ...ISO_DEFAULT };
   const isoMoved = () => Math.abs(isoCam.yaw - ISO_DEFAULT.yaw) > 0.5 || Math.abs(isoCam.tilt - ISO_DEFAULT.tilt) > 0.5 || Math.abs(isoCam.zoom - 1) > 0.01 || isoCam.panX || isoCam.panY;
-  const resetIso = () => { Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
+  const resetIso = () => { view.follow = null; Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
   const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 14); busyIso(180); updateZoomUI(); render(); };
-  let isoTerrain = null, isoMeshesStarted = false;
+  let isoTerrain = null, isoMeshesStarted = false, isoReady = Promise.resolve();   // isoReady: every tank model has loaded
   const isoMeshes = new Map();
   const ensureIsoMeshes = () => {
     if (isoMeshesStarted) return isoMeshes;
     isoMeshesStarted = true;
-    const seen = new Set();
+    const seen = new Set(), loading = [];
+    isoReady = new Promise(done => queueMicrotask(() => Promise.allSettled(loading).then(done)));
     for (const p of P) {
       if (!p.tank || seen.has(p.tank)) continue;
       seen.add(p.tank);
-      loadArmorModel(p.tank).then(mesh => {
+      loading.push(loadArmorModel(p.tank).then(mesh => {
         if (!mesh) return;
         isoMeshes.set(p.tank, mesh);
         if (p.code) isoMeshes.set(p.code, mesh);
         if (view.layer === 'iso') render();
-      });
+      }));
     }
     return isoMeshes;
   };
-  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image); ensureIsoMeshes(); return isoTerrain; };
+  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image, P.flatMap(p => p.track.map(q => [q[1], q[2]]))); ensureIsoMeshes(); return isoTerrain; };
+  // The clock on a clip, and who the pictures in it belong to.
+  function clipStamp(g, v, t, note) {
+    g.textAlign = 'left'; font(g, 14, 600); const label = `${clock(t)}  ${m.map ?? ''}${note ? ` · ${note}` : ''}`, w = g.measureText(label).width + 20, x = (v.w - w) / 2;   // the corners hold the compass, the Action cam, the tips and the credit
+    g.fillStyle = 'rgba(8,12,15,.78)'; g.beginPath(); g.roundRect(x, 8, w, 25, 7); g.fill(); g.fillStyle = '#fff'; g.fillText(label, x + 10, 25.5);
+    const credit = 'Tyr © Stoke Games · made with Tyr Up Stats, a fan app'; font(g, 10, 500); const cw = g.measureText(credit).width + 12;
+    g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(v.w - cw - 6, v.h - 22, cw, 16); g.fillStyle = 'rgba(255,255,255,.72)'; g.fillText(credit, v.w - cw, v.h - 10.5);
+  }
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
-  function drawFrame(g, v, t, { hover = false, stamp = false, layer = view.layer } = {}) {
+  function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, silhouettes, meshes: isoMeshes });
-      if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''} 3D`, 16, 8 + Math.max(17, v.w / 48)); }
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, full: stamp, silhouettes, meshes: isoMeshes });
+      if (stamp) { clipStamp(g, v, t, note); }
       return;
     }
     const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
-    g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h);
-    g.drawImage(v.base, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
+    g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h); if (stamp) { g.fillStyle = '#0b1114'; g.fillRect(0, 0, v.w, v.h); }
+    g.imageSmoothingQuality = 'high'; g.drawImage(v.base, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
     if (layer === 'replay') {
       if (view.depth) drawDepthMap(g, v);
       if (view.zones) drawZones(g, v, t);
@@ -965,48 +1054,75 @@ export default async function match(id, navCtx) {
       if (view.shots) drawShots(g, v, t);
       if (view.crits && critList.length) drawCrits(g, v, t);
       drawTanks(g, v, t);
-    } else drawStatic(g, v, t);
-    if (stamp) { font(g, Math.max(12, v.w / 55), 600); g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(8, 8, Math.max(120, v.w / 6), Math.max(24, v.w / 34)); g.fillStyle = '#fff'; g.fillText(`${clock(t)}  ${m.map ?? ''}`, 16, 8 + Math.max(17, v.w / 48)); }
+    } else if (layer === 'history') drawHistory(g, v, t);
+    else drawStatic(g, v, t);
+    if (stamp) { clipStamp(g, v, t, note); }
   }
   const render = () => {
     if (!V) rebuild(); if (!V) return;
-    clampCam();
+    aimFollow(now); clampCam();
     const t = now, zv = camView(V);
     time.textContent = `${clock(t)} / ${clock(end)}`; time.title = matchLeft(t) != null ? `The in-game timer reads ${clock(matchLeft(t))} left` : 'Time into the replay'; slider.value = t; updateSide(t);
-    updateActionCam(t); updateReplayTip(t);
-    if (view.layer !== 'replay' && view.layer !== 'iso') { const key = `${view.layer}|${view.who}|${view.shots}|${settling(t) ? t.toFixed(2) : Math.floor(t * (view.layer === 'contact' ? 4 : 1))}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
+    updateActionCam(t); updateReplayTip(t); updateHistory(t);
+    if (view.layer !== 'replay' && view.layer !== 'iso' && view.layer !== 'history') { const key = `${view.layer}|${view.who}|${view.shots}|${settling(t) ? t.toFixed(2) : Math.floor(t * (view.layer === 'contact' ? 4 : 1))}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
     spots = []; const t0 = performance.now(); drawFrame(ctx, zv, t, { hover: true }); collecting = false;
     frameMs = frameMs ? frameMs * .85 + (performance.now() - t0) * .15 : performance.now() - t0; canvas.dataset.frameMs = frameMs.toFixed(1);   // how long drawing a frame takes, averaged
-    if (pinned) positionPopup(zv);
+    if (pinned) { refreshCard(t); positionPopup(zv); }
   };
   const seek = t => { now = clamp(t, 0, end); render(); };
 
-  // Hover: a tank's player, tank, health and build; a hit; a fight; an ability.
-  const tankText = (p, t) => {
-    const hp = hpAt(p, t), lines = [`${p.me ? 'You' : p.name}${p.clan ? ` [${p.clan}]` : ''} · ${p.tank}${p.side === 'enemy' ? ' (enemy)' : ''}`];
-    for (const q of outAt(p.out, t)) lines.push(`${MODULES[q.kind].label} knocked out: ${MODULES[q.kind].text}, ${q.est ? 'about ' : ''}${Math.ceil(q.t1 - t)} s left${q.est ? ' (estimated)' : ''}`);
-    if (where(p, t)?.held) lines.push('Last place the replay gave; no update since');
-    lines.push(p.died != null && t >= p.died ? `Destroyed at ${clock(p.died)}` : `Health ${num(hp)}${p.maxHp ? ` of ${num(p.maxHp)}` : ''}`);
-    lines.push(`Kills ${num(p.kills)} · dealt ${num(p.damage)} · taken ${num(p.damage_taken)} · blocked ${num(p.blocked)}`);
-    if (p.keystone) lines.push(`Keystone: ${p.keystone}`);
-    if (p.shells?.length) lines.push(`Shells: ${p.shells.join(', ')}`);
-    if (p.components?.length) lines.push(`Components: ${p.components.join(', ')}`);
-    if (p.ability) lines.push(`Ability: ${p.ability}${p.line ? `, used ${p.line.abilities.length}×` : ''}${p.abilityDesc ? ` — ${p.abilityDesc}` : ''}`);
-    if (p.line) lines.push(inWindow(p.line.spotted, t) ? 'Spotted by the other team right now' : `Spotted ${p.line.spotted.length}× this match`);
-    else if (p.me && tel.timelines) lines.push('Your own spotted state isn\'t in the replay');
-    const sw = spotText(p, t); if (sw) lines.push(sw);
-    const ori = orientAt(p, t);
-    if (ori) {
-      const alt = ori.z != null ? ` · alt ${Math.round(ori.z)} m` : '';
-      const meP = P.find(q => q.me), myOri = meP && !p.me ? orientAt(meP, t) : null;
-      const rel = ori.z != null && myOri?.z != null ? ` (${ori.z - myOri.z >= 0 ? '+' : ''}${Math.round(ori.z - myOri.z)} m vs you)` : '';
-      lines.push(`Facing: hull ${Math.round(ori.hull)}° ${compass(ori.hull)}${ori.turret != null ? ` · turret ${Math.round(ori.turret)}° ${compass(ori.turret)}` : ''}${ori.pitch != null ? ` (pitch ${ori.pitch >= 0 ? '+' : ''}${Math.round(ori.pitch)}°)` : ''}${alt}${rel}${ori.exact ? '' : ' (est.)'}`);
-      const lock = aimTarget(p, t);
-      if (lock) lines.push(`Aiming at: ${nm(lock.target.name)} (${lock.distM} m${lock.dzM != null ? `, Δz ${lock.dzM >= 0 ? '+' : ''}${lock.dzM} m` : ''}, ${lock.pitchErr != null ? '3D aim' : 'yaw aim'})`);
+  // Hovering a tank answers "what is it doing right now?" and nothing else; clicking it opens the rest, in groups.
+  const plain = (cls, text) => { const x = el('span', { class: cls }); x.textContent = text; return x; };   // player names are never parsed as markup
+  const chip = (text, tone, title) => el('span', { class: `mv-chip ${tone ?? ''}`, title }, text);
+  const tankNow = (p, t) => {
+    const dead = p.died != null && t >= p.died, ab = dead ? null : abilityNow(p, t), en = dead ? null : energyAt(p, t), out = [];
+    if (dead) return [chip(`Destroyed at ${clock(p.died)}`, 'bad')];
+    for (const q of outAt(p.out, t)) out.push(chip(`${MODULES[q.kind].word} ${q.est ? '~' : ''}${Math.ceil(q.t1 - t)} s`, 'bad', MODULES[q.kind].text));
+    if (p.line && inWindow(p.line.spotted, t)) out.push(chip('Spotted', 'warn'));
+    if (ab) out.push(chip(ab.text, 'on')); else if (p.ability && en != null && p.en?.cost) { const ready = en >= p.en.cost / p.en.max; out.push(chip(ready ? `${p.ability} ready` : `${p.ability} ${Math.floor(en / (p.en.cost / p.en.max) * 100)}%`, ready ? 'good' : '')); }
+    const place = view.layer === 'history' ? placeOf(p, t) : null; if (place) out.push(chip(`Spot used in ${place.wins} of ${hist.data.wins} wins, ${place.losses} of ${hist.data.losses} losses`, verdict(place) === 'win' ? 'good' : '', 'Games with one of your team within 40 m of here, 12 seconds either side of now'));
+    if (where(p, t)?.held) out.push(chip('Out of sight', '', 'This is the last place the replay gave'));
+    return out;
+  };
+  // Built once per card; update(t) changes only the numbers, so the picture doesn't reload and the buttons stay clickable during playback.
+  const tankCard = (p, extra) => {
+    const bar = el('i'), hp = el('b', { class: 'num' }), chips = el('div', { class: 'mv-chips' });
+    const node = el('div', { class: 'mv-tc' },
+      el('div', { class: 'mv-tc-head' }, p.vid ? picture('vehicles', p.vid, p.tank) : null, el('div', { class: 'mv-tc-who' }, plain('mv-tc-name', `${p.me ? YOU : p.name}${p.clan ? ` [${p.clan}]` : ''}`), el('small', {}, `${p.tank} · ${p.tclass}`)), el('span', { class: `mv-tc-side ${p.side}` }, p.me ? YOU === 'You' ? 'You' : 'Recorder' : p.side === 'enemy' ? 'Enemy' : 'Ally'), extra ?? null),
+      el('div', { class: 'mv-tc-hp' }, el('div', { class: 'mv-hp' }, bar), hp, p.maxHp ? el('small', { class: 'num' }, `/ ${num(p.maxHp)}`) : null), chips);
+    return { node, update: t => {
+      const left = hpAt(p, t), dead = p.died != null && t >= p.died;
+      bar.style.width = `${dead || left == null || !p.maxHp ? 0 : clamp(left / p.maxHp, 0, 1) * 100}%`; hp.textContent = dead ? '0' : num(left); chips.replaceChildren(...tankNow(p, t));
+    } };
+  };
+  let tipCard = null;
+  const tankTip = (p, t) => {
+    if (tipCard?.p !== p) { const foot = el('div', { class: 'mv-tc-foot' }); tipCard = { p, foot, ...tankCard(p) }; tipCard.node.append(foot); }
+    tipCard.update(t); tipCard.foot.textContent = view.follow === p.name ? 'Click for build and stats' : 'Click for build and stats · double-click to follow'; return tipCard.node;
+  };
+  const partsOf = (kind, names) => names.map(name => { const found = Object.values(catalog?.[kind] ?? {}).find(x => x.name === name); return el('span', { class: 'mv-part', title: found?.text ?? '' }, picture(kind, found?.id, name), name); });
+  const group = (title, ...kids) => kids.flat().some(Boolean) ? el('div', { class: 'mv-tc-group' }, el('div', { class: 'eyebrow' }, title), ...kids) : null;
+  // Where it is looking and who sees it, for the open card.
+  const tankFacts = (p, t) => {
+    const facts = [], ori = orientAt(p, t), dead = p.died != null && t >= p.died, mine = P.find(q => q.me), my = mine && mine !== p ? orientAt(mine, t) : null, fact = (k, v) => facts.push(el('dt', {}, k), el('dd', {}, v));
+    if (!dead) {
+      const lock = aimTarget(p, t), seen = spotText(p, t), here = where(p, t), at = mine && mine !== p ? where(mine, t) : null;
+      if (lock) fact('Aiming at', plain('', `${nm(lock.target.name)} (${lock.target.tank}), ${lock.distM} m`));
+      if (seen) fact('Seen by', plain('', seen.replace(/^Spotted by |^Likely |^Spotted, /, '')));
+      if (here && at) fact(YOU === 'You' ? 'From you' : `From ${YOU}`, `${Math.round(Math.hypot(here.x - at.x, here.y - at.y) / 100)} m${ori?.z != null && my?.z != null && Math.abs(ori.z - my.z) >= 1 ? `, ${Math.abs(Math.round(ori.z - my.z))} m ${ori.z > my.z ? 'higher' : 'lower'}` : ''}`);
+      if (ori) fact('Facing', `${compass(ori.hull)}${ori.turret != null && angDiff(ori.hull, ori.turret) > 20 ? `, gun ${compass(ori.turret)}` : ''}${ori.exact ? '' : ' (estimated)'}`);
     }
-    const sx = spotting?.players?.[p.name]; if (sx?.spots != null) lines.push(`Spotting: assist ${num(p.assist)} · enemies spotted ${num(sx.spots)} (est.)`);
-    if (p.stats.DetectionRadius) lines.push(`GameData: camo ${p.stats.CamoPercentage ?? '?'}%, detection ${p.stats.DetectionRadius} m, vision ${p.stats.VisionRadius} m, ${p.stats.ShellDamage ?? '?'} per shell`);
-    return lines;
+    return facts;
+  };
+  // The part that stays the same: what it did in the match and what it is built like.
+  const tankFixed = p => {
+    const spots = spotting?.players?.[p.name]?.spots, cell = (k, v) => el('div', {}, el('b', { class: 'num' }, num(v)), el('small', {}, k)), spent = p.points.filter(x => x.points);
+    const stat = Object.entries(p.bld ?? {}).filter(([k, [now, base]]) => STAT[k] && base && Math.abs(now - base) / base >= .005).map(([k, [now, base]]) => { const d = (now - base) / base, better = (d > 0) !== (STAT[k][1] === 1); return el('span', { class: `mv-chip ${better ? 'good' : 'bad'}`, title: `${round1(base)} → ${round1(now)}` }, `${STAT[k][0]} ${d > 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))}%`); });
+    return [el('div', { class: 'mv-tc-nums' }, cell('dealt', p.damage), cell('taken', p.damage_taken), cell('kills', p.kills), cell('blocked', p.blocked), cell('assist', p.assist), spots != null ? cell('spotted (est.)', spots) : null),
+      group('Components', p.components.length ? el('div', { class: 'mv-parts' }, partsOf('components', p.components), p.hidden_slots ? el('span', { class: 'mv-part unknown', title: `The replay names ${p.components.length} of 3 components. ${m.hidden_components.join(', ')} never show up for anyone in the replays checked, so it is most likely one of those. The slot could also be empty.` }, `${p.hidden_slots} not shown: likely ${m.hidden_components.join(', ').replace(/, ([^,]+)$/, ' or $1')}`) : null) : el('small', { class: 'few' }, 'Not in the replay')),
+      group('Keystone and shells', p.keystone || p.shells.length ? el('div', { class: 'mv-parts' }, p.keystone ? el('span', { class: 'mv-part key' }, p.keystone) : null, partsOf('ammo', p.shells)) : null),
+      group('Talent points', spent.length ? el('div', { class: 'mv-parts' }, spent.map(x => el('span', { class: 'mv-part' }, x.name, el('b', { class: 'num' }, `${x.points}/${x.max}`)))) : null),
+      group('Against the tank\'s base', stat.length ? el('div', { class: 'mv-chips' }, stat) : null)];
   };
   const fightText = f => [`${clock(f.start)} to ${clock(f.end)}${f.square ? ` in ${f.square}` : ''}`, `Your team lost ${f.lost} and killed ${f.killed}`, `Damage taken ${num(f.taken)}, dealt ${num(f.dealt)}`];
   const shotText = s => {
@@ -1064,12 +1180,12 @@ export default async function match(id, navCtx) {
       a.kind === 'bubble' ? 'Where and when are exact; the size drawn is an estimate (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
   };
   const describeHit = hit => {
-    if (hit.tank) return { kind: 'tank', badge: hit.tank.side === 'enemy' ? 'Enemy' : hit.tank.me ? 'You' : 'Ally', title: `${hit.tank.me ? 'You' : hit.tank.name}${hit.tank.clan ? ` [${hit.tank.clan}]` : ''}`, lines: tankText(hit.tank, now).slice(1), wx: where(hit.tank, now)?.x, wy: where(hit.tank, now)?.y, tank: hit.tank };
+    if (hit.tank) return { kind: 'tank', tank: hit.tank };
     if (hit.shot) return { kind: 'shot', badge: hit.shot.outcome.toUpperCase(), title: `${hit.shot.ammo ?? 'Shell'} · ${clock(hit.shot.end)}`, lines: shotText(hit.shot).slice(1), wx: hit.shot.x1, wy: hit.shot.y1, shot: hit.shot };
     if (hit.ability) return { kind: 'ability', badge: KIND[hit.ability.kind] ?? hit.ability.kind, title: `${KIND[hit.ability.kind] ?? hit.ability.kind} · ${clock(hit.ability.t)}`, lines: abilityText(hit.ability).slice(1), wx: hit.ability.x, wy: hit.ability.y };
     if (hit.f) return { kind: 'fight', badge: 'Fight', title: `${clock(hit.f.start)}–${clock(hit.f.end)}`, lines: fightText(hit.f).slice(1), wx: hit.f.x, wy: hit.f.y };
     const h = hit.h, victim = byName.get(h.victim), src = h.src;
-    return { kind: 'hit', badge: `−${num(h.amount)} HP`, title: `${h.victim === me?.name ? 'You' : h.victim} (${victim?.tank ?? '?'})`, lines: [`At ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}`, src ? `${byWord(h)[0].toUpperCase() + byWord(h).slice(1)} ${src === me?.name ? 'you' : src} (${PB.get(src)?.tank ?? '?'})${h.range && !h.shot ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source'], wx: h.x, wy: h.y };
+    return { kind: 'hit', badge: `−${num(h.amount)} HP`, title: `${h.victim === me?.name ? YOU : h.victim} (${victim?.tank ?? '?'})`, lines: [`At ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}`, src ? `${byWord(h)[0].toUpperCase() + byWord(h).slice(1)} ${src === me?.name ? 'you' : src} (${PB.get(src)?.tank ?? '?'})${h.range && !h.shot ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source'], wx: h.x, wy: h.y };
   };
   const closePopup = () => { pinned = null; popup.hidden = true; };
   const positionPopup = zv => {
@@ -1083,22 +1199,34 @@ export default async function match(id, navCtx) {
       if (!at || at.x == null) return;
       [sx, sy] = zv.at(at.x, at.y);
     }
-    const pw = 290, ph = popup.offsetHeight || 140;
+    const pw = popup.offsetWidth || 290, ph = popup.offsetHeight || 140;
+    if (pinned.tank) {
+      const room = zv.w - pw - 16; if (view.follow === pinned.tank.name) pinned.left = false; else if (pinned.left == null) pinned.left = sx > zv.w / 2; else if (pinned.left ? sx < pw + 16 && sx < room : sx > room && sx > pw + 16) pinned.left = !pinned.left;
+      popup.style.left = `${pinned.left ? 8 : Math.max(8, zv.w - pw - 8)}px`; popup.style.top = '8px'; return;
+    }
     const left = clamp(sx + 14, 8, Math.max(8, zv.w - pw - 8));
     const top = clamp(sy - 16, 8, Math.max(8, zv.h - ph - 8));
     popup.style.left = `${left}px`; popup.style.top = `${top}px`;
   };
+  const refreshCard = t => {
+    if (!pinned?.tank) return; const p = pinned.tank, on = view.follow === p.name, key = `${Math.round(t * 4)}${on}`; if (pinned.liveAt === key) return; pinned.liveAt = key;   // four times a second is plenty to read
+    pinned.card.update(t); pinned.facts.replaceChildren(...tankFacts(p, t)); pinned.lock.textContent = on ? 'Stop following' : 'Follow this tank';
+  };
   const openPopup = hit => {
-    pinned = describeHit(hit);
+    pinned = describeHit(hit); popup.classList.toggle('tank', !!pinned.tank);
+    if (pinned.tank) {
+      const p = pinned.tank;
+      pinned.card = tankCard(p, el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Close', onclick: () => { closePopup(); render(); } }, '×'));
+      pinned.facts = el('dl', { class: 'mv-facts' }); pinned.lock = el('button', { class: 'act small main', type: 'button', onclick: () => setFollow(view.follow === p.name ? null : p.name) });
+      popup.replaceChildren(pinned.card.node, pinned.facts, el('div', { class: 'mv-pop-acts' }, pinned.lock), ...tankFixed(p).filter(Boolean));
+      popup.hidden = false; hideTip(); if (V) { refreshCard(now); positionPopup(camView(V)); }
+      return;
+    }
     const closeBtn = el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Close popup', onclick: closePopup }, '×');
-    const acts = pinned.tank ? el('div', { class: 'mv-pop-acts' },
-      view.layer === 'iso' ? null : el('button', { class: 'act ghost small', type: 'button', onclick: () => { const a = where(pinned.tank, now); if (a && V) { const [bx, by] = V.at(a.x, a.y); cam.z = Math.max(cam.z, 2.8); cam.ox = -(bx - V.w / 2) * cam.z; cam.oy = -(by - V.h / 2) * cam.z; clampCam(); updateZoomUI(); heatKey = null; render(); } } }, 'Zoom in'),
-      el('button', { class: 'act ghost small', type: 'button', onclick: () => { view.focus = view.focus === pinned.tank.name ? null : pinned.tank.name; heatKey = null; render(); } }, view.focus === pinned.tank.name ? 'Unfollow' : 'Follow')) : null;
     popup.replaceChildren(
-      el('div', { class: 'mv-pop-head' }, pinned.tank?.vid ? picture('vehicles', pinned.tank.vid, pinned.tank.tank) : null, el('span', { class: `mv-pop-badge ${pinned.kind} ${pinned.badge.toLowerCase()}` }, pinned.badge), el('b', {}, pinned.title), closeBtn),
+      el('div', { class: 'mv-pop-head' }, el('span', { class: `mv-pop-badge ${pinned.kind} ${pinned.badge.toLowerCase()}` }, pinned.badge), el('b', {}, pinned.title), closeBtn),
       pinned.shot?.impact ? el('div', { class: 'mv-pop-hz' }, (localStorage.getItem('tyr.hz2d') === '1' ? hitZoneSvg(pinned.shot.impact, pinned.shot.outcome) : hitZone3d(pinned.shot)), el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))))
-        : el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))),
-      ...(acts ? [acts] : []));
+        : el('div', { class: 'mv-pop-body' }, pinned.lines.map(l => el('div', {}, l))));
     popup.hidden = false;
     if (V) positionPopup(camView(V));
   };
@@ -1128,17 +1256,19 @@ export default async function match(id, navCtx) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.hypot(dx, dy) > 4) drag.moved = true;
     if (drag.iso && drag.moved) {
-      if (drag.pan) { isoCam.panX = drag.px + dx; isoCam.panY = drag.py + dy; }
+      if (drag.pan) { view.follow = null; isoCam.panX = drag.px + dx; isoCam.panY = drag.py + dy; }
       else { isoCam.yaw = drag.yaw + dx * 0.45; isoCam.tilt = clamp(drag.tilt + dy * 0.32, 16, 80); }
       busyIso(160); updateZoomUI(); render();
       return;
     }
-    if (drag.moved && cam.z > 1.001) { cam.ox = drag.ox + dx; cam.oy = drag.oy + dy; clampCam(); heatKey = null; render(); }
+    if (drag.moved && cam.z > 1.001) { view.follow = null; cam.ox = drag.ox + dx; cam.oy = drag.oy + dy; clampCam(); heatKey = null; render(); }
   };
   const onWinUp = () => { if (drag) { setTimeout(() => { drag = null; }, 0); if (view.layer === 'iso' || cam.z > 1.001) canvas.style.cursor = 'grab'; } };
   window.addEventListener('mousemove', onWinMove);
   window.addEventListener('mouseup', onWinUp);
   canvas.addEventListener('dblclick', e => {
+    const on = hitAt(canvas, spots, e, 14);
+    if (on?.tank) { closePopup(); return setFollow(on.tank.name); }
     if (view.layer === 'iso') {
       resetIso(); return;
     }
@@ -1162,12 +1292,12 @@ export default async function match(id, navCtx) {
     const hit = hitAt(canvas, spots, e, 12);
     canvas.style.cursor = hit ? 'pointer' : (view.layer === 'iso' || cam.z > 1.001 ? 'grab' : 'default');
     if (!hit) return hideTip();
-    if (hit.tank) return showTip(e, tankText(hit.tank, now));
+    if (hit.tank) return pinned?.tank === hit.tank ? hideTip() : showTip(e, tankTip(hit.tank, now));
     if (hit.shot) return showTip(e, shotText(hit.shot));
     if (hit.ability) return showTip(e, abilityText(hit.ability));
     if (hit.f) return showTip(e, fightText(hit.f));
     const h = hit.h, victim = byName.get(h.victim), src = h.src;
-    showTip(e, [`${h.victim === me?.name ? 'You' : h.victim} (${victim?.tank ?? '?'}) lost ${num(h.amount)} health`, `At ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}`,
+    showTip(e, [`${h.victim === me?.name ? YOU : h.victim} (${victim?.tank ?? '?'}) lost ${num(h.amount)} health`, `At ${clock(h.t)}${h.square ? ` in ${h.square}` : ''}`,
       src ? `${byWord(h)[0].toUpperCase() + byWord(h).slice(1)} ${src === me?.name ? 'you' : src} (${PB.get(src)?.tank ?? '?'})${h.range && !h.shot ? `, ${Math.round(h.range / 100)} m away` : ''}` : 'No enemy in sight was close enough to name a source']);
   });
   canvas.addEventListener('mouseleave', hideTip);
@@ -1244,8 +1374,8 @@ export default async function match(id, navCtx) {
       const outcomeLabel = best.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED';
       const penText = penWords(best);
       const dmgText = best.hit?.amount ? `−${num(best.hit.amount)} HP` : null;
-      const whoTitle = `${targetP?.me ? 'You' : (targetP?.name ?? '?')} · ${targetP?.tank ?? '?'}`;
-      const fromLine = shooterP ? `${shooterP.me ? 'You' : shooterP.tank} → ${penText}` : penText;
+      const whoTitle = `${targetP?.me ? YOU : (targetP?.name ?? '?')} · ${targetP?.tank ?? '?'}`;
+      const fromLine = shooterP ? `${shooterP.me ? YOU : shooterP.tank} → ${penText}` : penText;
       actionCamEl.replaceChildren(
         el('div', { class: 'mv-acam-head' },
           el('span', { class: `mv-pop-badge ${best.outcome}` }, outcomeLabel),
@@ -1428,16 +1558,17 @@ export default async function match(id, navCtx) {
   nav.cleanup = () => { stop(); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && value !== 'iso' && now === 0) now = end; closePopup(); updateZoomUI(); redrawControls(); } render(); };
-  const layers = [['replay', 'Tanks'], ['iso', '3D view'], ['damage', 'Damage'], ['contact', 'Where teams met'], ['fights', 'Fights']];
-  const whose = [['all', 'Everyone'], ['me', 'You'], ['ally', 'Your team'], ['enemy', 'Enemies']];
+  const layers = [['replay', 'Tanks'], ['iso', '3D view'], ['damage', 'Damage'], ['contact', 'Where teams met'], ['fights', 'Fights'], ...(theirs || !me ? [] : [['history', 'Wins vs losses']])];
+  const whose = [['all', 'Everyone'], ['me', YOU], ['ally', OURS], ['enemy', 'Enemies']];
   const help = el('p', { class: 'mv-help' }), controls = el('div', { class: 'mv-controls' }), keys = el('div', { class: 'mv-keys' });
   const swatch = (c, text, shape = 'dot') => el('span', { class: 'mv-key' }, el('i', { class: `mv-sw ${shape}`, style: `--c:${c}` }), text);
   const swatches = (list, text) => el('span', { class: 'mv-key' }, list.map(([c, shape]) => el('i', { class: `mv-sw ${shape ?? 'line'}`, style: `--c:${c}` })), text);
   // A contextual legend: always the three team colours, then only what is switched on, at most seven entries.
   const keyFor = () => {
-    const team = [swatch(C.me, 'You'), swatch(C.ally, 'Your team'), swatch(C.enemy, 'Enemy')];
+    const team = [swatch(C.me, YOU), swatch(C.ally, OURS), swatch(C.enemy, 'Enemy')];
     if (view.layer === 'damage') return el('div', { class: 'legend mv-legend' }, ...team, swatch('#fff', 'Destroyed', 'x'), el('span', { class: 'mv-key dim' }, 'Bigger dot, bigger hit. A line runs to the shooter when known.'));
     if (view.layer === 'contact') return el('div', { class: 'legend mv-legend' }, el('span', { class: 'mv-key dim' }, 'Bright areas: tanks of both teams within 150 m of each other, counting only enemies the game showed you.'));
+    if (view.layer === 'history') return el('div', { class: 'legend mv-legend' }, swatch(WON, 'Your tanks stood here more in wins'), swatch(LOST, 'More in losses'), swatch(C.ink, 'About the same in both', 'ring'), el('span', { class: 'mv-key dim' }, 'A ring shows what each teammate\'s spot is like right now. No ring: fewer than 3 games had a tank there.'));
     if (view.layer === 'fights') return el('div', { class: 'legend mv-legend' }, swatch(C.ally, 'Your team ahead'), swatch(C.enemy, 'Enemy ahead'), swatch(C.soft, 'Even'), el('span', { class: 'mv-key dim' }, 'Bigger circle, more damage.'));
     const extra = [];
     const iso = view.layer === 'iso';
@@ -1464,9 +1595,9 @@ export default async function match(id, navCtx) {
       critList.length ? opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones'),
       elev?.points?.length ? opt('depth', 'Depth map', 'Ground height from where tanks drove: blue low, amber high') : null,
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
-      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), labelPick());
+      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
-      opt('isoBlocks', 'Estimated obstacles', 'Grey blocks where no tank drove but tanks drove around (off by default)'),
+      opt('relief', 'Rocks and buildings', 'Raised where tanks steer around something solid; heights are a guess'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
       labelPick());
@@ -1478,7 +1609,7 @@ export default async function match(id, navCtx) {
     if (open) { fillLayers(); layersPop.querySelector('input, button')?.focus(); } else layersPop.replaceChildren();
   };
   layersBtn.addEventListener('click', () => setLayers(layersPop.hidden));
-  const onDocKey = e => { if (e.key === 'Escape' && !layersPop.hidden) { setLayers(false); layersBtn.focus(); } };
+  const onDocKey = e => { if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName ?? '') && canvas.offsetParent) { const name = view.follow ? null : view.focus ?? me?.name; if (view.follow || name) setFollow(name); return; } if (e.key === 'Escape' && !layersPop.hidden) { setLayers(false); layersBtn.focus(); } };
   const onDocClick = e => { if (!layersPop.hidden && !layersWrap.contains(e.target)) setLayers(false); };
   document.addEventListener('keydown', onDocKey); document.addEventListener('click', onDocClick);
 
@@ -1489,7 +1620,7 @@ export default async function match(id, navCtx) {
     if (had) layerSeg.querySelector('[aria-checked=true]')?.focus();
     setLayers(false); layersWrap.hidden = !hasLayers();
     keys.replaceChildren(keyFor());
-    help.textContent = view.layer === 'iso' ? 'Drag to turn the view, Shift+drag to move it, scroll to zoom, double-click to reset.' : ['damage', 'contact', 'fights'].includes(view.layer) ? 'Scroll to zoom, drag to pan. Click a dot or circle for details.' : 'Scroll to zoom, drag to pan, double-click to reset. Click a tank, shot or ability for details.';
+    help.textContent = view.layer === 'iso' ? 'Drag to turn the view, Shift+drag to move it, scroll to zoom, double-click to reset. Double-click a tank to follow it (F lets go).' : ['damage', 'contact', 'fights'].includes(view.layer) ? 'Scroll to zoom, drag to pan. Click a dot or circle for details.' : 'Scroll to zoom, drag to pan, double-click to reset. Click a tank, shot or ability for details; double-click a tank to follow it (F lets go).';
   };
   const speedBox = el('span', { class: 'mv-speed' });
   const speedPick = v => { view.speed = v; remember(); speedBox.replaceChildren(segmented('Playback speed', [1, 2, 4, 8, 16].map(s => [s, `${s}×`]), view.speed, speedPick, { small: true })); };
@@ -1510,19 +1641,19 @@ export default async function match(id, navCtx) {
     const abil = el('span', { class: 'mv-abil', hidden: true }), idle = el('span', { class: 'mv-idle' }), mods = el('span', { class: 'mv-mods' });
     const bar = el('i'), hpText = el('small', { class: 'num' }), cursor = el('b', { class: 'mv-cursor' }), strip = el('canvas', { class: 'mv-strip', 'aria-hidden': 'true' });
     const eyeBadge = el('span', { class: 'mv-eye', hidden: true, title: 'Spotted by the other team right now' }, eyeIcon());
-    const name = el('span', { class: 'mv-name' }); name.textContent = p.me ? 'You' : p.name;
+    const name = el('span', { class: 'mv-name' }); name.textContent = p.me ? YOU : p.name;
     const row = el('div', { class: `mv-row ${p.side}`, tabindex: 0, role: 'button', title: `${p.name} · ${p.tank}`,
-      onclick: () => { view.focus = view.focus === p.name ? null : p.name; heatKey = null; sideKey = -1; render(); },
-      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } },
+      onclick: () => { if (view.follow) return setFollow(view.follow === p.name ? null : p.name); view.focus = view.focus === p.name ? null : p.name; heatKey = null; sideKey = -1; render(); },
+      ondblclick: () => setFollow(p.name), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } },
     el('div', { class: 'mv-who' }, el('button', { class: 'mv-hide', type: 'button', title: 'Hide or show this player on the map', 'aria-label': `Hide ${p.name}`, onclick: e => { e.stopPropagation(); if (view.hidden.has(p.name)) view.hidden.delete(p.name); else view.hidden.add(p.name); row.classList.toggle('hidden', view.hidden.has(p.name)); showAllBtn.hidden = !view.hidden.size; heatKey = null; render(); } }, '◉'), el('i', { class: 'mv-sw dot', style: `--c:${color(p)}` }), name, el('small', {}, p.tank), eyeBadge, hpText), el('div', { class: 'mv-status' }, abil, idle, mods),
     el('div', { class: 'mv-bars' }, el('div', { class: 'mv-hp' }, bar), enRow ?? el('div', { class: 'mv-enrow none' })), el('div', { class: 'mv-track' }, strip, cursor));
     strip.addEventListener('mousemove', e => {
       const box = strip.getBoundingClientRect(), t = (e.clientX - box.left) / box.width * end;
       const near = hits.filter(h => h.victim === p.name && Math.abs(h.t - t) < end / 80);
       const cast = castTimes(p).filter(c => Math.abs(c - t) < end / 80), broke = critList.filter(c => c.p === p && Math.abs(c.t - t) < end / 80);
-      if (cast.length || broke.length) return showTip(e, [`${p.me ? 'You' : p.name} around ${clock(t)}`, ...cast.map(c => { const w = windowAt(p.wins, c + .3, null, .5); return `${clock(c)}: ${w ? ABILITY_FX[w.kind].label : p.ability ?? 'ability'} used${w && w.t1 - w.t0 > 3 ? ` for ${w.exact ? '' : 'about '}${Math.round(w.t1 - w.t0)} s` : ''}`; }), ...broke.map(c => `${clock(c.t)}: ${CRIT[c.kind]} knocked out`), ...near.map(h => `${clock(h.t)}: −${num(h.amount)}`)]);
+      if (cast.length || broke.length) return showTip(e, [`${p.me ? YOU : p.name} around ${clock(t)}`, ...cast.map(c => { const w = windowAt(p.wins, c + .3, null, .5); return `${clock(c)}: ${w ? ABILITY_FX[w.kind].label : p.ability ?? 'ability'} used${w && w.t1 - w.t0 > 3 ? ` for ${w.exact ? '' : 'about '}${Math.round(w.t1 - w.t0)} s` : ''}`; }), ...broke.map(c => `${clock(c.t)}: ${CRIT[c.kind]} knocked out`), ...near.map(h => `${clock(h.t)}: −${num(h.amount)}`)]);
       if (!near.length) return hideTip();
-      showTip(e, [`${p.me ? 'You' : p.name} took ${num(near.reduce((a, h) => a + h.amount, 0))} around ${clock(t)}`, ...near.map(h => `${clock(h.t)}: −${num(h.amount)} ${h.src ? `${byWord(h)} ${h.src === me?.name ? 'you' : `${h.src} (${PB.get(h.src)?.tank ?? '?'})`}` : 'source not seen'}`)]);
+      showTip(e, [`${p.me ? YOU : p.name} took ${num(near.reduce((a, h) => a + h.amount, 0))} around ${clock(t)}`, ...near.map(h => `${clock(h.t)}: −${num(h.amount)} ${h.src ? `${byWord(h)} ${h.src === me?.name ? 'you' : `${h.src} (${PB.get(h.src)?.tank ?? '?'})`}` : 'source not seen'}`)]);
     });
     strip.addEventListener('mouseleave', hideTip);
     strip.addEventListener('click', e => { e.stopPropagation(); const box = strip.getBoundingClientRect(); seek((e.clientX - box.left) / box.width * end); });
@@ -1600,9 +1731,9 @@ export default async function match(id, navCtx) {
     }
     spotCursor.style.left = `${end ? t / end * 100 : 0}%`;
     const recent = [];
-    for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? 'You' : h.victim} −${num(h.amount)}`, h.src ? `${byWord(h).replace('traced ', '').replace(' from', '')} ${h.src === me?.name ? 'you' : PB.get(h.src)?.tank ?? '?'}${h.unseen ? ', out of sight' : ''}` : 'unseen', PB.get(h.victim)]);
+    for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? YOU : h.victim} −${num(h.amount)}`, h.src ? `${byWord(h).replace('traced ', '').replace(' from', '')} ${h.src === me?.name ? 'you' : PB.get(h.src)?.tank ?? '?'}${h.unseen ? ', out of sight' : ''}` : 'unseen', PB.get(h.victim)]);
     for (const a of abilities) if (a.t <= t && t - a.t <= 12 && a.kind !== 'bush') recent.push([a.t, `${KIND[a.kind]}`, a.owner ? `${a.likely ? 'likely ' : ''}${a.owner.me ? 'you' : a.owner.tank}` : '', a.owner]);
-    for (const d of m.deaths) if (d.t <= t && t - d.t <= 12) recent.push([d.t, `${d.victim === me?.name ? 'You' : PB.get(d.victim)?.tank ?? d.victim} destroyed`, d.killer ? `by ${d.killer === me?.name ? 'you' : PB.get(d.killer)?.tank ?? '?'}` : '', PB.get(d.victim)]);
+    for (const d of m.deaths) if (d.t <= t && t - d.t <= 12) recent.push([d.t, `${d.victim === me?.name ? YOU : PB.get(d.victim)?.tank ?? d.victim} destroyed`, d.killer ? `by ${d.killer === me?.name ? 'you' : PB.get(d.killer)?.tank ?? '?'}` : '', PB.get(d.victim)]);
     if (view.crits) for (const c of critList) if (c.t <= t && t - c.t <= 12) recent.push([c.t, `${CRIT[c.kind]} knocked out`, c.p.me ? 'you' : c.p.tank, c.p]);
     recent.sort((a, b) => b[0] - a[0]);
     feed.replaceChildren(...recent.slice(0, 7).map(([at, what, why, who]) => { const li = el('li', {}, el('span', { class: 'num' }, clock(at)), el('i', { class: 'mv-sw dot', style: `--c:${who ? color(who) : C.soft}` })); const b = el('b'); b.textContent = what; li.append(b, el('small', {}, why)); return li; }),
@@ -1610,41 +1741,61 @@ export default async function match(id, navCtx) {
   }
   const sidebar = el('aside', { class: 'mv-side', 'aria-label': 'Tanks: health and damage taken' },
     el('div', { class: 'mv-teams' },
-      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, 'Your team'), sideRows.filter(s => s.p.side !== 'enemy').map(s => s.row)),
+      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, OURS), sideRows.filter(s => s.p.side !== 'enemy').map(s => s.row)),
       el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, 'Enemy team'), sideRows.filter(s => s.p.side === 'enemy').map(s => s.row))),
     el('div', { class: 'mv-feedbox' }, el('div', { class: 'eyebrow' }, 'Last 12 seconds'), feed));
 
-  // ---------- Export a clip: WebM through MediaRecorder, or a small GIF ----------
-  const exportBox = exportPanel({ end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getCam: () => view.layer === 'iso' ? { z: isoMoved() ? 2 : 1, iso: true } : { ...cam }, size: () => V && [V.w, V.h], start: job => { exporting = job; }, done: () => { exporting = null; },
-    frame: (w, h, ratio, useZoom, { action = false, tips = false, gif = false } = {}) => {
-      const base = makeView(w, h, ratio);
-      let v = base;
-      const lockedLayer = view.layer;
-      if (lockedLayer === 'iso') {   // the default camera, or the one on screen with its pan scaled to this size
-        const sx = V ? w / V.w : 1, sy = V ? h / V.h : 1;
-        v = { ...base, isoCam: useZoom ? { ...isoCam, panX: isoCam.panX * sx, panY: isoCam.panY * sy } : { ...ISO_DEFAULT, zScale: isoCam.zScale } };
-      } else if (useZoom && cam.z > 1.001 && V) {
-        const sx = w / V.w, sy = h / V.h, ox = cam.ox * sx, oy = cam.oy * sy, z = cam.z;
-        const at = (wx, wy) => { const [bx, by] = base.at(wx, wy); return [base.w / 2 + (bx - base.w / 2) * z + ox, base.h / 2 + (by - base.h / 2) * z + oy]; };
-        v = { ...base, k: base.k * z, at, z, ox, oy };
+  // ---------- Export a clip: WebM through WebCodecs (webm.js), or a small GIF ----------
+  const exportBox = exportPanel({ end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getFollow: () => view.follow, players: P.filter(p => p.track.length).sort((a, b) => !!b.me - !!a.me || (a.side === 'enemy') - (b.side === 'enemy')).map(p => [p.name, `${p.me ? YOU : p.name} (${p.tank}${p.side === 'enemy' ? ', enemy' : ''})`]), start: job => { exporting = job; }, done: () => { exporting = null; },
+    // camera: 'full' (the whole map), 'now' (what's on screen), or { follow: a player's name }.
+    frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
+      const base = makeView(w, h, ratio), lockedLayer = view.layer, iso = lockedLayer === 'iso', name = camera.follow ?? (camera === 'now' ? view.follow : null);
+      const zoomed = camera === 'now' || name, iso0 = zoomed ? { ...isoCam } : { ...ISO_DEFAULT, zScale: isoCam.zScale }, share = V ? base.k / V.k : 1;
+      if (iso) { ensureIso(); await isoReady; }
+      if (iso && V && zoomed) { const part = Math.min(w, h) / Math.min(V.w, V.h); iso0.panX *= part; iso0.panY *= part; }
+      const fit = name && near === 'fight'; if (name) iso0.zoom = +near || followZoom(iso0.zoom);
+      const still = !zoomed || cam.z <= 1.001 ? base : camView(base, { z: cam.z, ox: cam.ox * share, oy: cam.oy * share }), z = +near || followZoom(cam.z);
+      // The whole fight: the followed tank, every enemy within 200 m of it and allies within 60 m, with room round the edge.
+      let fightCam = null;
+      if (fit && (!iso || isoTerrain)) {
+        const flat = iso ? placeOn(isoTerrain, { ...iso0, zoom: 1, panX: 0, panY: 0 }, w, h) : (x, y) => base.at(x, y), step = .5, hero = PB.get(name), boxes = [];
+        for (let u = from; u <= to + step; u += step) {
+          const c = followPoint(name, u), near = P.filter(q => q !== hero && (q.died == null || u < q.died + 1.5)).map(q => [q, where(q, u)]).filter(([q, a]) => a && c && Math.hypot(a.x - c.x, a.y - c.y) < (q.side === hero.side ? 6000 : 20000)).map(([, a]) => a);
+          const pts = (c ? [c, ...near] : [{ x: 0, y: 0 }]).map(a => flat(a.x, a.y)), xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+          boxes.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) });
+        }
+        const move = groupCamera(boxes, { width: w * .74, height: h * .62, step }), [ax, ay] = flat(0, 0), [bx, by] = iso ? placeOn(isoTerrain, { ...iso0, zoom: 2, panX: 0, panY: 0 }, w, h)(0, 0) : [2 * ax - w / 2, 2 * ay - h / 2], O = [2 * ax - bx, 2 * ay - by];
+        fightCam = t => { const q = move((t - from) / step); return { zoom: q.zoom, panX: w / 2 - O[0] - q.zoom * (q.x - O[0]), panY: h * .53 - O[1] - q.zoom * (q.y - O[1]) }; };
       }
+      // What the camera shows at time t: the same picture throughout, or one that keeps a tank in the middle.
+      const viewAt = t => {
+        if (fightCam) { const q = fightCam(t); return iso ? { ...base, isoCam: { ...iso0, ...q } } : camView(base, { z: q.zoom, ox: q.panX, oy: q.panY }); }
+        const at = name && followPoint(name, t);
+        if (!iso) return at ? camView(base, centred(base, z, at)) : still;
+        return { ...base, isoCam: at && isoTerrain ? { ...iso0, ...panTo(isoTerrain, iso0, w, h, at.x, at.y) } : iso0 };
+      };
       const off = el('canvas', { width: Math.round(w * ratio), height: Math.round(h * ratio) });
-      const clip = { shot: null, shownAt: -1, model: null, info: null }, g = off.getContext('2d', { willReadFrequently: !!gif }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
+      const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(placedShots.filter(s => !name || s.shooter?.name === name || s.targetTank === name), shotPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
       return { off,
         // The armor model of a new shot has to be loaded before its first frame can be drawn.
         prepare: async t => {
           if (!action || !extras) return;
-          const s = pickShot(t, clip); if (s === clip.shot) return;
-          clip.shot = s; clip.shownAt = t; clip.model = null; if (!s) return;
-          clip.model = shotModel(s, { width: 216, height: 152, tracer: tracerAt(s, t) }); clip.info = await clip.model.ready;
+          const got = nextShot(t, clip.frames++ / fps), s = got?.shot ?? null; clip.age = got?.age ?? 0; if (s === clip.shot) return;
+          clip.shot = s; clip.model = null; if (!s) return;
+          // On whichever side has fewer tanks in the way while it's up.
+          const crowd = [0, 0]; for (const u of [t, t + 2, t + 4]) { const v = viewAt(Math.min(u, to)), put = iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at; for (const q of P) { const a = (q.died == null || u < q.died) && where(q, u); if (!a) continue; const [x, y] = put(a.x, a.y); if (y > 0 && y < h * .45) { if (x > 0 && x < w * .36) crowd[0]++; else if (x > w * .64 && x < w) crowd[1]++; } } }
+          clip.left = crowd[0] < crowd[1];
+          clip.model = shotModel(s, { width: 302, height: 213, tracer: clipTracer(clip) }); clip.info = await clip.model.ready;
         },
         draw: t => {
-          drawFrame(g, v, t, { stamp: true, layer: lockedLayer }); g.setTransform(ratio, 0, 0, ratio, 0, 0);
+          const v = viewAt(t), shown = view.labels, you = view.you;
+          view.labels = labels; view.you = me?.name ?? YOU;   // for this drawing only: the clip's own choice, and your name, as other people will watch it
+          try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
           if (action && extras && clip.shot) clipActionCam(g, v, t, clip);
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
     },
-    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), pace: t => bulletSpeed(t)[0] });
+    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] });
   // The Action Cam and the tips as they look on the page, painted into a clip's frame.
   function panelBox(g, x, y, w, h, edge) { g.globalAlpha = .93; g.fillStyle = '#0d1418'; g.beginPath(); g.roundRect(x, y, w, h, 9); g.fill(); g.globalAlpha = 1; g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1; g.stroke(); if (edge) { g.fillStyle = edge; g.beginPath(); g.roundRect(x, y, 4, h, [9, 0, 0, 9]); g.fill(); } }
   function wrapText(g, text, width, most) {
@@ -1652,10 +1803,11 @@ export default async function match(id, navCtx) {
     if (lines.length > most) { lines.length = most; let last = lines[most - 1]; while (last && g.measureText(`${last}…`).width > width) last = last.slice(0, -1); lines[most - 1] = `${last}…`; }
     return lines;
   }
+  const clipTracer = clip => tracerAt(clip.shot, clip.shot.end - .18 + clip.age);
   function clipActionCam(g, v, t, clip) {
-    const s = clip.shot, imp = s.impact, target = PB.get(s.targetTank), k = clamp(v.w / 760, 0.62, 1), W = 236 * k, x = v.w - W - 10, y = 10, pad = 9 * k, ih = 152 * k, col = s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
-    clip.model.setTracer(tracerAt(s, t), true);
-    const lines = [[`${target?.me ? 'You' : target?.name ?? '?'} · ${target?.tank ?? '?'}`, 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${s.shooter.me ? 'You' : s.shooter.tank}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col]].filter(l => l[0]);
+    const s = clip.shot, imp = s.impact, target = PB.get(s.targetTank), k = clamp(v.w / 760, 0.62, 1.4), W = 236 * k, x = clip.left ? 10 : v.w - W - 10, y = clip.left ? 66 : 10, pad = 9 * k, ih = 152 * k, col = s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
+    clip.model.setTracer(clipTracer(clip), true);
+    const lines = [[`${target?.name ?? '?'} · ${target?.tank ?? '?'}`, 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${s.shooter.me ? s.shooter.name : s.shooter.tank}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col]].filter(l => l[0]);
     font(g, 11.5 * k); const rows = lines.flatMap(([text, weight, c]) => { font(g, 11.5 * k, weight); return wrapText(g, text, W - pad * 2, 4).map(q => [q, weight, c]); }), H = pad * 2 + 20 * k + ih + 6 + rows.length * 15 * k;
     panelBox(g, x, y, W, H); g.textAlign = 'left'; font(g, 10.5 * k, 800); const badge = s.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED', bw = g.measureText(badge).width + 10 * k;
     g.fillStyle = col; g.beginPath(); g.roundRect(x + pad, y + pad, bw, 16 * k, 8 * k); g.fill(); g.fillStyle = '#0b1114'; g.fillText(badge, x + pad + 5 * k, y + pad + 11.8 * k); font(g, 11.5 * k, 700); g.fillStyle = '#f1f5f4'; g.fillText('Action cam', x + pad + bw + 7 * k, y + pad + 12 * k);
@@ -1671,7 +1823,7 @@ export default async function match(id, navCtx) {
 
   const won = m.result === 'win' ? true : m.result === 'loss' ? false : 'result' in m ? null : me && m.winning_team != null ? me.team === m.winning_team : null;
   const myDeath = me ? fell.get(me.name) : null, stopped = m.status === 'no_scoreboard';
-  const leftLine = stopped && myDeath ? `You left at ${clock(end)} after being destroyed at ${clock(myDeath.t)}; the replay stops when you leave, so the rest of the match${won == null ? ' and its result are' : ' is'} missing.`
+  const leftLine = !theirs && stopped && myDeath ? `You left at ${clock(end)} after being destroyed at ${clock(myDeath.t)}; the replay stops when you leave, so the rest of the match${won == null ? ' and its result are' : ' is'} missing.`
     : stopped ? `The replay stops at ${clock(end)}, before the end-of-match scoreboard, so the rest of the match${won == null ? ' and its result are' : ' is'} missing.` : null;
   const resultSource = m.result_note?.startsWith('Result from your XP') ? '' : stopped && won != null ? ' The result comes from Tyr\'s Battles page or log, not the replay.' : '';
   const est = r.thirds_scaled ?? m.breakdown?.thirds_scaled ? '' : '≈';
@@ -1683,7 +1835,7 @@ export default async function match(id, navCtx) {
   const dmgRows = times.map(t => ({ t, ours: valueAt(mine, t), theirs: valueAt(1 - mine, t) }));
   const damageChart = (series[0]?.length || series[1]?.length) && end ? lineChart({ rows: dmgRows, x: r => r.t, xDomain: [0, end], xTicks: timeTicks(end),
     series: [{ get: x => x.ours, cls: 'ally', step: true, end }, { get: x => x.theirs, cls: 'enemy', step: true, end }], y: { min: 0 }, height: 150,
-    tip: x => [clock(x.t), `Your team has taken ${num(x.ours)}`, `The enemy has taken ${num(x.theirs)}`], label: 'Damage each team took, added up over the match' }) : null;
+    tip: x => [clock(x.t), `${OURS} has taken ${num(x.ours)}`, `The enemy has taken ${num(x.theirs)}`], label: 'Damage each team took, added up over the match' }) : null;
   const hp = me?.health ?? [], last = hp.at(-1), died = last && last[1] <= 0 ? last[0] : end;
   const healthChart = hp.length ? lineChart({ rows: hp.map(([t, v]) => ({ t, v })), x: x => x.t, xDomain: [0, end], xTicks: timeTicks(end),
     series: [{ get: x => x.v, cls: 'me', step: true, end: died, area: true }], y: { min: 0 }, height: 140, tip: x => [clock(x.t), `${num(x.v)} health`], label: `Your health, from ${hp[0][1]} to ${last[1]}` }) : null;
@@ -1701,7 +1853,8 @@ export default async function match(id, navCtx) {
         m.map ? el('button', { class: 'act ghost small', type: 'button', onclick: () => show('briefing', { map: m.map }) }, `${m.map} briefing`) : null,
         el('span', { class: 'eyebrow' }, `${day(m.started_at)} · ${clock(end)} long${m.mode ? ` · ${m.mode}` : ''}`)),
       el('h1', {}, m.map ?? 'Unknown map', ' ', won == null ? resultChip(null, stopped) : resultChip(won)),
-      el('p', { class: 'summary' }, me ? `You drove ${me.tank}. ` : '', compLine, m.warnings.length ? ` Check: ${m.warnings.join('; ')}.` : ''),
+      guestNote(m.guest, me?.name),
+      el('p', { class: 'summary' }, me ? `${YOU} drove ${me.tank}. ` : '', compLine, m.warnings.length ? ` Check: ${m.warnings.join('; ')}.` : ''),
       leftLine || m.result_note ? el('p', { class: 'mv-left' }, leftLine ?? '', leftLine && m.result_note ? ' ' : '', m.result_note ?? '', resultSource) : null),
     you ? el('div', { class: 'tiles six' }, tile('Damage dealt', num(me.damage), me.damage == null ? 'not recorded' : null), tile('Kills', num(me.kills)),
       tile('Damage taken', num(me.damage_taken ?? you.taken), me.damage_taken == null && you.taken != null ? 'from your health' : null), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null, { tone: you.died ? null : 'good' }),
@@ -1711,8 +1864,8 @@ export default async function match(id, navCtx) {
     m.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null,
     controls,
     el('div', { class: 'mv-body' },
-      el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup, actionCamEl, tipToastEl),
-        el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, slider, momentBar), time))),
+      el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup, actionCamEl, tipToastEl, followChip),
+        el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, slider, momentBar), time)), histBox),
       sidebar),
     el('div', { class: 'mv-foot' }, keys, help));
 
@@ -1732,13 +1885,13 @@ export default async function match(id, navCtx) {
   builders.armor = () => [cardGrid(armorCard(placedShots, me, P, catalog))];
   builders.heat = () => [cardGrid(matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me))];
   builders.summary = () => [narrativeCard(m.narrative, m, me, jump),
-    cardGrid(adviceCard(r.advice), m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
+    cardGrid(adviceCard(r.advice), theirs || m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'mv-wide mv-tips' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
-      damageChart ? card({ eyebrow: 'Damage', title: 'Damage taken over time' }, legend([['ally', 'Your team', 'line'], ['enemy', 'Enemy team', 'line']]), damageChart) : null,
-      healthChart ? card({ eyebrow: 'Health', title: 'Your health', summary: last[1] <= 0 ? `You died at ${clock(died)}.` : stopped ? `Alive when the replay stopped at ${clock(end)}.` : 'You made it to the end.' }, healthChart,
+      damageChart ? card({ eyebrow: 'Damage', title: 'Damage taken over time' }, legend([['ally', OURS, 'line'], ['enemy', 'Enemy team', 'line']]), damageChart) : null,
+      healthChart ? card({ eyebrow: 'Health', title: theirs ? `${YOU}'s health` : 'Your health', summary: last[1] <= 0 ? `${YOU} died at ${clock(died)}.` : stopped ? `Alive when the replay stopped at ${clock(end)}.` : `${YOU} made it to the end.` }, healthChart,
         tableView([{ head: 'Time', num: true, cell: x => clock(x.t) }, { head: 'Change', num: true, cell: x => (x.by > 0 ? '+' : '') + num(x.by) }, { head: 'Health', num: true, cell: x => num(x.v) }],
           hp.slice(1).map(([t, v], i) => ({ t, v, by: v - hp[i][1] })), 'Every change as a list')) : null,
-      you?.taken_by.length ? card({ eyebrow: 'Damage taken', title: 'Who hurt you', summary: 'By the likely source of each hit. "Unseen": no enemy the game showed you was in range.' },
+      you?.taken_by.length ? card({ eyebrow: 'Damage taken', title: theirs ? `Who hurt ${YOU}` : 'Who hurt you', summary: 'By the likely source of each hit. "Unseen": no enemy the game showed you was in range.' },
         hbars(you.taken_by.map(([tank, v]) => ({ label: tank, value: v, text: `${num(v)} · ${pct(v / you.taken)}`, cls: 'enemy' }))),
         tableView([{ head: 'Time', num: true, cell: h => clock(h.t) }, { head: 'Lost', num: true, cell: h => num(h.amount) }, { head: 'Likely from', cell: h => h.src ? `${PB.get(h.src)?.tank ?? '?'}${h.how === 'ram' ? ' (ram)' : h.exact ? ' (kill)' : h.sure ? '' : h.shot ? ' (traced shell)' : ' (likely)'}` : 'Unseen' },
           { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe, 'Every hit as a list')) : null,
@@ -1750,10 +1903,10 @@ export default async function match(id, navCtx) {
         note(est ? '≈ marks estimates: damage dealt counts hits whose likely source was you, placed where you were when they landed. Damage taken comes from your own health.'
           : 'Damage dealt is scaled to your scoreboard total and placed where you were when your hits landed.')) : null,
       fightsCard)];
-  builders.board = () => [cardGrid(loadoutCard(P, me), buildCard(m.loadout, me, catalog), effectiveBuildCard(P, me, catalog))];
+  builders.board = () => [cardGrid(loadoutCard(P, me, m), buildCard(m.loadout, me, catalog), effectiveBuildCard(P, me, catalog))];
   builders.spot = () => [cardGrid(spotBox ? card({ eyebrow: 'Spotting', title: 'Enemies spotted over time', cls: 'mv-wide' }, spotBox) : null, spottingCard(m, tel, me, end, jump),
     shotsCard(P, shots, me), trajectoryCard(m.shot_analysis), abilityImpactCard(m.ability_impact, me), verticalCard(P, hits, elev, me, orientAt, jump), matchActivationsCard(P, tel, me, jump))];
-  builders.adv = () => [cardGrid(stateCard(P, tel, end, me), telemetryCard(tel, m.players, me, end), winnersCard(m.match_id))];
+  builders.adv = () => [cardGrid(stateCard(P, tel, end, me), telemetryCard(tel, m.players, me, end), theirs ? null : winnersCard(m.match_id))];
 
   const tabBar = el('div', { class: 'mv-tabs', role: 'tablist', 'aria-label': 'Match sections' });
   const tabBtn = {};
@@ -1791,7 +1944,7 @@ export default async function match(id, navCtx) {
 }
 
 // The export panel: choose any portion of the match (time slice + optional zoomed view), presets, format and quality.
-function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame, start, done, can, now, pace }) {
+function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, frame, start, done, can, now, labels, pace }) {
   // What goes into the clip besides the map. Each box starts the way the viewer is set.
   const box = (key, text, help) => { const input = el('input', { type: 'checkbox', onchange: () => { box.touched = true; refresh(); } }); extra[key] = input; return el('label', { class: 'mv-exp-extra', title: help }, input, el('span', {}, el('b', {}, text), el('small', {}, help))); };
   const extra = {}, extras = el('div', { class: 'mv-export-row mv-exp-extras', role: 'group', 'aria-label': 'Include in the clip' },
@@ -1799,18 +1952,30 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
   const from = el('input', { type: 'text', value: '0:00', size: 5, 'aria-label': 'Clip starts at (m:ss)' });
   const to = el('input', { type: 'text', value: clock(end), size: 5, 'aria-label': 'Clip ends at (m:ss)' });
   const pick = (label, options, value) => el('select', { 'aria-label': label }, options.map(([v, text]) => el('option', { value: v, selected: v === value }, text)));
-  const area = pick('Area', [['full', 'Whole map'], ['zoom', 'Current zoomed view']], 'full');
+  const area = el('select', { 'aria-label': 'Camera' }, el('option', { value: 'full' }, 'Whole map'), el('option', { value: 'now' }, 'What\'s on screen'),
+    el('optgroup', { label: 'Follow a tank' }, players.map(([name, label]) => { const o = el('option', { value: `@${name}` }); o.textContent = `Follow ${label}`; return o; })));
+  const names = pick('Names', [['tank', 'Tank names'], ['player', 'Player names'], ['none', 'No names']], labels());
+  names.addEventListener('change', () => { names.touched = true; });
+  const near = pick('Distance', [['fight', 'Whole fight'], ['0', 'As on screen'], ['5', 'Close'], ['8', 'Very close'], ['11', 'Right up close']], 'fight');
   const format = pick('Format', [['webm', 'WebM video'], ['gif', 'GIF']], 'webm');
-  const scale = pick('Size', [['0.5', 'Small (½)'], ['1', 'Normal'], ['1.5', 'Large (1.5×)'], ['2', 'Sharp (2×)']], '1');
+  const scale = pick('Resolution', [['720', '720p'], ['1080', '1080p'], ['1440', '1440p'], ['2160', '4K']], '1080');
+  const shape = pick('Shape', [['1', 'Square'], [String(16 / 9), 'Wide 16:9']], '1');
   const fps = pick('Frames per second', [['10', '10 fps'], ['15', '15 fps'], ['30', '30 fps'], ['60', '60 fps']], '30');
-  const quality = pick('Quality', [['2000000', 'Low (2 Mbps)'], ['5000000', 'Medium (5 Mbps)'], ['10000000', 'High (10 Mbps)']], '5000000');
+  const quality = pick('Quality', [['0.05', 'Small file'], ['0.12', 'Good quality'], ['0.25', 'Best quality']], '0.12');
   const speed = pick('Playback speed', [['1', '1× (real time)'], ['2', '2×'], ['4', '4×'], ['8', '8×']], '4');
   const status = el('span', { class: 'note mv-export-status' });
   const go = el('button', { class: 'act main', type: 'button' }, 'Export');
   const rangeBar = el('div', { class: 'mv-exp-range', 'aria-hidden': 'true' }), rangeFill = el('i');
   rangeBar.append(rangeFill);
   const clipInfo = el('span', { class: 'mv-exp-info' });
-  const pixels = () => { const s = size(); return s ? `${Math.round(s[0] * +scale.value)} × ${Math.round(s[1] * +scale.value)} px` : ''; };
+  let lastFollow = null;
+  // The clip is laid out on a page LAYOUT px high whatever the window is, then drawn with as many pixels as asked for.
+  const LAYOUT = 760, even = n => Math.round(n / 2) * 2;
+  const dims = () => { const h = +scale.value, w = even(h * +shape.value); return { w, h, cssW: w / h * LAYOUT, ratio: h / LAYOUT }; };
+  const bitrate = () => { const { w, h } = dims(); return clamp(w * h * +fps.value * +quality.value, 1e6, 80e6); };
+  // Every frame gets the same picture quality, so the size depends on how much moves. Bits per pixel measured on real 4K clips; smaller pictures need more for each pixel.
+  const QUANT = { '0.05': [50, .032], '0.12': [38, .04], '0.25': [24, .074] };
+  const likely = secs => { const { w, h } = dims(); return secs * w * h * +fps.value * QUANT[quality.value][1] * (8294400 / (w * h)) ** .35 * (area.value[0] === '@' && near.value === 'fight' ? 1.6 : 1) / 8e6; };
   const sizeNote = el('small', { class: 'note' });
   const setRange = (t0, t1) => {
     const a = clamp(t0, 0, end), b = clamp(t1, Math.min(end, a + 1), end);
@@ -1821,18 +1986,15 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
   const stepAt = t => (extra.bullet.checked ? pace(t) : +speed.value) / +fps.value;
   const framesFor = (a, b) => { let n = 1; for (let t = a; t < b && n < 40000; t += stepAt(t)) n++; return n; };
   const refresh = () => {
-    const c = getCam?.() ?? { z: 1 };
-    const zoomOpt = area.querySelector('option[value="zoom"]');
-    if (zoomOpt) {
-      zoomOpt.disabled = c.z <= 1.05;
-      zoomOpt.textContent = c.iso ? (c.z > 1.05 ? 'Current 3D camera' : 'Current 3D camera (move it first)') : c.z > 1.05 ? `Current zoomed view (${c.z.toFixed(1)}×)` : 'Current zoomed view (zoom in first)';
-      area.firstChild.textContent = c.iso ? 'Default 3D camera' : 'Whole map';
-      if (zoomOpt.disabled && area.value === 'zoom') area.value = 'full';
-    }
+    const follow = getFollow();   // locking on a tank picks it here too
+    if (follow !== lastFollow) { if (follow) area.value = `@${follow}`; else if (area.value === `@${lastFollow}`) area.value = 'full'; lastFollow = follow; }
     const okay = can(); if (!box.touched) for (const [k, on] of Object.entries(now())) extra[k].checked = on;
     for (const k of ['action', 'tips']) extra[k].disabled = !okay;
+    if (!names.touched) names.value = labels();
+    near.disabled = area.value[0] !== '@'; near.title = near.disabled ? 'For clips that follow a tank' : '';
     speed.disabled = extra.bullet.checked; speed.title = extra.bullet.checked ? 'Bullet cam sets the speed' : '';
-    sizeNote.textContent = pixels();
+    if (format.value === 'gif' && +scale.value > 720) scale.value = '720';
+    const { w, h } = dims(); sizeNote.textContent = `${w} × ${h} px`;
     quality.disabled = format.value === 'gif';
     if (format.value === 'gif' && +fps.value > 15) fps.value = '15';
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
@@ -1841,13 +2003,13 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
       rangeFill.style.left = `${(a / end) * 100}%`;
       rangeFill.style.width = `${Math.max(1.5, ((b - a) / end) * 100)}%`;
       const estFrames = framesFor(a, b), secs = estFrames / +fps.value;
-      clipInfo.textContent = `Clip: ${clock(b - a)} (${clock(a)}–${clock(b)}) · plays for ${clock(secs)} (~${estFrames} frames)`;
+      clipInfo.textContent = `Clip: ${clock(b - a)} (${clock(a)}–${clock(b)}) · plays for ${clock(secs)}${format.value === 'gif' ? ` (${estFrames} frames)` : ` · roughly ${Math.max(1, Math.round(likely(secs)))} MB`}`;
     } else {
       rangeFill.style.width = '0%';
       clipInfo.textContent = 'Enter a valid m:ss range.';
     }
   };
-  for (const s of [format, scale, fps, speed, area]) s.addEventListener('change', refresh);
+  for (const s of [format, scale, shape, quality, fps, speed, area]) s.addEventListener('change', refresh);
   for (const inp of [from, to]) inp.addEventListener('input', refresh);
   // The name comes from the range that was exported (read when Export was pressed), never from what the boxes say later.
   const download = (blob, ext, a0, b0) => {
@@ -1859,15 +2021,17 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
     if (job) return job.cancel();
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
     if (t0 == null || t1 == null || t1 <= t0 || t0 < 0) { status.textContent = 'Use m:ss times, with the end after the start.'; return; }
-    const s = size(); if (!s) return;
-    const k = +scale.value, rate = +fps.value, bullet = extra.bullet.checked, pick1 = +speed.value, stepOf = t => (bullet ? pace(t) : pick1) / rate, last = Math.min(t1, end), first = clamp(t0, 0, end);
+    const rate = +fps.value, bullet = extra.bullet.checked, pick1 = +speed.value, stepOf = t => (bullet ? pace(t) : pick1) / rate, last = Math.min(t1, end), first = clamp(t0, 0, end);
     if (!(last > first)) { status.textContent = 'That range is past the end of the match.'; return; }
-    const { off, draw, prepare } = frame(s[0], s[1], k, area.value === 'zoom', { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif' });
+    const { w: outW, h: outH, cssW, ratio } = dims(), camera = area.value[0] === '@' ? { follow: area.value.slice(1) } : area.value, total = framesFor(first, last);
     let cancelled = false; job = { cancel: () => { cancelled = true; } }; start(job); go.textContent = 'Cancel';
     const finish = text => { status.textContent = text; go.textContent = 'Export'; job = null; done(); };
+    if (format.value === 'gif' && total > 900) return finish(`That is ${total} frames; pick a shorter range, a faster speed or fewer fps (900 at most).`);
+    const size = likely(total / rate); if (format.value !== 'gif' && size > 1000) return finish(`That could reach ${(size / 1000).toFixed(1)} GB. Pick a shorter range, a faster speed, a smaller size or lower quality (1 GB at most).`);
+    status.textContent = 'Getting ready…';
+    let made; try { made = await frame(cssW, LAYOUT, ratio, camera, { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif', labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: first, to: last, fps: rate }); } catch (err) { return finish(`Could not draw the clip: ${err.message}`); }
+    const { off, draw, prepare } = made;
     if (format.value === 'gif') {
-      const frames = framesFor(first, last);
-      if (frames > 900) return finish(`That is ${frames} frames; pick a shorter range, a faster speed or fewer fps (900 at most).`);
       const gif = gifWriter(off.width, off.height, 1000 / rate), g = off.getContext('2d', { willReadFrequently: true });
       for (let i = 0, t = first; t <= last + 1e-6; i++, t += stepOf(t)) {
         if (cancelled) return finish('Cancelled.');
@@ -1877,29 +2041,21 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
       }
       download(gif.done(), 'gif', first, last); return finish('GIF saved.');
     }
-    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => window.MediaRecorder?.isTypeSupported(t));
-    if (!type) return finish('This app can\'t record WebM here.');
-    off.className = 'mv-recording'; document.body.append(off);
-    const stream = off.captureStream(0), track = stream.getVideoTracks()[0];
-    const stopStream = () => stream.getTracks().forEach(tr => tr.stop());
-    let rec;
-    try { rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: +quality.value }); }
-    catch (err) { stopStream(); off.remove(); return finish(`Could not start recording: ${err.message}`); }
-    const chunks = []; let timer = 0;
-    const cleanup = text => { clearTimeout(timer); stopStream(); off.remove(); finish(text); };
-    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-    rec.onerror = () => cleanup('Recording failed.');
-    rec.onstop = () => { clearTimeout(timer); stopStream(); off.remove(); if (cancelled) return finish('Cancelled.'); download(new Blob(chunks, { type: 'video/webm' }), 'webm', first, last); finish('Video saved.'); };
-    try { rec.start(500); } catch (err) { return cleanup(`Could not start recording: ${err.message}`); }
-    let t = first;
-    const stepFrame = async () => {
-      const began = performance.now();
-      if (cancelled || t > last) { if (rec.state !== 'inactive') rec.stop(); else cleanup(cancelled ? 'Cancelled.' : 'Video saved.'); return; }
-      try { await prepare(t); draw(t); } catch (err) { cancelled = true; if (rec.state !== 'inactive') rec.stop(); status.textContent = `Could not draw the clip: ${err.message}`; return; }
-      track?.requestFrame?.(); status.textContent = `Recording… ${clock(t)} of ${clock(last)} (as long as the clip will play)`; t += stepOf(t);
-      timer = setTimeout(stepFrame, Math.max(0, 1000 / rate - (performance.now() - began)));
-    };
-    stepFrame();
+    // Every frame is drawn, then encoded with its own exact time. A slow frame makes the export take longer, never the video stutter.
+    let video;
+    try {
+      if (off.width !== outW || off.height !== outH) { off.width = outW; off.height = outH; }
+      video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), quantizer: QUANT[quality.value][0] });
+      const began = performance.now(); let shown = began;
+      for (let i = 0, t = first; i < total; i++, t = Math.min(last, t + stepOf(t))) {
+        if (cancelled) { video.cancel(); return finish('Cancelled.'); }
+        await prepare(t); draw(t); await video.add();
+        const at = performance.now();
+        if (at - shown > 60) { const left = (at - began) / (i + 1) * (total - i - 1) / 1000; shown = at; status.textContent = `Making the video… ${Math.floor((i + 1) / total * 100)}%${at - began > 2000 ? ` · about ${left < 60 ? `${Math.ceil(left)} s` : clock(left)} left` : ''}`; await new Promise(r => setTimeout(r)); }
+      }
+      status.textContent = 'Finishing…';
+      const file = await video.finish(); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB.`);
+    } catch (err) { video?.cancel(); finish(`Could not make the video: ${err.message}`); }
   });
   const nowBtn = (input, text) => el('button', { class: 'act ghost small', type: 'button', onclick: () => { input.value = clock(getNow()); refresh(); } }, text);
   const presetBtn = (text, fn) => el('button', { class: 'act ghost small', type: 'button', onclick: fn }, text);
@@ -1921,18 +2077,19 @@ function exportPanel({ end, map, fights = [], getNow, seek, getCam, size, frame,
         presetBtn('Last 30 s', () => setRange(end - 30, end)),
         ...fightPresets),
       extras,
-      el('div', { class: 'mv-export-row' }, area, format, scale, fps, quality, speed),
+      el('div', { class: 'mv-export-row' }, area, near, names, speed),
+      el('div', { class: 'mv-export-row' }, format, scale, shape, fps, quality),
       el('div', { class: 'mv-export-row' }, go, sizeNote),
       status,
-      el('p', { class: 'note' }, 'Pick any time slice above (or click a fight) and optionally export only the zoomed-in view. WebM plays in browsers and most players; GIF uses a fixed 252-colour palette and caps at 900 frames.')));
+      el('p', { class: 'note' }, 'Pick a time slice above or click a fight. Follow stays with one tank: Whole fight keeps the enemies near it in frame too, the other distances keep the tank in the middle. GIFs are 720p at most and 900 frames.')));
 }
 
 // Each player's loadout next to what they did: per team, by damage dealt.
-function loadoutCard(P, me) {
+function loadoutCard(P, me, m) {
   const top = Math.max(1, ...P.map(p => p.damage ?? 0));
   const keystones = P.some(p => !p.me && p.keystone);
   const cols = [
-    { head: 'Player', cell: p => { const s = el('span', { class: 'mv-name' }); s.textContent = p.me ? 'You' : p.name; return el('span', {}, s, el('small', { class: 'few' }, ` ${p.tank}`)); } },
+    { head: 'Player', cell: p => { const s = el('span', { class: 'mv-name' }); s.textContent = p.me ? YOU : p.name; return el('span', {}, s, el('small', { class: 'few' }, ` ${p.tank}`)); } },
     ...(keystones ? [{ head: 'Keystone', cell: p => p.keystone ?? '–' }] : []),
     { head: 'Shells', cell: p => p.shells?.length ? p.shells.join(', ') : '–' },
     { head: 'Dealt', num: true, cell: p => el('span', { class: 'cellbar' }, el('i', { class: `f-${p.side}`, style: `width:${Math.max(2, (p.damage ?? 0) / top * 100)}%` }), el('span', {}, num(p.damage))) },
@@ -1940,12 +2097,13 @@ function loadoutCard(P, me) {
     { head: 'Blocked', num: true, cell: p => num(p.blocked) },
     { head: 'Kills', num: true, cell: p => num(p.kills) },
     { head: 'Assist', num: true, cell: p => num(p.assist) },
-    { head: 'Components', cell: p => p.components?.length ? p.components.join(', ') : '–' },
+    { head: 'Components', cell: p => p.components?.length ? `${p.components.join(', ')}${p.hidden_slots ? `, +${p.hidden_slots} not shown` : ''}` : '–' },
   ];
   const team = keep => table(cols, P.filter(keep).sort((a, b) => (b.damage ?? -1) - (a.damage ?? -1)), { dense: true, mark: p => p.me });
   const takeaway = loadoutTakeaway(P);
   return card({ eyebrow: 'Scoreboard', title: 'Scoreboard and loadouts', cls: 'mv-wide', summary: keystones ? 'Every player\'s keystone and shells from the replay, next to the damage they dealt and took. A keystone shows only when the game sent that talent.' : 'Every player\'s shells from the replay, next to the damage they dealt and took. This replay doesn\'t name other players\' keystones; yours is in Your build.' },
-    el('div', { class: 'mv-two' }, el('div', {}, el('div', { class: 'eyebrow sub' }, 'Your team'), team(p => p.side !== 'enemy')), el('div', {}, el('div', { class: 'eyebrow sub' }, 'Enemy team'), team(p => p.side === 'enemy'))),
+    el('div', { class: 'mv-two' }, el('div', {}, el('div', { class: 'eyebrow sub' }, OURS), team(p => p.side !== 'enemy')), el('div', {}, el('div', { class: 'eyebrow sub' }, 'Enemy team'), team(p => p.side === 'enemy'))),
+    P.some(p => p.hidden_slots) ? note(`"Not shown" is a slot the replay doesn't name. ${m.hidden_components.join(', ')} never show up for anyone in the replays checked, so it is most likely one of those, but the slot could also be empty.`) : null,
     takeaway ? el('p', { class: 'mv-takeaway' }, takeaway) : note('No shell or component splits the 16 players into groups of at least 5, across different tanks, with a big enough damage gap to point at.'));
 }
 
@@ -2019,7 +2177,7 @@ function telemetryCard(tel, allPlayers, me, end) {
   if (dcs.length) summaryBits.push(`${dcs.length} mid-match ${dcs.length === 1 ? 'disconnect' : 'disconnects'}`);
   const who = name => { const s = el('span'); s.textContent = name ?? ''; return s; };
   return card({ eyebrow: 'Telemetry', title: 'Ping, spotting and match events', cls: 'mv-wide', summary: summaryBits.join(' · ') || null },
-    hpChart ? el('div', { class: 'tel-chart' }, el('div', { class: 'eyebrow sub' }, 'Team health pool'), legend([['ally', 'Your team', 'line'], ['enemy', 'Enemy team', 'line']]), hpChart) : null,
+    hpChart ? el('div', { class: 'tel-chart' }, el('div', { class: 'eyebrow sub' }, 'Team health pool'), legend([['ally', OURS, 'line'], ['enemy', 'Enemy team', 'line']]), hpChart) : null,
     (zones.length || callouts.length || dcs.length) ? el('div', { class: 'chips tel-events' },
       zones.map(z => el('span', { class: 'chip text', title: `Zone used at ${clock(z.t)}` }, `${zoneLabel[z.kind] ?? z.kind} zone · ${clock(z.t)}`)),
       callouts.slice(0, 12).map(c => el('span', { class: 'chip text', title: c.player ? `${c.player} at ${clock(c.t)}` : clock(c.t) }, `${pingLabel(c.tag)} · ${clock(c.t)}`)),
@@ -2053,12 +2211,13 @@ function effectiveBuildCard(P, me, catalog) {
   if (!list.length) return null;
   const first = list.find(p => p.me) ?? list.find(p => me && p.team === me.team) ?? list[0];
   const body = el('div', { class: 'mv-eff' }), pick = el('select', { 'aria-label': 'Tank', onchange: e => show(list.find(p => p.name === e.target.value)) });
-  for (const p of list) pick.append(el('option', { value: p.name, selected: p === first }, `${p.me ? 'You' : p.name} · ${p.tank}${p.me ? '' : p.team === me?.team ? ' (team)' : ' (enemy)'}`));
+  for (const p of list) pick.append(el('option', { value: p.name, selected: p === first }, `${p.me ? YOU : p.name} · ${p.tank}${p.me ? '' : p.team === me?.team ? ' (team)' : ' (enemy)'}`));
   const show = p => {
     const rows = Object.entries(p.bld).filter(([k]) => STAT[k]).map(([k, [now, base]]) => ({ k, now, base, d: base ? (now - base) / base : 0 }));
     const changed = rows.filter(r => Math.abs(r.d) >= 0.005).length;
     body.replaceChildren(table([{ head: 'Stat', cell: r => STAT[r.k][0] }, { head: 'Base', num: true, cell: r => round1(r.base) }, { head: 'Effective', num: true, cell: r => round1(r.now) },
       { head: 'Change', num: true, cell: r => { if (Math.abs(r.d) < 0.005) return '–'; const better = (r.d > 0) !== (STAT[r.k][1] === 1); return el('span', { class: `mv-delta ${better ? 'up' : 'down'}` }, `${r.d > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.d * 1000) / 10)}%`); } }], rows, { dense: true }),
+    p.points.some(x => x.points) ? el('div', { class: 'mv-tc-group' }, el('div', { class: 'eyebrow' }, 'Talent points'), el('div', { class: 'mv-parts' }, p.points.filter(x => x.points).map(x => el('span', { class: 'mv-part' }, x.name, el('b', { class: 'num' }, `${x.points}/${x.max}`)))), note('Worked out from the difference between base and effective stats, and only shown when exactly one answer fits. Talents that change none of these stats aren\'t listed.')) : '',
     note(`${changed ? `${changed} of ${rows.length} stats differ from the tank's base` : 'Every stat matches the tank\'s base'}. Values are as the replay sent them when the tank spawned (talents, components and shells included). Green is better for the tank, red worse.`));
   };
   show(first);
@@ -2073,7 +2232,7 @@ function stateCard(P, tel, end, me) {
   const reloading = p => { if (!p.ammo?.reload?.length) return '–'; const stop = p.died ?? end; const span = Math.max(1, stop - (tel.clock?.t0 ?? 0)); return pct(Math.min(1, p.ammo.reload.reduce((a, [x, y]) => a + Math.max(0, Math.min(y, stop) - Math.max(x, 0)), 0) / span)); };
   const crits = tel.cue_log?.crits ?? {};
   const mark = p => p.me;
-  const cols = [{ head: 'Player', cell: p => p.me ? 'You' : p.name }, { head: 'Tank', cell: p => p.tank }, { head: 'Seen', num: true, cell: p => p.rest?.seen > 5 ? clock(p.rest.seen) : '–' },
+  const cols = [{ head: 'Player', cell: p => p.me ? YOU : p.name }, { head: 'Tank', cell: p => p.tank }, { head: 'Seen', num: true, cell: p => p.rest?.seen > 5 ? clock(p.rest.seen) : '–' },
     ...[['bush', 'Bush'], ['still', 'Still'], ['precise', 'Precision'], ['fast', 'Over 40 km/h'], ['air', 'Airborne']].map(([k, head]) => ({ head, num: true, cell: p => share(p, k) })),
     { head: 'Reloading', num: true, cell: reloading }, { head: 'Casts', num: true, cell: p => p.en ? p.en.casts.length : '–' },
     { head: 'Energy used', num: true, cell: p => p.en?.max ? pct(Math.min(1, p.en.spent / p.en.max)) : '–' }, { head: 'Modules broken', num: true, cell: p => tel.cue_log ? Object.values(crits[p.name] ?? {}).reduce((a, b) => a + b, 0) : '–' }];
@@ -2091,7 +2250,7 @@ function buildCard(l, me, catalog) {
   const chips = (kind, list) => el('div', { class: 'chips' }, list.map(x => el('span', { class: 'chip' }, icon(kind, x.key, x.name), x.name)));
   const row = (label, body) => el('div', { class: 'build-row' }, el('div', { class: 'eyebrow' }, label), body);
   const b = l.matched_build;
-  return card({ eyebrow: 'Loadout', title: 'Your build', summary: b ? `Matches your saved build ${b.name}.` : 'Not a saved build. Save it from Tyr\'s loadout screen to track how it does.' },
+  return card({ eyebrow: 'Loadout', title: YOU === 'You' ? 'Your build' : `${YOU}'s build`, summary: YOU !== 'You' ? null : b ? `Matches your saved build ${b.name}.` : 'Not a saved build. Save it from Tyr\'s loadout screen to track how it does.' },
     el('div', { class: 'build-rows' },
       l.keystone ? row('Keystone', chips('talents', [l.keystone])) : null,
       l.shells?.length ? row('Shells', chips('ammo', l.shells)) : null,
@@ -2130,7 +2289,7 @@ function spottingCard(m, tel, me, end, jump) {
   const first = me?.team ?? 0, nm = n => n === me?.name ? 'you' : n, text = t => { const s = el('span'); s.textContent = t ?? ''; return s; };
   const info = p => sp?.players?.[p.name] ?? null, blind = new Set(sp?.blind ?? []);
   const sorted = [...m.players].sort((a, b) => (a.team === first ? 0 : 1) - (b.team === first ? 0 : 1) || (b.assist ?? -1) - (a.assist ?? -1));
-  const group = (p, i) => i && sorted[i - 1].team === p.team ? null : me ? (p.team === me.team ? 'Your team' : 'Enemy team') : `Team ${p.team === 0 ? 'A' : 'B'}`;
+  const group = (p, i) => i && sorted[i - 1].team === p.team ? null : me ? (p.team === me.team ? OURS : 'Enemy team') : `Team ${p.team === 0 ? 'A' : 'B'}`;
   const badge = () => el('span', { class: 'mv-est', title: 'Matched on time and amount; the replay does not state it' }, 'estimated');
   const capped = (items, make, cap, what) => {
     const box = el('div'); let all = false;
@@ -2145,7 +2304,7 @@ function spottingCard(m, tel, me, end, jump) {
     tile('Hits you set up', num(mi.assisted_hits), mi.assisted_damage != null ? `${num(mi.assisted_damage)} damage, estimated` : null), tile('Time you were spotted', 'not in replay', 'the recorder has no timeline')) : null;
   const hasZoneAssist = sorted.some(p => (info(p)?.zone_assist ?? 0) > 0);
   const table1 = table([
-    { head: 'Player', cell: p => el('span', {}, text(p.me ? 'You' : p.name), tel?.clans?.[p.name] ? el('small', { class: 'few' }, ` [${tel.clans[p.name]}]`) : null, el('small', { class: 'few' }, ` ${p.tank}`), blind.has(p.name) ? el('small', { class: 'few', title: 'No tag data for this player, so their spotting is unknown' }, ' no data') : null) },
+    { head: 'Player', cell: p => el('span', {}, text(p.me ? YOU : p.name), tel?.clans?.[p.name] ? el('small', { class: 'few' }, ` [${tel.clans[p.name]}]`) : null, el('small', { class: 'few' }, ` ${p.tank}`), blind.has(p.name) ? el('small', { class: 'few', title: 'No tag data for this player, so their spotting is unknown' }, ' no data') : null) },
     { head: 'Spotting assist', num: true, cell: p => num(p.assist) },
     { head: 'Time spotted', num: true, cell: p => { const i = info(p); return i?.spotted_s != null ? `${clock(i.spotted_s)}${i.spotted_count != null ? ` (${i.spotted_count}×)` : ''}` : p.me ? 'not in replay' : '–'; } },
     { head: 'Enemies spotted (est.)', num: true, cell: p => num(info(p)?.spots) },
@@ -2252,7 +2411,7 @@ function matchArmor3d(shots, me, P, catalog) {
     holder.replaceChildren(
       el('div', { class: 'armor-controls' },
         segmented('Shells', sets.filter(x => me || x[0] === 'all').map(x => [x[0], x[1]]), pick, k => { pick = k; draw(); }, { small: true }),
-        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; selectedShot = null; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t === me?.name ? 'You' : t} (${tankOf(t) ?? '?'}) · ${counts.get(t)} shells`))) : null,
+        tanks.length > 1 ? el('select', { 'aria-label': 'Tank', onchange: e => { tank = e.target.value; selectedShot = null; draw(); } }, tanks.map(t => el('option', { value: t, selected: t === tank }, `${t === me?.name ? YOU : t} (${tankOf(t) ?? '?'}) · ${counts.get(t)} shells`))) : null,
         segmented('Shade', modes, shadeMode, k => { shadeMode = k; draw(); }, { small: true }),
         shooterChoices.length ? el('span', { class: 'armor-pen' },
           el('select', { 'aria-label': 'Check penetration against', onchange: e => { shooterCode = e.target.value; selectedShot = null; draw(); } },
@@ -2272,7 +2431,7 @@ function matchArmor3d(shots, me, P, catalog) {
           el('div', { class: 'eyebrow sub' }, `Placed shells (${shotRows.length}) — click to inspect`),
           el('div', { class: 'mv-armor-shots' }, shotRows.map(s => {
             const active = s === selectedShot;
-            const shP = s.shooter ? `${s.shooter.me ? 'You' : s.shooter.tank}` : '?';
+            const shP = s.shooter ? `${s.shooter.me ? YOU : s.shooter.tank}` : '?';
             const shPen = s.shooter && catalog ? shellPen(catalog, s.shooter.code ?? s.shooter.tank, s.ammo ?? 'Standard') : {};
             return el('button', {
               type: 'button',
@@ -2340,7 +2499,7 @@ function matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me) {
     summary: 'Density heatmaps built strictly from this single match\'s replay.' },
     el('div', { class: 'armor-controls' },
       segmented('Layer', [['time', 'Time spent'], ['deaths', 'Deaths'], ['taken', 'Damage taken'], ['dealt', 'Damage dealt'], ['met', 'Teams met']], layer, v => { layer = v; renderHm(); }, { small: true }),
-      layer !== 'met' ? segmented('Whose', [['all', 'Everyone'], ['me', 'You'], ['ally', 'Your team'], ['enemy', 'Enemies']], who, v => { who = v; renderHm(); }, { small: true }) : null),
+      layer !== 'met' ? segmented('Whose', [['all', 'Everyone'], ['me', YOU], ['ally', OURS], ['enemy', 'Enemies']], who, v => { who = v; renderHm(); }, { small: true }) : null),
     el('div', { class: 'mv-hm-wrap' }, canvas, keyBox));
   requestAnimationFrame(renderHm);
   return node;
@@ -2363,7 +2522,7 @@ function shotsCard(P, shots, me) {
   const rows = [...stats.values()].filter(x => x.fired || x.inMissed || x.inDeflected)
     .sort((a, b) => (b.fired + b.inMissed + b.inDeflected) - (a.fired + a.inMissed + a.inDeflected));
   if (!rows.length) return null;
-  const nm = p => p.me ? 'You' : p.name;
+  const nm = p => p.me ? YOU : p.name;
   // Individual armor panel breakdown (Turret front/side/rear, Hull front/side/rear, Tracks / lower) from 3D height, turret/hull angle & track cues.
   const zoneMap = new Map();
   for (const s of shots) {
@@ -2452,7 +2611,7 @@ function abilityImpactCard(ab, me) {
   if (!ab) return null;
   const siege = ab.siege ?? [], mines = ab.mines ?? [], terrapin = ab.terrapin ?? [];
   if (!siege.length && !mines.length && !terrapin.length) return null;
-  const nm = r => el('span', {}, r.me ? 'You' : r.player, el('small', { class: 'few' }, ` ${r.tank}`));
+  const nm = r => el('span', {}, r.me ? YOU : r.player, el('small', { class: 'few' }, ` ${r.tank}`));
   const summaryBits = [];
   if (siege.length) {
     const sh = siege.reduce((a, r) => a + r.shots, 0), dmg = siege.reduce((a, r) => a + r.total_damage, 0);
@@ -2466,9 +2625,9 @@ function abilityImpactCard(ab, me) {
     const casts = terrapin.reduce((a, r) => a + r.casts, 0), sec = terrapin.reduce((a, r) => a + (r.total_active_s ?? 0), 0);
     summaryBits.push(`Terrapin Shell: ${num(casts)} cast${casts === 1 ? '' : 's'}, ${sec.toFixed(1)} s active`);
   }
-  const siegeEvents = siege.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
-  const mineEvents = mines.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
-  const terEvents = terrapin.flatMap(r => (r.casts_detail ?? []).map(ev => ({ ...ev, by: r.me ? 'You' : r.player })));
+  const siegeEvents = siege.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? YOU : r.player })));
+  const mineEvents = mines.flatMap(r => (r.events ?? []).map(ev => ({ ...ev, by: r.me ? YOU : r.player })));
+  const terEvents = terrapin.flatMap(r => (r.casts_detail ?? []).map(ev => ({ ...ev, by: r.me ? YOU : r.player })));
   return card({ eyebrow: 'Signature abilities', title: 'Ability damage & duration', cls: 'mv-wide', summary: summaryBits.join(' · ') },
     siege.length ? [
       el('div', { class: 'eyebrow sub' }, 'Arbalest — Siege Shot'),
@@ -2487,7 +2646,7 @@ function abilityImpactCard(ab, me) {
       siegeEvents.length ? tableView([
         { head: 'Time', num: true, cell: ev => clock(ev.t) },
         { head: 'Shooter', cell: ev => ev.by },
-        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? 'You' : ev.target) : '–' },
+        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? YOU : ev.target) : '–' },
         { head: 'Result', cell: ev => ev.outcome === 'deflect' ? 'Bounced' : ev.outcome === 'hit' ? 'Hit' : 'Miss' },
         { head: 'Damage', num: true, cell: ev => ev.damage ? num(ev.damage) : '–' },
         { head: 'Range', num: true, cell: ev => ev.dist_m != null ? `${ev.dist_m} m` : '–' },
@@ -2507,7 +2666,7 @@ function abilityImpactCard(ab, me) {
       mineEvents.length ? tableView([
         { head: 'Time', num: true, cell: ev => clock(ev.t) },
         { head: 'Owner', cell: ev => ev.by },
-        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? 'You' : ev.target) : '–' },
+        { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? YOU : ev.target) : '–' },
         { head: 'Est. dmg', num: true, cell: ev => num(ev.damage) },
         { head: 'Track break', cell: ev => ev.track_break ? 'Yes' : 'No' },
         { head: 'Dist.', num: true, cell: ev => ev.dist_m != null ? `${ev.dist_m} m` : '–' },
@@ -2596,7 +2755,7 @@ function matchActivationsCard(P, tel, me, jump) {
     cls: x.ally + x.you >= x.enemy ? 'ally' : 'enemy',
   }))) : null,
   activeRows.length ? table([
-    { head: 'Player', cell: x => el('span', {}, x.p.me ? 'You' : x.p.name, el('small', { class: 'few' }, ` ${x.p.tank}`)) },
+    { head: 'Player', cell: x => el('span', {}, x.p.me ? YOU : x.p.name, el('small', { class: 'few' }, ` ${x.p.tank}`)) },
     { head: 'Team', cell: x => x.p.side === 'enemy' ? 'Enemy' : 'Yours' },
     { head: 'Component source', cell: x => x.p.me ? 'Exact (your tank\'s effects)' : 'Cue or tag only' },
     { head: 'Ability casts', num: true, cell: x => num(x.abilities) },
@@ -2658,7 +2817,7 @@ function narrativeCard(n, m, me, jump) {
     if (kind === 'tips') return el('div', { class: 'mv-nar-sec mv-nar-tips' }, head, el('ul', { class: 'lessons' }, sec.tips.map(tp => el('li', {}, ...richText(tp)))));
     if (!sec.items?.length) return sec.paragraphs?.length ? el('div', { class: 'mv-nar-sec' }, head, ...sec.paragraphs.flatMap(p => chunkSentences(p).map(c => el('p', { class: 'mv-nar-p' }, ...richText(c))))) : null;
     return el('div', { class: `mv-nar-sec mv-nar-${kind}` }, head, more(sec.items, it => {
-      const tag = it.t ?? it.who ?? '', isMe = it.who === 'You', at = it.t ? parseClock(it.t) : null;
+      const tag = it.t ?? it.who ?? '', isMe = it.who === YOU, at = it.t ? parseClock(it.t) : null;
       const chip = tag ? (at != null ? el('button', { class: `mv-nar-tag ${kind}`, type: 'button', title: 'Show this on the map', onclick: () => jump(Math.max(0, at - 3)) }, tag) : el('span', { class: `mv-nar-tag ${kind}${isMe ? ' me' : ''}` }, tag)) : null;
       return el('li', { class: isMe ? 'is-me' : null }, chip, el('span', { class: 'mv-nar-txt' }, ...richText(it.text)));
     }, 4));

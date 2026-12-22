@@ -177,3 +177,38 @@ export function windowAt(list, t, kind = null, grace = 0) {
   for (const w of list) if ((!kind || w.kind === kind) && t >= w.t0 && t <= w.t1 + grace && (!best || w.t0 > best.t0)) best = w;
   return best;
 }
+
+// Where a camera that follows something should look at time t: the average of where it was and will be just around then,
+// so a turn or a gap in the recording doesn't shake the picture. at(t) gives {x, y} or null.
+export function steadyPoint(at, t, span = 0.7, n = 5) {
+  let x = 0, y = 0, s = 0;
+  for (let i = -n; i <= n; i++) { const q = at(t + i / n * span); if (!q || q.x == null) continue; const w = n + 1 - Math.abs(i); x += q.x * w; y += q.y * w; s += w; }
+  return s ? { x: x / s, y: y / s } : null;
+}
+
+// A camera that keeps a group in frame. boxes: [{ x0, y0, x1, y1 }], one every `step` seconds, on a picture at zoom 1 whose
+// zoom grows from (ox, oy). Each moment takes the widest view needed within `look` seconds, so the camera pulls back before
+// someone arrives, then both the zoom and the middle are smoothed. Returns i => ({ zoom, x, y }): x, y is the middle at zoom 1.
+export function groupCamera(boxes, { width, height, step, look = 3, least = 1.5, most = 11 }) {
+  const n = boxes.length, reach = Math.round(look / step), clampTo = (v, a, b) => Math.min(b, Math.max(a, v));
+  const need = boxes.map(b => clampTo(Math.min(width / Math.max(1e-6, b.x1 - b.x0), height / Math.max(1e-6, b.y1 - b.y0)), least, most));
+  const smooth = get => boxes.map((_, i) => { let sum = 0, all = 0; for (let j = i - reach; j <= i + reach; j++) { const w = Math.exp(-(((j - i) / (reach * .5)) ** 2) / 2); sum += w * get(clampTo(j, 0, n - 1)); all += w; } return sum / all; });
+  const wide = need.map((_, i) => Math.log(Math.min(...need.slice(Math.max(0, i - reach), i + reach + 1))));
+  const z = smooth(i => wide[i]), x = smooth(i => (boxes[i].x0 + boxes[i].x1) / 2), y = smooth(i => (boxes[i].y0 + boxes[i].y1) / 2);
+  return at => { const i = clampTo(at, 0, n - 1), a = Math.floor(i), b = Math.min(n - 1, a + 1), f = i - a, mix = q => q[a] + (q[b] - q[a]) * f; return { zoom: Math.exp(mix(z)), x: mix(x), y: mix(y) }; };
+}
+
+// Which shot a clip's Action cam shows, counted in seconds of video, not of the match: at 2x speed a match second is half as
+// long to the viewer. Each shot stays `hold` seconds at least; one that lands meanwhile waits its turn, the most important first.
+export function shotQueue(shots, prio, { hold = 2.5, stay = 3.5, wait = 4 } = {}) {
+  let seen = null, shown = null, since = 0, queue = [];
+  return (t, video) => {
+    for (const s of shots) if (s.end - .18 <= t && s.end - .18 > (seen ?? t - .2)) queue.push({ s, at: video });
+    seen = t; queue = queue.filter(q => video - q.at <= wait);
+    if (!shown || video - since >= hold) {
+      const next = queue.sort((a, b) => prio(b.s) - prio(a.s) || a.at - b.at).shift();
+      if (next) { shown = next.s; since = video; } else if (shown && video - since >= stay) shown = null;
+    }
+    return shown && { shot: shown, age: video - since };
+  };
+}

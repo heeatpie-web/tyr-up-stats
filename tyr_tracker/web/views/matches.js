@@ -2,6 +2,7 @@
 import { el, get, dropTank, state, show, nav, num, day, date, clock, games, plural, table } from '../core.js';
 import { card, segmented, picker, empty, resultChip, tag } from '../ui.js';
 import { cellBar } from '../charts.js';
+import { guestCard, openButton } from '../guest.js';
 
 const GAP = 45 * 60 * 1000;  // a longer break than this starts a new session
 const at = g => g.started_at ? new Date(g.started_at).getTime() : null;
@@ -42,17 +43,18 @@ export default async function matches() {
   const top = Math.max(1, ...kept.map(g => g.damage ?? 0)), replays = kept.filter(g => g.detail).length;
   const tankName = Object.fromEntries(d.played_tanks);
   const tags = [f.map && tag(f.map, () => set('map')('')), f.tank && tag(tankName[f.tank] ?? f.tank, () => set('tank')('')), needle && tag(`With “${f.mate.trim()}”`, () => set('mate')(''))].filter(Boolean);
-  let typing;
-  nav.cleanup = () => clearTimeout(typing);
+  let typing, leave = () => {};
+  const others = await guestCard(f => { leave = f; });
+  nav.cleanup = () => { clearTimeout(typing); leave(); };
   const search = searchable ? el('input', { type: 'search', class: 'search', placeholder: 'Teammate name', 'aria-label': 'Show matches with this teammate', value: f.mate ?? '',
     oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(async () => { f.mate = v; await show('matches'); const box = document.querySelector('input.search'); if (box) { box.focus(); box.setSelectionRange(v.length, v.length); } }, 300); } }) : null;
   const bar = el('div', { class: 'tools filterbar' },
     segmented('Result', [['all', `All ${d.games.length}`], ['win', `Wins ${counts.win}`], ['loss', `Losses ${counts.loss}`], ['none', `No result ${counts.none}`]], f.result, set('result'), { small: true }),
     picker('Map', [{ key: '', name: 'All maps' }, ...d.played_maps.map(m => ({ key: m, name: m }))], f.map, set('map')),
     picker('Tank', [{ key: '', name: 'All tanks' }, ...d.played_tanks.map(([key, name]) => ({ key, name }))], f.tank, set('tank')), search,
-    el('span', { class: 'count' }, `${kept.length} shown`), tags.length ? el('span', { class: 'tags' }, tags) : null);
+    el('span', { class: 'count' }, `${kept.length} shown`), openButton(), tags.length ? el('span', { class: 'tags' }, tags) : null);
   const cls = g => g.won === true ? 'win' : g.won === false ? 'loss' : 'dim';
-  return [bar, card({ eyebrow: 'History', title: 'Matches',
+  return [bar, others, card({ eyebrow: 'History', title: 'Matches',
     summary: `${plural(replays, 'match', 'matches')} here have a replay and open to show health, movement and fights. The rest come from Tyr's log, which only knows the map, your tank and wins.` },
   kept.length ? el('div', { class: 'matches-list' }, table([
     { head: 'Played', cell: r => el('span', { class: 'when', title: day(r.started_at) }, r.started_at ? new Date(r.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '–') }, { head: 'Result', cell: r => resultChip(r.won, r.left) },

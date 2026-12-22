@@ -13,6 +13,7 @@ import damage from './views/damage.js';
 import meta from './views/meta.js';
 import insights from './views/insights.js';
 import armor from './views/armor.js';
+import { acceptDrops } from './guest.js';
 import settings, { updateText } from './views/settings.js';
 
 const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, armor, settings, damage };
@@ -48,6 +49,7 @@ async function show(name, arg) {
   scrollTo(0, 0);
 }
 nav.show = show;
+acceptDrops();
 nav.drill = openDrill;
 let resizing;
 addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => redraw?.()); });

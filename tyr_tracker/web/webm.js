@@ -1,0 +1,89 @@
+// Writes a WebM video file from already encoded frames (no dependencies, no page needed, so it is tested in Node).
+//
+// MediaRecorder stamps frames with the clock on the wall: a frame that took half a second to draw became a half-second
+// freeze, and the file had no length or index, so players couldn't seek. Here every frame carries its own exact time, and
+// the file ends up with a duration, a frame rate and an index of keyframes.
+
+const text = s => new TextEncoder().encode(s);
+const join = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+const idBytes = id => { const b = []; for (let v = id; v > 0; v = Math.floor(v / 256)) b.unshift(v % 256); return Uint8Array.from(b); };
+const uint = (n, least = 1) => { const b = []; for (let v = Math.round(n); v > 0 || b.length < least; v = Math.floor(v / 256)) b.unshift(v % 256); return Uint8Array.from(b); };
+const float = n => { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, n); return b; };
+// A length in EBML's variable form. `wide` always takes 8 bytes, so sizes known late don't move anything.
+export function vint(n, wide = false) {
+  let len = 1; while (!wide && len < 8 && n >= 2 ** (7 * len) - 1) len++;
+  if (wide) len = 8;
+  const b = new Uint8Array(len); let v = n;
+  for (let i = len - 1; i >= 0; i--) { b[i] = v % 256; v = Math.floor(v / 256); }
+  b[0] |= 1 << (8 - len); return b;
+}
+const node = (id, ...body) => { const data = join(body); return join([idBytes(id), vint(data.length), data]); };
+
+const ID = { ebml: 0x1A45DFA3, segment: 0x18538067, seekHead: 0x114D9B74, seek: 0x4DBB, seekId: 0x53AB, seekPos: 0x53AC, info: 0x1549A966, tracks: 0x1654AE6B, cluster: 0x1F43B675, cues: 0x1C53BB6B };
+// The numbers WebM uses for the colour spaces WebCodecs names.
+const MATRIX = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, 'bt2020-ncl': 9 }, TRANSFER = { bt709: 1, smpte170m: 6, linear: 8, 'iec61966-2-1': 13 }, PRIMARIES = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020: 9 };
+
+// frames: [{ data: Uint8Array, key: boolean }], in order, one every 1/fps seconds. Returns the file as a list of byte arrays.
+export function writeWebm({ width, height, fps, codec = 'V_VP9', color = null, frames }) {
+  if (!frames.length || !frames[0].key) throw new Error('A video has to start with a keyframe.');
+  const ms = i => Math.round(i * 1000 / fps);
+  const shade = color && [[0x55B1, MATRIX[color.matrix]], [0x55BA, TRANSFER[color.transfer]], [0x55BB, PRIMARIES[color.primaries]], [0x55B9, color.fullRange == null ? null : color.fullRange ? 2 : 1]].filter(([, v]) => v != null);
+  const info = node(ID.info, node(0x2AD7B1, uint(1e6)), node(0x4489, float(frames.length * 1000 / fps)), node(0x4D80, text('Tyr Up Stats')), node(0x5741, text('Tyr Up Stats')));
+  const tracks = node(ID.tracks, node(0xAE, node(0xD7, uint(1)), node(0x73C5, uint(1)), node(0x9C, uint(0)), node(0x83, uint(1)), node(0x86, text(codec)), node(0x23E383, uint(1e9 / fps)),
+    node(0xE0, node(0xB0, uint(width)), node(0xBA, uint(height)), ...(shade?.length ? [node(0x55B0, ...shade.map(([id, v]) => node(id, uint(v))))] : []))));
+
+  // A cluster starts at every keyframe (and before a block's 16-bit offset would run out), so each one can be jumped to.
+  const clusters = [];
+  frames.forEach((f, i) => {
+    let c = clusters.at(-1);
+    if (!c || f.key || ms(i) - c.start > 30000) { c = { start: ms(i), key: f.key, parts: [node(0xE7, uint(ms(i)))] }; clusters.push(c); }
+    const rel = ms(i) - c.start, head = Uint8Array.from([0x81, rel >> 8 & 255, rel & 255, f.key ? 0x80 : 0]);
+    c.parts.push(idBytes(0xA3), vint(head.length + f.data.length), head, f.data);
+  });
+  for (const c of clusters) { const size = c.parts.reduce((n, p) => n + p.length, 0); c.bytes = [idBytes(ID.cluster), vint(size), ...c.parts]; c.length = c.bytes.reduce((n, p) => n + p.length, 0); }
+
+  // Positions count from the first byte inside the segment. Fixed-width numbers keep the header's own size steady.
+  const cuesFor = first => { let at = first; return node(ID.cues, ...clusters.flatMap(c => { const here = at; at += c.length; return c.key ? [node(0xBB, node(0xB3, uint(c.start)), node(0xB7, node(0xF7, uint(1)), node(0xF1, uint(here, 8))))] : []; })); };
+  const seekFor = where => node(ID.seekHead, ...where.map(([id, pos]) => node(ID.seek, node(ID.seekId, idBytes(id)), node(ID.seekPos, uint(pos, 8)))));
+  const seekLen = seekFor([[ID.info, 0], [ID.tracks, 0], [ID.cues, 0]]).length, cuesLen = cuesFor(0).length;
+  const infoAt = seekLen, tracksAt = infoAt + info.length, cuesAt = tracksAt + tracks.length, firstCluster = cuesAt + cuesLen;   // the index goes before the pictures: players find it at once
+  const body = [seekFor([[ID.info, infoAt], [ID.tracks, tracksAt], [ID.cues, cuesAt]]), info, tracks, cuesFor(firstCluster), ...clusters.flatMap(c => c.bytes)];
+  const head = node(ID.ebml, node(0x4286, uint(1)), node(0x42F7, uint(1)), node(0x42F2, uint(4)), node(0x42F3, uint(8)), node(0x4282, text('webm')), node(0x4287, uint(4)), node(0x4285, uint(2)));
+  return [head, idBytes(ID.segment), vint(body.reduce((n, p) => n + p.length, 0), true), ...body];
+}
+
+const CODECS = [['vp09.00.51.08', 'V_VP9'], ['vp8', 'V_VP8']];
+// Encodes a canvas frame by frame: await add() after each drawing, then finish() for the file.
+// quantizer (0 best, 63 worst) asks for the same picture quality in every frame, so a calm scene makes a small file.
+// A bitrate target gets used up even when little moves (128 MB for 40 s of 4K), so it's only for PCs without the first.
+export async function videoWriter({ canvas, fps, bitrate, quantizer }) {
+  if (!globalThis.VideoEncoder) throw new Error('This browser can\'t make videos. Use the desktop app, or pick GIF.');
+  const { width, height } = canvas; let config, webmCodec;
+  const steady = { codec: CODECS[0][0], width, height, framerate: fps, bitrateMode: 'quantizer', latencyMode: 'quality' };
+  if (quantizer != null && (await VideoEncoder.isConfigSupported(steady).catch(() => null))?.supported) { config = steady; webmCodec = CODECS[0][1]; }
+  else for (const [codec, name] of CODECS) {
+    const c = { codec, width, height, framerate: fps, bitrate, bitrateMode: 'variable', latencyMode: 'quality' };
+    if ((await VideoEncoder.isConfigSupported(c).catch(() => null))?.supported) { config = c; webmCodec = name; break; }
+  }
+  if (!config) throw new Error(`This PC can't encode video at ${width} × ${height}. Pick a smaller size.`);
+  const frames = []; let count = 0, failed = null, color = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); frames.push({ data, key: chunk.type === 'key' }); color ??= meta?.decoderConfig?.colorSpace ?? null; },
+    error: e => { failed = e; } });
+  encoder.configure(config);
+  const every = Math.max(1, Math.round(fps * 2));   // a keyframe every 2 seconds, so seeking lands close
+  return {
+    async add() {
+      if (failed) throw failed;
+      const frame = new VideoFrame(canvas, { timestamp: Math.round(count * 1e6 / fps), duration: Math.round(1e6 / fps), alpha: 'discard' });
+      encoder.encode(frame, { keyFrame: count % every === 0, ...(config === steady ? { vp9: { quantizer } } : {}) }); frame.close(); count++;
+      while (encoder.encodeQueueSize > 6 && !failed) await new Promise(done => { const t = setTimeout(done, 250); encoder.addEventListener('dequeue', () => { clearTimeout(t); done(); }, { once: true }); });
+    },
+    async finish() {
+      await encoder.flush(); encoder.close(); if (failed) throw failed;
+      if (frames.length !== count) throw new Error(`The encoder returned ${frames.length} of ${count} frames.`);
+      return new Blob(writeWebm({ width, height, fps, codec: webmCodec, color, frames }), { type: 'video/webm' });
+    },
+    cancel() { if (encoder.state !== 'closed') encoder.close(); },
+  };
+}

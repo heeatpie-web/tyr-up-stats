@@ -7,7 +7,7 @@ import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta
 
-from . import builds as saved_builds
+from . import builds as saved_builds, points
 from . import gamedata, review, tanks
 from .store import REAL_MATCH
 
@@ -524,6 +524,17 @@ def _match(db, me, match_id, row):
              "players": players, "deaths": deaths}
     me_name = next((p["name"] for p in players if p["me"]), None)
     extra = saved_builds.extra(db, match_id)
+    # Talent points, and the slots the replay left unnamed, for every player.
+    codes = {r["name"]: r["tank"] for r in db.execute("SELECT name, tank FROM match_players WHERE match_id = ?", (match_id,))}
+    tags = {}
+    for r in db.execute("SELECT name, part FROM build_parts WHERE match_id = ? AND kind = 'component'", (match_id,)):
+        tags.setdefault(r["name"], []).append(r["part"])
+    built = (extra.get("telemetry") or {}).get("build") or {}
+    for p in players:
+        p["points"] = points.solve(codes.get(p["name"]), built.get(p["name"]), tags.get(p["name"], []))
+        named = len(p["components"])
+        p["hidden_slots"] = points.SLOTS - named if 0 < named < points.SLOTS and p["name"] != extra.get("recorder") else 0
+    found["hidden_components"] = [label(c, None, "component") for c in points.HIDDEN]
     found["telemetry"] = extra.get("telemetry")  # before the review: the damage totals in it say who hit whom
     found["review"] = review.review(found, me_name)
     mine = (extra.get("loadout") or {}).get("player") == me_name and me_name is not None

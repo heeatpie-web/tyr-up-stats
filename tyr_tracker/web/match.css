@@ -328,3 +328,53 @@ main[data-view="match"] .mv-ashot small { width: 100%; color: var(--dim); font-s
 main[data-view="match"] .mv-hm-wrap { display: grid; gap: 8px; justify-items: start; margin-top: 6px; }
 main[data-view="match"] canvas.mv-hm-canvas { width: 100%; max-width: 640px; height: auto; aspect-ratio: 1; border-radius: 10px; background: #0e1519; }
 @media (max-width: 980px) { main[data-view="match"] .mv-armor-grid { grid-template-columns: 1fr; } }
+
+/* The camera is locked on a tank. */
+main[data-view="match"] .mv-follow { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 5; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--surface), transparent 8%);
+  color: var(--soft); font-size: var(--t2); cursor: pointer; white-space: nowrap; max-width: 80%; overflow: hidden; text-overflow: ellipsis; }
+main[data-view="match"] .mv-follow b { color: var(--ink); }
+main[data-view="match"] .mv-follow[hidden] { display: none; }
+
+/* A tank's card: short on hover (in #tip), the whole story when clicked. */
+#tip.card-tip { padding: 10px 12px; max-width: 270px; }
+#tip.card-tip span { display: inline-block; }
+.mv-tc { display: grid; gap: 7px; width: 240px; }
+.mv-tc-head { display: flex; align-items: center; gap: 8px; }
+.mv-tc-head img { width: 34px; height: 24px; object-fit: contain; flex: none; }
+.mv-tc-who { flex: 1; min-width: 0; display: grid; }
+.mv-tc-who .mv-tc-name { color: var(--ink); font-weight: 650; font-size: var(--t3, 13px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mv-tc-who small, .mv-tc-foot { color: var(--dim); font-size: 11px; }
+.mv-tc-side { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 2px 7px; border-radius: 999px; background: var(--raise); color: var(--soft); flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+.mv-tc-side.enemy { background: color-mix(in srgb, var(--loss), transparent 78%); color: var(--ink); }
+.mv-tc-side.ally, .mv-tc-side.me { background: color-mix(in srgb, var(--win), transparent 78%); color: var(--ink); }
+.mv-tc-hp { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); }
+.mv-tc-hp .mv-hp { flex: 1; height: 7px; border-radius: 4px; background: color-mix(in srgb, var(--ink), transparent 88%); overflow: hidden; }
+.mv-tc-hp .mv-hp i { display: block; height: 100%; background: #4ade80; }
+#tip .mv-tc-hp b { display: inline; margin: 0; } .mv-tc-hp small { color: var(--dim); }
+.mv-chips { display: flex; flex-wrap: wrap; gap: 4px; } .mv-chips:empty { display: none; }
+.mv-chip { font-size: 11px; line-height: 1.3; padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--ink), transparent 91%); color: var(--soft); }
+#tip .mv-chip.good, .mv-chip.good { color: var(--ink); background: color-mix(in srgb, #4ade80, transparent 80%); }
+#tip .mv-chip.bad, .mv-chip.bad { color: var(--ink); background: color-mix(in srgb, #f87171, transparent 76%); }
+#tip .mv-chip.warn, .mv-chip.warn { color: var(--ink); background: color-mix(in srgb, #facc15, transparent 78%); }
+#tip .mv-chip.on, .mv-chip.on { color: var(--ink); background: color-mix(in srgb, #60a5fa, transparent 74%); }
+main[data-view="match"] .mv-popup.tank { width: 330px; max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow-y: auto; scrollbar-width: thin; }
+.mv-popup .mv-chips { margin-top: 7px; }
+.mv-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0 0; } .mv-facts dt { color: var(--dim); } .mv-facts dd { margin: 0; color: var(--ink); }
+.mv-tc-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--hair); }
+.mv-tc-nums div { display: grid; } .mv-tc-nums b { color: var(--ink); font-size: 14px; } .mv-tc-nums small { color: var(--dim); font-size: 11px; }
+.mv-tc-group { margin-top: 10px; } .mv-tc-group > .eyebrow { margin-bottom: 4px; } .mv-tc-group .mv-chips { margin-top: 0; }
+.mv-parts { display: flex; flex-wrap: wrap; gap: 4px; }
+.mv-part { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--hair); color: var(--ink); font-size: 11.5px; }
+.mv-part img, .mv-part .mono-icon { width: 16px; height: 16px; object-fit: contain; font-size: 8px; } .mv-part b { color: var(--accent-ink); } .mv-part.key { border-color: var(--accent); }
+.mv-part.unknown { border-style: dashed; color: var(--soft); }
+.mv-mapwrap:has(.mv-popup.tank:not([hidden])) .mv-follow { left: calc((100% - 338px) / 2); max-width: calc(100% - 350px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mv-facts:empty { display: none; }
+
+/* Wins vs losses */
+.mv-hist { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hair); display: grid; gap: 7px; } .mv-hist[hidden] { display: none; }
+.mv-hist-head { display: grid; gap: 1px; } .mv-hist-head small, .mv-hist-cap { color: var(--dim); font-size: 12px; } .mv-hist-cap { margin-top: 5px; }
+.mv-hist-row { display: grid; grid-template-columns: minmax(110px, 1.1fr) 1.4fr 52px 52px 52px; gap: 8px; align-items: center; font-size: 12.5px; color: var(--soft); } .mv-hist-row .num, .mv-hist-row.head span:nth-child(n+3) { text-align: right; } .mv-hist-row .num:last-child { color: var(--ink); font-weight: 650; } .mv-hist-row.head { font-size: 11px; color: var(--dim); }
+.mv-hist-track { position: relative; height: 12px; } .mv-hist-track::before { content: ''; position: absolute; inset: 5px 0; border-radius: 2px; background: color-mix(in srgb, var(--ink), transparent 88%); }
+.mv-hist-track i { position: absolute; top: 1px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--c); } .mv-hist-track i.now { width: 4px; margin-left: -2px; top: -1px; height: 14px; border-radius: 2px; } .mv-hist-track i[hidden] { display: none; }
+.mv-hist-line { position: relative; height: 46px; border-radius: 6px; background: color-mix(in srgb, var(--ink), transparent 95%); cursor: pointer; overflow: hidden; } .mv-hist-line::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--hair); }
+.mv-hist-line i { position: absolute; background: var(--c); height: var(--h); border-right: 1px solid var(--surface); } .mv-hist-line i.up { bottom: 50%; } .mv-hist-line i.down { top: 50%; } .mv-hist-line i.none { display: none; } .mv-hist-line b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); z-index: 1; }

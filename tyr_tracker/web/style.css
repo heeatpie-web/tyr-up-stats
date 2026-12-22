@@ -836,3 +836,10 @@ button.last-row:hover { background: color-mix(in srgb, var(--line), transparent 
 .armor-vs { min-width: 0; }
 .last-row .chip-result { justify-self: start; white-space: nowrap; }
 .dot-picked { fill: none; stroke: var(--ink); stroke-width: 2; }
+
+/* Other people's replays (guest.js): the list, reading progress, and dropping a file. */
+.guest-busy { color: var(--accent-ink); font-size: 13px; margin: 6px 0; }
+body.dropping::after { content: "Drop a .replay file to watch it"; position: fixed; inset: 12px; z-index: 90; display: grid; place-items: center; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--ground), transparent 18%); color: var(--ink); font-size: 22px; font-weight: 600; }
+.credits { margin: 8px 0 12px; padding: 0; list-style: none; display: grid; gap: 4px; } .credits b { color: var(--ink); }
+.notices pre { max-height: 380px; overflow: auto; margin-top: 8px; padding: 12px; border: 1px solid var(--hair); border-radius: 8px; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; }

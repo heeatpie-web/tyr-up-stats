@@ -77,7 +77,13 @@ export default async function settings() {
       importing(h, app),
       card({ eyebrow: 'About', title: 'About', id: 'set-about' },
         el('p', {}, `Tyr Up Stats ${s.version}. Game data version ${s.game_data ?? 'unknown'}.${state.data?.last_check ? ` Last looked for new matches ${day(state.data.last_check)}.` : ''}`),
-        el('p', {}, 'Your stats stay on this PC. Game data and images belong to Stoke Games and are used under their GameData licence. Stoke Games doesn\'t make or endorse this app.'))))];
+        el('p', {}, 'Your stats stay on this PC.'),
+        el('h3', {}, 'Credits and licences'),
+        el('p', {}, 'Tyr, its map pictures, icons and tank models belong to Stoke Games, Inc. They come from Stoke Games\' public GameData files and are used under the Stoke Games Data and Assets License. This is a fan project: Stoke Games doesn\'t make, sponsor or endorse it.'),
+        el('ul', { class: 'credits' }, [['Replay decoder', 'tyr-replay-tools by legomaster188, with parts of FortniteReplayDecompressor by Shiqan (MIT)'], ['Win rates and popular builds', 'TyrStats, uploaded by its community'], ['Community averages', '938 matches shared by other players (CC0)'],
+          ['Talent points from replays', 'the idea of comparing base with real stats is PoPi\'s'], ['Reading your build from the screen', 'PaddleOCR (Apache 2.0) with ONNX Runtime (MIT)'], ['App', 'Electron and Python']].map(([what, who]) => el('li', {}, el('b', {}, what), ` ${who}`))),
+        el('details', { class: 'notices', ontoggle: e => { const box = e.currentTarget.querySelector('pre'); if (e.currentTarget.open && !box.textContent) fetch('/notices.txt').then(r => r.ok ? r.text() : Promise.reject()).then(t => { box.textContent = t; }).catch(() => { box.textContent = 'Could not open the licences. They are in notices.txt, in the app\'s folder.'; }); } },
+          el('summary', {}, 'Full licence texts'), el('pre', { tabindex: 0, 'aria-label': 'Licence texts' })))))];
 }
 
 // What the HUD reader has done: desktop.get().hud = {reads, last_read_at, last_attempt_at, last_result}.

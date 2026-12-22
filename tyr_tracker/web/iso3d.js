@@ -5,6 +5,7 @@
 // The ground is kept as a picture until the camera moves. Without WebGL a simple painter builds tanks from boxes instead and
 // puts the ground back over a tank that stands behind a hill.
 
+import { buildRelief, light, SIDE, GRID } from './relief.js';
 import { ABILITY_FX, SMOKE_WALL, layoutLabels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { drawBadges, outAt } from './modules.js';
@@ -17,62 +18,36 @@ export const ISO_DEFAULT = { yaw: -38, tilt: 48, zoom: 1, panX: 0, panY: 0, zSca
 const LIGHT = (() => { const l = Math.hypot(0.55, 0.75, 1.0); return [-0.55 / l, -0.75 / l, 1.0 / l]; })();   // from the north-west, above
 const BUBBLE_R = 1400;         // cm. The replay and GameData do not say how big a Repulsor bubble is; this is an estimate.
 
-// Which coarse cells are "raised blocks": ground no tank ever touched that tanks drove right around.
-// A cell group counts only when every cell around it was driven and it is a few cells across, so open ground nobody
-// happened to cross does not become a false pillar. This is an estimate, labelled so in the page.
-export function findBlocks(driven, G) {
-  const seen = new Uint8Array(G * G), blocks = [];
-  for (let start = 0; start < G * G; start++) {
-    if (driven[start] || seen[start]) continue;
-    const comp = [], stack = [start]; seen[start] = 1; let edge = false;
-    while (stack.length) {
-      const c = stack.pop(); comp.push(c);
-      const i = c % G, j = (c - i) / G;
-      if (i === 0 || j === 0 || i === G - 1 || j === G - 1) edge = true;
-      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const a = i + di, b = j + dj; if (a < 0 || b < 0 || a >= G || b >= G) continue;
-        const k = b * G + a; if (!driven[k] && !seen[k]) { seen[k] = 1; stack.push(k); }
-      }
-    }
-    if (edge || comp.length < 3 || comp.length > 16) continue;
-    // Every cell touching the group (including diagonals) must have been driven.
-    let ringDriven = true; const inComp = new Set(comp);
-    for (const c of comp) { const i = c % G, j = (c - i) / G; for (let dj = -1; dj <= 1 && ringDriven; dj++) for (let di = -1; di <= 1; di++) { const k = (j + dj) * G + i + di; if (!inComp.has(k) && !driven[k]) { ringDriven = false; break; } } }
-    if (ringDriven) blocks.push(...comp);
-  }
-  return blocks;
-}
-
 // A cached height grid plus the minimap colours, built once per match.
-export function buildIsoTerrain(elev, fit, image) {
+// tracks: this match's own tank positions, so nothing is raised where one of its tanks drives.
+export function buildIsoTerrain(elev, fit, image, tracks = []) {
   if (!fit) return null;
   const size = fit.size || 80000;
   // The same world square maps.js plot() draws the minimap over: from (-fit.x, -fit.y) * size, `size` wide, +Y down.
   const x0 = -fit.x * size, y0 = -fit.y * size, cellW = size / N;
   const zMin = elev?.z_min ?? 0, zMax = elev?.z_max ?? 10, zMid = (zMin + zMax) * 0.5, zSpan = Math.max(1, zMax - zMin);
-  let tex = null, texImg = null;
+  let tex = null, texImg = null, relief = null;
   if (image?.width) {
     try {
       const c = document.createElement('canvas'); c.width = N + 1; c.height = N + 1;
       const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0, N + 1, N + 1);
-      tex = g.getImageData(0, 0, N + 1, N + 1).data;       // one colour per grid point, for blocks and the no-picture fallback
+      tex = g.getImageData(0, 0, N + 1, N + 1).data;       // one colour per grid point, for the no-picture fallback
       const side = Math.min(2048, image.width), big = document.createElement('canvas'); big.width = side; big.height = side;
       big.getContext('2d').drawImage(image, 0, 0, side, side); texImg = big;
-    } catch { tex = null; texImg = null; }
+      if (elev?.points?.length) {
+        const s = document.createElement('canvas'); s.width = s.height = SIDE; const q = s.getContext('2d', { willReadFrequently: true }); q.imageSmoothingQuality = 'high'; q.drawImage(image, 0, 0, SIDE, SIDE);
+        relief = buildRelief(q.getImageData(0, 0, SIDE, SIDE).data, [...elev.points, ...tracks], { x0, y0, size });
+      }
+    } catch { tex = null; texImg = null; relief = null; }
   }
   const zGrid = new Float32Array((N + 1) * (N + 1)), hasGrid = new Uint8Array((N + 1) * (N + 1));
-  const G = clamp(Math.round(size / 1500), 24, 72), gcell = size / G, drivenC = new Uint8Array(G * G);
-  let blocks = [];
   if (elev?.points?.length) {
     const searchR = Math.max(cellW * 2.4, (elev.cell_cm || 500) * 3.0), searchR2 = searchR * searchR, sigma2 = 2 * (searchR * 0.5) ** 2;
     const bsz = searchR, bn = Math.max(2, Math.ceil(size / bsz) + 2), buckets = Array.from({ length: bn * bn }, () => []);
     for (const [wx, wy, wz] of elev.points) {
       const bx = clamp(Math.floor((wx - x0) / bsz), 0, bn - 1), by = clamp(Math.floor((wy - y0) / bsz), 0, bn - 1);
       buckets[by * bn + bx].push(wx, wy, wz);
-      const qi = Math.floor((wx - x0) / gcell), qj = Math.floor((wy - y0) / gcell);
-      if (qi >= 0 && qi < G && qj >= 0 && qj < G) drivenC[qj * G + qi] = 1;
     }
-    blocks = findBlocks(drivenC, G);
     for (let j = 0; j <= N; j++) {
       const wy = y0 + j * cellW, by0 = Math.max(0, Math.floor((wy - y0 - searchR) / bsz)), by1 = Math.min(bn - 1, Math.floor((wy - y0 + searchR) / bsz));
       for (let i = 0; i <= N; i++) {
@@ -115,7 +90,7 @@ export function buildIsoTerrain(elev, fit, image) {
     const a = zGrid[j * (N + 1) + i], b = zGrid[j * (N + 1) + i + 1], c = zGrid[(j + 1) * (N + 1) + i], d = zGrid[(j + 1) * (N + 1) + i + 1];
     return lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
   };
-  return { x0, y0, size, cellW, zMin, zMax, zMid, zSpan, zGrid, hasGrid, blocks, G, gcell, tex, texImg, sampleZ, lit: null };
+  return { x0, y0, size, cellW, zMin, zMax, zMid, zSpan, zGrid, hasGrid, tex, texImg, relief, sampleZ, lits: [null, null] };
 }
 
 const rgbCache = new Map();
@@ -143,10 +118,10 @@ function cellShade(terrain, zScale, i, j) {
   return { lit, known, ex, zAvg };
 }
 // The minimap with smooth bilinearly-interpolated height tint and sun lighting baked in (no blocky cell seams!).
-function litTexture(terrain, zScale) {
+function litTexture(terrain, zScale, raised) {
   if (!terrain.texImg) return null;
-  if (terrain.lit?.zScale === zScale) return terrain.lit.canvas;
-  const side = terrain.texImg.width, c = terrain.lit?.canvas ?? document.createElement('canvas'); c.width = c.height = side;
+  const slot = raised ? 1 : 0, had = terrain.lits[slot]; if (had?.zScale === zScale) return had.canvas;
+  const side = terrain.texImg.width, c = had?.canvas ?? document.createElement('canvas'); c.width = c.height = side;
   const q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(terrain.texImg, 0, 0);
   // Precompute per-vertex shade (N+1 x N+1) and draw a smooth overlay at low resolution upscaled cleanly.
   const W1 = N + 1, { zGrid, hasGrid, zMin, zSpan, cellW } = terrain;
@@ -194,7 +169,11 @@ function litTexture(terrain, zScale) {
   q.globalAlpha = 0.55;
   q.drawImage(lv, 0, 0, side, side);
   q.restore();
-  terrain.lit = { zScale, canvas: c };
+  if (raised) {   // the light and shadow of the rocks and buildings
+    const layer = document.createElement('canvas'); layer.width = layer.height = SIDE;
+    layer.getContext('2d').putImageData(new ImageData(light(terrain.relief.h, terrain.relief.px, LIGHT, zScale), SIDE, SIDE), 0, 0); q.imageSmoothingQuality = 'high'; q.drawImage(layer, 0, 0, side, side);
+  }
+  terrain.lits[slot] = { zScale, canvas: c };
   return c;
 }
 
@@ -214,53 +193,55 @@ function makeView(terrain, cam, w, h) {
   return { proj, cosY, sinY, sinT, cosT, baseScale, zScale, zExag, cxW, cyW, zMid, scene: ratio => ({ w, h, ratio, rows, scale: baseScale, ox, oy, reach: size * 1.6 }) };
 }
 
+// The pan that puts a place on the map in the middle of the picture, for a camera that follows a tank.
+export function panTo(terrain, cam, w, h, x, y) {
+  const [sx, sy] = makeView(terrain, { ...cam, panX: 0, panY: 0 }, w, h).proj(x, y, terrain.sampleZ(x, y));
+  return { panX: w / 2 - sx, panY: h / 2 - sy };
+}
+
+// Where a place on the ground lands on a w x h picture, for a camera.
+export function placeOn(terrain, cam, w, h) { const V = makeView(terrain, cam, w, h); return (x, y) => V.proj(x, y, terrain.sampleZ(x, y)); }
+
 const baseCache = new WeakMap();   // target canvas -> its cached ground
-function groundFor(g, terrain, V, cam, w, h, ratio, fast, showBlocks, gl) {
-  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${showBlocks ? 1 : 0}|${fast ? 1 : 0}${gl ? 'g' : ''}`;
+function groundFor(g, terrain, V, cam, w, h, ratio, fast, raised, gl) {
+  const key = fast => `${w}x${h}@${ratio}|${(cam.yaw ?? ISO_DEFAULT.yaw).toFixed(2)}|${(cam.tilt ?? ISO_DEFAULT.tilt).toFixed(2)}|${(cam.zoom ?? 1).toFixed(3)}|${Math.round(cam.panX ?? 0)}|${Math.round(cam.panY ?? 0)}|${V.zScale}|${raised ? 1 : 0}|${fast ? 1 : 0}${gl ? 'g' : ''}`;
   const have = baseCache.get(g.canvas);
   if (have && have.terrain === terrain && (have.key === key(fast) || (fast && have.key === key(false)))) return have.base;
-  const base = gl ? glGround(gl, terrain, V, w, h, ratio, showBlocks, have?.base.canvas) : buildGround(terrain, V, w, h, ratio, fast, showBlocks);
+  const base = gl ? glGround(gl, terrain, V, w, h, ratio, raised, have?.base.canvas) : buildGround(terrain, V, w, h, ratio, fast, raised);
   baseCache.set(g.canvas, { terrain, key: key(fast), base });
   return base;
 }
 
-// The ground as geometry for the graphics card: the height grid, a dark skirt round the edge, and the raised blocks.
-const blockHeight = terrain => clamp(terrain.zSpan * 0.1, 2.5, 5);
-function groundMesh(terrain, showBlocks) {
-  const { x0, y0, cellW, zGrid, zMin, blocks, G, gcell, tex, sampleZ } = terrain, W1 = N + 1, pos = [], uv = [], col = [], index = [];
+// The ground as geometry for the graphics card: the height grid and a dark skirt round the edge.
+// Rocks and buildings (relief.js) need a finer grid than the hills do.
+function groundMesh(terrain, raised) {
+  const { x0, y0, size, zGrid, zMin, relief, sampleZ } = terrain, M = raised ? GRID : N, M1 = M + 1, cell = size / M, pos = [], uv = [], col = [], index = [];
   const vert = (x, y, z, u = 0, v = 0, c = null) => { pos.push(x, y, z); uv.push(u, v); if (c) col.push(c[0], c[1], c[2], 255); else col.push(0, 0, 0, 0); return pos.length / 3 - 1; };
   const quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
-  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) vert(x0 + i * cellW, y0 + j * cellW, zGrid[j * W1 + i], i / N, j / N);
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = j * W1 + i; quad(q, q + 1, q + W1 + 1, q + W1); }
-  const floorZ = zMin - 6, wall = (i0, j0, i1, j1, c) => quad(...[[i0, j0, 0], [i1, j1, 0], [i1, j1, 1], [i0, j0, 1]].map(([i, j, low]) => vert(x0 + i * cellW, y0 + j * cellW, low ? floorZ : zGrid[j * W1 + i], 0, 0, c)));
-  for (let k = 0; k < N; k++) { wall(k, 0, k + 1, 0, [14, 23, 28]); wall(k, N, k + 1, N, [14, 23, 28]); wall(0, k, 0, k + 1, [10, 18, 22]); wall(N, k, N, k + 1, [10, 18, 22]); }
-  if (showBlocks) for (const c of blocks) {
-    const ci = c % G, cj = (c - ci) / G, xa = x0 + ci * gcell, ya = y0 + cj * gcell, xb = xa + gcell, yb = ya + gcell, z = sampleZ((xa + xb) / 2, (ya + yb) / 2), top = z + blockHeight(terrain);
-    const ti = (Math.round((cj + 0.5) * gcell / cellW) * W1 + Math.round((ci + 0.5) * gcell / cellW)) * 4, tc = tex ? [tex[ti], tex[ti + 1], tex[ti + 2]] : [90, 104, 112], lit = f => tc.map(v => clamp(Math.round(v * f), 0, 255));
-    const cs = [[xa, ya], [xb, ya], [xb, yb], [xa, yb]];
-    [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([nx, ny], k) => { const a = cs[k], b = cs[(k + 1) % 4], f = lit(clamp(0.5 + 0.7 * (nx * LIGHT[0] + ny * LIGHT[1]), 0.28, 0.9) * 0.78); quad(vert(a[0], a[1], z - 1, 0, 0, f), vert(b[0], b[1], z - 1, 0, 0, f), vert(b[0], b[1], top, 0, 0, f), vert(a[0], a[1], top, 0, 0, f)); });
-    quad(...cs.map(([x, y]) => vert(x, y, top, 0, 0, lit(1.05))));
-  }
-  return { pos: new Float32Array(pos), uv: new Float32Array(uv), col: new Uint8Array(col), index: new Uint16Array(index) };
+  for (let j = 0; j <= M; j++) for (let i = 0; i <= M; i++) { const x = x0 + i * cell, y = y0 + j * cell; vert(x, y, raised ? sampleZ(x, y) + relief.at(i / M, j / M) : zGrid[j * M1 + i], i / M, j / M); }
+  for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) { const q = j * M1 + i; quad(q, q + 1, q + M1 + 1, q + M1); }
+  const floorZ = zMin - 6, wall = (i0, j0, i1, j1, c) => quad(...[[i0, j0, 0], [i1, j1, 0], [i1, j1, 1], [i0, j0, 1]].map(([i, j, low]) => vert(x0 + i * cell, y0 + j * cell, low ? floorZ : pos[(j * M1 + i) * 3 + 2], 0, 0, c)));
+  for (let k = 0; k < M; k++) { wall(k, 0, k + 1, 0, [14, 23, 28]); wall(k, M, k + 1, M, [14, 23, 28]); wall(0, k, 0, k + 1, [10, 18, 22]); wall(M, k, M, k + 1, [10, 18, 22]); }
+  return { pos: new Float32Array(pos), uv: new Float32Array(uv), col: new Uint8Array(col), index: new Uint32Array(index) };
 }
-const groundPart = (terrain, V, showBlocks, extra) => {
-  const keys = terrain.glKeys ??= [{}, {}], b = showBlocks ? 1 : 0;
-  return { key: keys[b], build: () => groundMesh(terrain, showBlocks), texture: litTexture(terrain, V.zScale), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], ...extra };
+const groundPart = (terrain, V, raised, extra) => {
+  const keys = terrain.glKeys ??= [{}, {}], b = raised ? 1 : 0;
+  return { key: keys[b], build: () => groundMesh(terrain, raised), texture: litTexture(terrain, V.zScale, raised), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], ...extra };
 };
 function backdrop(g, w, h) {
   const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75); bg.addColorStop(0, '#16222b'); bg.addColorStop(1, '#0a1013'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
 }
-function glGround(gl, terrain, V, w, h, ratio, showBlocks, reuse) {
+function glGround(gl, terrain, V, w, h, ratio, raised, reuse) {
   const cv = reuse ?? document.createElement('canvas'), W = Math.max(1, Math.round(w * ratio)), H = Math.max(1, Math.round(h * ratio));
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   const g = cv.getContext('2d', { alpha: false }); g.setTransform(ratio, 0, 0, ratio, 0, 0); backdrop(g, w, h);
-  gl.begin(V.scene(ratio)); gl.ground(groundPart(terrain, V, showBlocks)); g.drawImage(gl.canvas, 0, 0, w, h);
+  gl.begin(V.scene(ratio)); gl.ground(groundPart(terrain, V, raised)); g.drawImage(gl.canvas, 0, 0, w, h);
   return { canvas: cv };
 }
 
-function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
-  const { x0, y0, cellW, zMin, zGrid, blocks: rawBlocks, G, gcell, tex, texImg, sampleZ } = terrain, { proj, sinY, cosY, cxW, cyW, zScale } = V, W1 = N + 1;
-  const blocks = showBlocks ? rawBlocks : [];
+// Without a graphics card the coarse grid stays: rocks get their light and shadow, not their height.
+function buildGround(terrain, V, w, h, ratio, fast, raised) {
+  const { x0, y0, cellW, zMin, zGrid, texImg } = terrain, { proj, sinY, cosY, zScale } = V, W1 = N + 1;
   const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * ratio)); cv.height = Math.max(1, Math.round(h * ratio));
   const g = cv.getContext('2d'); g.setTransform(ratio, 0, 0, ratio, 0, 0);
   backdrop(g, w, h);
@@ -277,11 +258,9 @@ function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
   for (let i = 0; i < N; i++) skirt(x0 + i * cellW, y0 + frontJ * cellW, x0 + (i + 1) * cellW, y0 + frontJ * cellW, zGrid[frontJ * W1 + i], zGrid[frontJ * W1 + i + 1], '#0e171c');
   for (let j = 0; j < N; j++) skirt(x0 + frontI * cellW, y0 + j * cellW, x0 + frontI * cellW, y0 + (j + 1) * cellW, zGrid[j * W1 + frontI], zGrid[(j + 1) * W1 + frontI], '#0a1216');
 
-  // One list, sorted back to front: terrain quads (2 x 2 cells while the camera is moving) and raised blocks.
-  const step = fast ? 2 : 1, lit = litTexture(terrain, zScale), items = [], blockPts = [];
-  for (let j = 0; j < N; j += step) for (let i = 0; i < N; i += step) { const i0 = j * W1 + i, s = step; items.push([(vz[i0] + vz[i0 + s] + vz[i0 + s * W1 + s] + vz[i0 + s * W1]) * 0.25, 0, i, j]); }
-  const blockH = blockHeight(terrain);
-  blocks.forEach((c, n) => { const ci = c % G, cj = (c - ci) / G, wx = x0 + (ci + 0.5) * gcell, wy = y0 + (cj + 0.5) * gcell; items.push([(wx - cxW) * sinY + (wy - cyW) * cosY + gcell * 0.5, 1, ci, cj, n]); });
+  // One list, sorted back to front: terrain quads (2 x 2 cells while the camera is moving).
+  const step = fast ? 2 : 1, lit = litTexture(terrain, zScale, raised), items = [];
+  for (let j = 0; j < N; j += step) for (let i = 0; i < N; i += step) { const i0 = j * W1 + i, s = step; items.push([(vz[i0] + vz[i0 + s] + vz[i0 + s * W1 + s] + vz[i0 + s * W1]) * 0.25, i, j]); }
   items.sort((a, b) => a[0] - b[0]);
 
   // Draw an exact affine-mapped triangle from texture space (u,v) -> screen space, with safe determinant guard so steep slopes never tear or streak!
@@ -322,20 +301,7 @@ function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
     g.fillStyle = `rgb(${clamp(Math.round(ex[0] * l), 0, 255)},${clamp(Math.round(ex[1] * l), 0, 255)},${clamp(Math.round(ex[2] * l), 0, 255)})`;
     g.strokeStyle = g.fillStyle; g.lineWidth = 0.6; g.beginPath(); g.moveTo(vx[i0], vy[i0]); g.lineTo(vx[i1], vy[i1]); g.lineTo(vx[i2], vy[i2]); g.lineTo(vx[i3], vy[i3]); g.closePath(); g.fill(); g.stroke();
   };
-  const drawBlock = (ci, cj, n) => {
-    const wxA = x0 + ci * gcell, wxB = wxA + gcell, wyA = y0 + cj * gcell, wyB = wyA + gcell, base = sampleZ(wxA + gcell / 2, wyA + gcell / 2);
-    const cs = [[wxA, wyA], [wxB, wyA], [wxB, wyB], [wxA, wyB]], bot = cs.map(([x, y]) => proj(x, y, base)), top = cs.map(([x, y]) => proj(x, y, base + blockH));
-    blockPts[n] = [...bot, ...top];
-    const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]].map(([nx, ny], k) => ({ k, n: (k + 1) % 4, f: 0.5 + 0.5 * (nx * LIGHT[0] + ny * LIGHT[1]) * 1.4, d: (bot[k][2] + bot[(k + 1) % 4][2]) / 2 })).sort((a, b) => a.d - b.d);
-    const ti = (Math.round((cj + 0.5) * gcell / cellW) * W1 + Math.round((ci + 0.5) * gcell / cellW)) * 4, tc = tex ? [tex[ti], tex[ti + 1], tex[ti + 2]] : [90, 104, 112];
-    for (const s of sides) {
-      const f = clamp(s.f, 0.28, 0.9) * 0.78; g.fillStyle = `rgb(${Math.round(tc[0] * f)},${Math.round(tc[1] * f)},${Math.round(tc[2] * f)})`;
-      g.beginPath(); g.moveTo(bot[s.k][0], bot[s.k][1]); g.lineTo(bot[s.n][0], bot[s.n][1]); g.lineTo(top[s.n][0], top[s.n][1]); g.lineTo(top[s.k][0], top[s.k][1]); g.closePath(); g.fill();
-    }
-    g.fillStyle = `rgb(${Math.min(255, Math.round(tc[0] * 1.05))},${Math.min(255, Math.round(tc[1] * 1.05))},${Math.min(255, Math.round(tc[2] * 1.05))})`; g.beginPath(); g.moveTo(top[0][0], top[0][1]); for (let k = 1; k < 4; k++) g.lineTo(top[k][0], top[k][1]); g.closePath(); g.fill();
-    g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 0.6; g.stroke();
-  };
-  for (const it of items) { if (it[1] === 0) drawQuad(it[2], it[3]); else drawBlock(it[2], it[3], it[4]); }
+  for (const it of items) drawQuad(it[1], it[2]);
 
   // Per full-resolution quad: depth, mean height and screen box, so a tank can find the ground that stands in front of it.
   const qd = new Float32Array(N * N), qz = new Float32Array(N * N), qb = new Float32Array(N * N * 4);
@@ -345,22 +311,8 @@ function buildGround(terrain, V, w, h, ratio, fast, showBlocks = false) {
     qb[q * 4] = Math.min(vx[i0], vx[i1], vx[i2], vx[i3]); qb[q * 4 + 1] = Math.min(vy[i0], vy[i1], vy[i2], vy[i3]);
     qb[q * 4 + 2] = Math.max(vx[i0], vx[i1], vx[i2], vx[i3]); qb[q * 4 + 3] = Math.max(vy[i0], vy[i1], vy[i2], vy[i3]);
   }
-  const blockInfo = blocks.map((c, n) => {
-    const pts = blockPts[n] ?? [], ci = c % G, cj = (c - ci) / G, wx = x0 + (ci + 0.5) * gcell, wy = y0 + (cj + 0.5) * gcell;
-    return { depth: (wx - cxW) * sinY + (wy - cyW) * cosY + gcell * 0.5, hull: hullOf(pts), box: [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))] };
-  });
-  return { canvas: cv, vx, vy, qd, qz, qb, blockInfo };
+  return { canvas: cv, vx, vy, qd, qz, qb };
 }
-// Convex hull of a few screen points (a block's silhouette).
-function hullOf(pts) {
-  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  if (p.length < 3) return p;
-  const lo = [], up = [];
-  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
-  for (const q of [...p].reverse()) { while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
-  return lo.slice(0, -1).concat(up.slice(0, -1));
-}
-
 // ---------- Tank proportions, in metres with +x forward: measured from the game's own model files (GameData models). ----------
 // L0/L1 hull rear and front, W half width over the tracks, H hull top, tx turret centre (forward), tl/tw turret half length and
 // half width, th turret top, gl muzzle distance from the turret centre, gy muzzle height. Six models (Fortis, Arbalest, Maul,
@@ -418,7 +370,7 @@ function bodyOutline(sh, f) {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null, full = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -427,8 +379,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   }
   const { sampleZ, cellW } = terrain, up3 = zm => (zm - terrain.zMid) * V.zExag;
   const V = makeView(terrain, cam, w, h), { proj, sinT, baseScale, zScale, zExag } = V;
-  const gl = renderer('replay'), effRatio = Math.min(ratio, 2);
-  const ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting && !gl, !!view.isoBlocks, gl);
+  const gl = renderer('replay'), effRatio = full ? ratio : Math.min(ratio, 2);   // a video frame gets every pixel it asked for
+  const raised = !!view.relief && !!terrain.relief, ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting && !gl, raised, gl);
   g.drawImage(ground.canvas, 0, 0, ground.canvas.width, ground.canvas.height, 0, 0, w, h);
   const byName = new Map(P.map(p => [p.name, p]));
 
@@ -440,21 +392,21 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const occlude = (cx, cy, R, depth, groundM) => {
     const x0 = Math.max(0, cx - R), y0 = Math.max(0, cy - R), x1 = Math.min(w, cx + R), y1 = Math.min(h, cy + R);
     if (x1 <= x0 || y1 <= y0) return;
-    const { vx, vy, qd, qz, qb, blockInfo } = ground, W1 = N + 1, polys = [];
+    const { vx, vy, qd, qz, qb } = ground, W1 = N + 1, polys = [];
     for (let q = 0; q < N * N; q++) {
       if (qd[q] <= depth || qz[q] < groundM + 1.2) continue;
       if (qb[q * 4] > x1 || qb[q * 4 + 2] < x0 || qb[q * 4 + 1] > y1 || qb[q * 4 + 3] < y0) continue;
       const i = q % N, j = (q - i) / N, i0 = j * W1 + i; polys.push([i0, i0 + 1, i0 + W1 + 1, i0 + W1]);
     }
-    const near = blockInfo.filter(b => b.depth > depth && b.box[0] < x1 && b.box[2] > x0 && b.box[1] < y1 && b.box[3] > y0);
-    if (!polys.length && !near.length) return;
+
+    if (!polys.length) return;
     const blit = () => { g.drawImage(ground.canvas, x0 * effRatio, y0 * effRatio, (x1 - x0) * effRatio, (y1 - y0) * effRatio, x0, y0, x1 - x0, y1 - y0); };
     if (polys.length) {
       g.save(); g.beginPath();
       for (const [a, b, c, d] of polys) { g.moveTo(vx[a], vy[a]); g.lineTo(vx[b], vy[b]); g.lineTo(vx[c], vy[c]); g.lineTo(vx[d], vy[d]); g.closePath(); }
       g.clip(); blit(); g.restore();
     }
-    for (const b of near) { g.save(); g.beginPath(); b.hull.forEach((p, n) => n ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.clip(); blit(); g.restore(); }
+
   };
 
   // A prism from a local outline (forward, right) turned by `rad`, between two heights. Faces are lit by their direction.
@@ -492,7 +444,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const gz = sampleZ(here.x, here.y), air = jet && ori?.z != null && ori.z > gz + 1.5, tz = air ? ori.z : gz;
     // One scale for every tank, so they keep their real sizes next to each other. Zoomed in it is 1: true to the map. Zoomed
     // out a tank would be a few pixels long, so all of them are drawn larger, by the same amount.
-    const k = clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, Hm = m => m * k / zScale;
+    const k = view.trueSize ? 1 : clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, Hm = m => m * k / zScale;
     const hull = ((ori?.hull ?? 0) * Math.PI) / 180, hc = Math.cos(hull), hs = Math.sin(hull);
     const alpha = cloakOf(p, wreck) * (here.held ? 0.55 : 1);
     const gp = proj(here.x, here.y, gz), tp = proj(here.x, here.y, tz), reach = Math.max(sh.L1, -sh.L0) * f, footR = reach * baseScale;
@@ -584,7 +536,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   function glTank(tk) {
     const { p, here, ori, wreck } = tk, mesh = meshes?.get(p.code) ?? meshes?.get(p.tank); if (!mesh) return;
     const jetWin = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null; if (jetWin && t >= jetWin.tForm) return;   // the plane form has no armor model
-    const sh = shapeOf(p.code, p.tclass, silhouettes), k = clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, hull = (ori?.hull ?? 0) * Math.PI / 180, d = 300 * k;
+    const sh = shapeOf(p.code, p.tclass, silhouettes), k = view.trueSize ? 1 : clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, hull = (ori?.hull ?? 0) * Math.PI / 180, d = 300 * k;
     const slope = [(sampleZ(here.x + d, here.y) - sampleZ(here.x - d, here.y)) * zExag / (2 * d), (sampleZ(here.x, here.y + d) - sampleZ(here.x, here.y - d)) * zExag / (2 * d)].map(v => clamp(v, -0.8, 0.8));
     const turret = wreck ? ((ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40) * Math.PI / 180 : (ori?.turret ?? ori?.hull ?? 0) * Math.PI / 180;
     const rw = !wreck && windowAt(p.wins, t, 'raise'), lift = wreck ? [0, sh.W * 0.22, -0.2] : [0, 0, rw ? 1.1 * clamp((t - rw.t0) / 1.2, 0, 1) : 0], pivot = mesh.pivot ? [mesh.pivot[1], mesh.pivot[0], mesh.pivot[2]] : [sh.tx, 0, sh.H];
@@ -660,7 +612,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const smokes = [];
   for (const tk of things) drawTank(tk, 'under');
   if (gl) {
-    gl.begin(V.scene(effRatio)); gl.ground(groundPart(terrain, V, !!view.isoBlocks, { depthOnly: true, bias: 250 }));
+    gl.begin(V.scene(effRatio)); gl.ground(groundPart(terrain, V, raised, { depthOnly: true, bias: 250 }));
     for (const tk of things) glTank(tk);
     for (const q of [...walls].sort((a, b) => proj(a.a.x, a.a.y, a.z)[2] - proj(b.a.x, b.a.y, b.z)[2])) {
       const [e0, e1] = q.ends, foot = [(e0[0] + e1[0]) / 2 - V.cxW, (e0[1] + e1[1]) / 2 - V.cyW, (up3(e0[2]) + up3(e1[2])) / 2], along = [e1[0] - e0[0], e1[1] - e0[1], up3(e1[2]) - up3(e0[2])];
@@ -798,7 +750,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x, o.y + 14, 8, t);
     if (view.labels === 'none') continue;
     const win = view.abilities ? windowAt(o.p.wins, t, null, 0) : null, tag = win && ABILITY_FX[win.kind] ? ` · ${ABILITY_FX[win.kind].short}` : '';
-    const text = (view.labels === 'player' ? (o.p.me ? 'You' : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;
+    const text = (view.labels === 'player' ? (o.p.me ? view.you : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;
     items.push({ id: texts.length, x: o.x - tw / 2 - 3, y: o.y - 17, w: tw + 6, h: 14, pri: o.p.me ? 1e6 : o.p.name === focus ? 9e5 : o.y });
     texts.push({ o, text, tw, win });
   }
