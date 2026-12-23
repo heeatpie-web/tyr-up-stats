@@ -30,6 +30,10 @@ def _resolve(tank):
     return None
 
 
+# The parts of a tank that can be knocked out, as GameData names them. A triangle's `spot` is its place here plus one, 0 for none.
+SPOTS = ["track", "turret", "gun", "engine", "fire", "ability", "bonus"]
+
+
 def model(tank):
     """{code, name, cls, pos: [x,y,z cm ints...], tri: [a,b,c...], thick: [...], part: [0|1|2...], absorb: [0|1...]} or None."""
     code = _resolve(tank)
@@ -93,6 +97,8 @@ def _build(code, blob, armor):
     th = armor.get("triangles") or []
     is_absorb = armor.get("isAbsorb") or []
     is_module = armor.get("isModule") or []
+    ids, named = armor.get("moduleIds") or [], armor.get("modules") or {}
+    spot = []
 
     all_pos = []
     tri = []
@@ -140,13 +146,15 @@ def _build(code, blob, armor):
                 part.append(p)
                 thick.append(th[gt][0] if gt < len(th) else 0)
                 absorb.append(1 if (gt < len(is_absorb) and is_absorb[gt]) else (2 if (gt < len(is_module) and is_module[gt]) else 0))
+                kind_of = (named.get(str(ids[gt])) or {}).get("moduleType") if gt < len(ids) and ids[gt] else None
+                spot.append(SPOTS.index(kind_of) + 1 if kind_of in SPOTS else 0)
                 tri += [vbase + a, vbase + b, vbase + c]
             tri_offset += tri_n
 
     if not all_pos or not tri:
         return None
     flat = [round(v * 100) for p in all_pos for v in p]
-    return {"pos": flat, "tri": tri, "thick": thick, "part": part, "absorb": absorb,
+    return {"pos": flat, "tri": tri, "thick": thick, "part": part, "absorb": absorb, "spot": spot,
             "pivot": _joint(j, blob, binstart, "jnt_turret"), "gun": _gun(code, j)}
 
 

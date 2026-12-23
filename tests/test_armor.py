@@ -5,7 +5,7 @@ import struct
 import unittest
 from datetime import datetime, timezone
 
-from tyr_tracker import armormodel, shots, store
+from tyr_tracker import gamedata, armormodel, shots, store
 
 
 def _shot(outcome, target_tank, part, zone, *, me_target=False, me_fired=False, by_tank="Maul", ammo="Standard",
@@ -59,6 +59,15 @@ class Deployed(unittest.TestCase):
             out = [c for c in corners if not inside(sil["hull"], *c)]
             self.assertLess(len(out), 0.03 * len(corners) + 1, code)
             self.assertLess(len(sil["hull"]), 60, code)
+
+    def test_the_parts_that_can_be_knocked_out_are_marked(self):
+        for code in gamedata.catalog()["tanks"]:
+            m = armormodel.model(code)
+            if not m:
+                continue
+            self.assertEqual(len(m["spot"]), len(m["thick"]), code)
+            self.assertTrue(any(m["spot"]), code)
+            self.assertLessEqual(max(m["spot"]), len(armormodel.SPOTS), code)
 
     def test_every_tank_has_its_barrel(self):
         if not armormodel.model("Slow"):
@@ -115,9 +124,17 @@ class ArmorRouteTests(unittest.TestCase):
                 {"t": 12.0, "end": 12.5, "x0": 0.0, "y0": 0.0, "z0": 200.0, "x1": 3000.0, "y1": 0.0, "z1": 150.0, "by": "Me", "ammo": "Standard", "blocked": True},
             ]
             ori = {"Me": [[float(t), 0.0, 0.0, 0.0, 0.0] for t in range(0, 30)], "Foe": [[float(t), 180.0, 180.0, 0.0, 0.0] for t in range(0, 30)]}
-            s.db.execute("INSERT INTO match_extra VALUES (?,?)", ("m1", json.dumps({"telemetry": {"shots": shots_list, "orientations": ori}})))
+            # My track breaks with no shell near; the foe's engine just as my second shell gets through.
+            shots_list.append({"t": 20.0, "end": 20.5, "x0": 0.0, "y0": 0.0, "z0": 200.0, "x1": 3000.0, "y1": 0.0, "z1": 150.0, "by": "Me", "ammo": "Standard"})
+            s.db.execute("UPDATE timelines SET health='[[0, 1000], [20.55, 900]]' WHERE name='Foe'")
+            cues = {"players": ["Me", "Foe"], "tags": ["Module.Track.Destruct", "Module.Engine.Destruct", "Vehicle.Fire"], "ev": [[5.0, 0, 0], [20.6, 1, 1], [20.6, 1, 2]]}
+            s.db.execute("INSERT INTO match_extra VALUES (?,?)", ("m1", json.dumps({"telemetry": {"shots": shots_list, "orientations": ori, "cue_log": cues}})))
         out = shots.armor_summary(s.db, "me1")
         self.assertEqual(out["matches"], 1)
+        mine, theirs = out["perspectives"]["taken"]["Helio"]["crits"], out["perspectives"]["fired"]["Maul"]["crits"]
+        self.assertEqual((mine["n"], mine["lives"], mine["broke"], mine["kinds"][0]["kind"], mine["by"]), (1, 1, 0, "track", []))
+        self.assertIsNone(mine["kinds"][0]["others"])   # nobody else drove it
+        self.assertEqual((theirs["n"], theirs["landed"], theirs["broke"], theirs["kinds"][0]["kind"]), (1, 2, 1, "engine"))
         taken, fired, everyone = (out["perspectives"][k] for k in ("taken", "fired", "all"))
         self.assertEqual(list(taken), ["Helio"])
         self.assertEqual(list(fired), ["Maul"])
@@ -125,7 +142,7 @@ class ArmorRouteTests(unittest.TestCase):
         self.assertEqual(taken["Helio"]["bounces"], 1)
         self.assertEqual(taken["Helio"]["cells"][0]["zone"], "Front")
         self.assertEqual(fired["Maul"]["cells"][0]["zone"], "Front")
-        self.assertEqual(fired["Maul"]["n"], 1)
+        self.assertEqual(fired["Maul"]["n"], 2)
 
     def test_filters_and_the_win_loss_split(self):
         s = store.Store(":memory:")

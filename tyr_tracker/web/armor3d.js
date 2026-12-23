@@ -115,6 +115,11 @@ function gunShape({ length, r, muzzle }) {
   const L = length / 100, a = r / 100, b = muzzle / 100, collar = Math.min(0.5, L * 0.16), brake = Math.min(0.7, L * 0.14);
   return [[0, 0], [0, a * 1.55], [collar, a * 1.55], [collar + 0.05, a * 1.1], [L - brake, a], [L - brake + 0.02, b], [L, b], [L, b * 0.55], [L - 0.12, 0]];
 }
+// The parts that can be knocked out, in the order the server numbers them (armormodel.SPOTS).
+export const SPOTS = [
+  ['track', 'Track', [250, 204, 21]], ['turret', 'Turret', [96, 165, 250]], ['gun', 'Gun', [45, 212, 191]], ['engine', 'Engine', [249, 115, 22]],
+  ['fire', 'Fire', [239, 68, 68]], ['ability', 'Ability module', [192, 132, 252]], ['bonus', 'Bonus spot', [244, 244, 245]],
+];
 function prepare(m) {
   const n = m.pos.length / 3, P = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -148,7 +153,7 @@ function prepare(m) {
     const key = `${PARTS[m.part[t]]}|${ZONES[zone[t]]}`;
     (groups.get(key) ?? groups.set(key, []).get(key)).push(t);
   }
-  return { P, C, N, zone, T, tri: m.tri, thick: m.thick, part: m.part, absorb, maxT, R: Math.sqrt(r2), mid, lo, hi, pivot: m.pivot ? [m.pivot[0] / 100, m.pivot[2] / 100, m.pivot[1] / 100] : null,   // forward, right, up: the order the renderer's vertices have
+  return { P, C, N, zone, T, tri: m.tri, thick: m.thick, part: m.part, absorb, spot: m.spot ?? null, maxT, R: Math.sqrt(r2), mid, lo, hi, pivot: m.pivot ? [m.pivot[0] / 100, m.pivot[2] / 100, m.pivot[1] / 100] : null,   // forward, right, up: the order the renderer's vertices have
     gun: m.gun ? { at: [m.gun.at[0] / 100, m.gun.at[2] / 100, m.gun.at[1] / 100], shape: gunShape(m.gun) } : null, groups, name: m.name, code: m.code };
 }
 
@@ -196,6 +201,7 @@ export function firstPlate(M, from, aim, part = null) {
 /**
  * armorTank3d({ tank, cells, dots, mode, tankClass, width, height, label, hilite, numbers, pen, penLabel, yaw, pitch, zoom, tracer, interactive, compact })
  *  mode: 'plate' (true mm colors) | 'imp' | 'hit' | 'bounce' (shade plates by shell counts)
+ *    'crit' (the parts that can be knocked out, each in its own colour)
  *  pen: optional shell penetration in mm (overrides plate shading to red/amber/green pen check)
  *  shotFrom: optional [right, forward, up] toward the shooter: with `pen`, plates are checked at the angle that shell meets them,
  *    plates it can't reach are grey, and the plate it struck is marked
@@ -225,7 +231,7 @@ export function armorTank3d({
   const fallbackModel = boxes(tankClass);
   const accent = { imp: css('--accent', '#60a5fa'), hit: css('--enemy', '#f87171'), bounce: css('--ally', '#4ade80') }[mode] ?? '#60a5fa';
   const ink = css('--ink', '#e5e7eb'), line = css('--line', '#334155');
-  const plateMode = mode === 'plate';
+  const plateMode = mode === 'plate' || mode === 'crit', critMode = mode === 'crit';
 
   let hoverTri = -1, mesh = null;
 
@@ -306,7 +312,8 @@ export function armorTank3d({
     const M = mesh, out = new Uint8Array(M.T * 4), tint = /^#([0-9a-f]{6})$/i.exec(accent), ac = tint ? [16, 8, 0].map(q => parseInt(tint[1], 16) >> q & 255) : [96, 165, 250];
     for (let t = 0; t < M.T; t++) {
       const th = M.thick[t], ab = M.absorb[t] ?? 0; let c;
-      if (activePen()) { const m = meets(t); c = m.reach ? penRgb(m.mm, pen, ab) : [82, 94, 110]; } else c = plateRgb(th, M.maxT, ab);
+      if (critMode) { const s = M.spot?.[t]; c = s ? SPOTS[s - 1][2] : [58, 68, 84]; }
+      else if (activePen()) { const m = meets(t); c = m.reach ? penRgb(m.mm, pen, ab) : [82, 94, 110]; } else c = plateRgb(th, M.maxT, ab);
       const cl = cell.get(`${PARTS[M.part[t]]}|${ZONES[M.zone[t]]}`), v = val(cl);
       if (!plateMode && !activePen() && v) { const a = (0.28 + 0.58 * v / top) * (cl.hits + cl.bounces < 5 ? 0.72 : 1); c = c.map((x, k) => x + (ac[k] - x) * a); }
       out.set([c[0], c[1], c[2], 255], t * 4);
@@ -492,8 +499,9 @@ export function armorTank3d({
       if (pen != null && pen > 0 && th > 0) {
         const m = meets(found); verdict = !m.reach ? ' · faces away from this shot' : `${shotFrom && m.mm !== th ? ` → ${m.mm} mm at this angle` : ''} · ${penVerdict(m.mm, pen).toUpperCase()}`;
       }
+      const part = mesh.spot?.[found] ? ` · ${SPOTS[mesh.spot[found] - 1][1]}` : '';
       const thText = th === 255 ? 'Impervious' : th === 0 ? 'No armor' : `${th} mm${ab === 1 ? ' (spaced)' : ab === 2 ? ' (module)' : ''}`;
-      hoverTip.textContent = `${partName} · ${zName} — ${thText}${verdict}`;
+      hoverTip.textContent = `${partName} · ${zName} — ${thText}${part}${verdict}`;
       hoverTip.style.left = `${Math.min(width - 14, Math.max(6, mx + 12))}px`;
       hoverTip.style.top = `${Math.max(6, my - 24)}px`;
       hoverTip.hidden = false;

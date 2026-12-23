@@ -7,6 +7,7 @@ to 2D positions and blocked RPC timestamps). Never invents missing values.
 import bisect
 import json
 import math
+import re
 import threading
 from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta
@@ -198,6 +199,9 @@ def _dist_cm(sx, sy, sz, tx, ty, tz):
         dz = sz - tz
         return math.sqrt(dx * dx + dy * dy + dz * dz), True
     return math.hypot(dx, dy), False
+
+
+KNOCKED = re.compile(r"Module\.(Track|Turret|Gun|Engine|Fire|Ability)\.Destruct")
 
 
 def classify_match(match):
@@ -565,15 +569,54 @@ def summarize_match(match):
     return out
 
 
+def _knockouts(match, classified, game):
+    """Every part knocked out in one match, as the game reported it: {"game", "lives": {tank: players in it}, "out": [...]}.
+
+    What broke, on whom and when is recorded. Which shell did it isn't, so `by` is the shell that struck
+    that tank within 0.45 s (a bounce can break a track too), and None when there wasn't one (mines, fire, ramming, missiles)."""
+    log = match["telemetry"].get("cue_log")
+    if not log:
+        return None
+    people = {p["name"]: p for p in match["players"]}
+    out = []
+    for t, who, tag in log.get("ev") or ():
+        kind = KNOCKED.fullmatch(log["tags"][tag])
+        p = people.get(log["players"][who]) if who is not None else None
+        if not kind or not p:
+            continue
+        near = min((s for s in classified if s["outcome"] in ("hit", "deflect") and s["target"] == p["name"] and abs(s["end"] - t) <= 0.45), key=lambda s: abs(s["end"] - t), default=None)
+        out.append({"kind": kind[1].lower(), "t": t, "tank": p["tank"], "me": p["me"], "by": near["by_tank"] if near else None, "me_fired": bool(near and near["me_fired"]), "shell": id(near) if near else None})
+    return {"game": game, "lives": Counter(p["tank"] for p in match["players"]), "mine": next((p["tank"] for p in match["players"] if p["me"]), None), "out": out}
+
+
+def _crit_entry(tank, perspective, rows, shells):
+    """How often this tank's parts are knocked out, seen from one side; None when no replay can tell."""
+    taken, fired = perspective == "taken", perspective == "fired"
+    games = [r for r in rows if (r["mine"] == tank if taken else r["lives"][tank])]
+    if not games:
+        return None
+    ids = {r["game"]["match_id"] for r in games}
+    out = [o for r in games for o in r["out"] if o["tank"] == tank and (o["me"] if taken else o["me_fired"] if fired else True)]
+    landed = [s for s in shells if s["outcome"] in ("hit", "deflect") and s["game"]["match_id"] in ids]
+    lives = len(games) if taken else sum(r["lives"][tank] for r in games)
+    others = [o for r in rows for o in r["out"] if o["tank"] == tank and not o["me"]]
+    other_lives = sum(r["lives"][tank] - (r["mine"] == tank) for r in rows)
+    kinds, rest = Counter(o["kind"] for o in out), Counter(o["kind"] for o in others)
+    return {"n": len(out), "lives": None if fired else lives, "landed": len(landed), "broke": len({o["shell"] for o in out if o["shell"]}),
+            "kinds": [{"kind": k, "n": n, "others": rest[k] / other_lives if taken and other_lives else None} for k, n in kinds.most_common()],
+            "others_lives": other_lives if taken else None,
+            "by": [{"tank": k, "n": n} for k, n in Counter(o["by"] for o in out if o["by"]).most_common(5)] if not fired else []}
+
+
 def _collect_all(db, me=None):
-    """Classify every shell in every replay: (all_shots, matches_total, matches_3d, exact_blocked, mines, missiles)."""
+    """Classify every shell in every replay: (all_shots, matches_total, matches_3d, exact_blocked, mines, missiles, knockouts)."""
     rows = db.execute(
         f"SELECT m.match_id, m.started_at, m.map, m.duration_s, m.status, w.winner, e.data"
         f" FROM matches m JOIN match_extra e USING (match_id) LEFT JOIN match_winner w USING (match_id)"
         f" WHERE {REAL_MATCH} AND json_extract(e.data, '$.telemetry.shots') IS NOT NULL"
     ).fetchall()
     if not rows:
-        return [], 0, 0, 0, 0, 0
+        return [], 0, 0, 0, 0, 0, []
     players_by_match = defaultdict(list)
     for r in db.execute(
         "SELECT p.match_id, p.name, p.steam_id, p.team, p.tank, t.health, t.track"
@@ -589,7 +632,7 @@ def _collect_all(db, me=None):
     for r in db.execute("SELECT match_id, victim, killer, t, x, y FROM deaths"):
         deaths_by_match[r["match_id"]].append(dict(r))
 
-    all_shots = []
+    all_shots, knocked = [], []
     matches_3d = matches_total = exact_blocked = total_mines = total_missiles = 0
     for r in rows:
         extra = json.loads(r["data"])
@@ -611,17 +654,19 @@ def _collect_all(db, me=None):
         game = {"match_id": r["match_id"], "started_at": r["started_at"], "map": r["map"], "won": won, "tank": mine["tank"] if mine else None}
         for s in classified:
             s["game"] = game
+        if (k := _knockouts(fake_match, classified, game)):
+            knocked.append(k)
         exact_blocked += sum(s["blocked_exact"] for s in classified)
         total_mines += len(tel.get("mines") or ())
         total_missiles += len(tel.get("missiles") or ())
         all_shots.extend(classified)
 
-    return all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles
+    return all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles, knocked
 
 
 def cross_summary(db, me=None):
     """Aggregate 3D shot, trajectory, armor-angle, and context stats across all matches."""
-    all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles = _collect_all(db, me)
+    all_shots, matches_total, matches_3d, exact_blocked, total_mines, total_missiles, _ = _collected(db, me)   # the Armor page asks for both at once
     if not all_shots:
         return None
     mine = [s for s in all_shots if s["me_fired"]]
@@ -739,7 +784,7 @@ def armor_summary(db, me=None, days=None, match_id=None, result=None, map_name=N
 
     `days`, `match_id` and `map_name` narrow every number. `result` ("win", "loss", "none") narrows
     them too, except `versus`: your wins beside your losses under the other filters."""
-    all_shots, matches_total, matches_3d, *_ = _collected(db, me)
+    all_shots, matches_total, matches_3d, *_, knocked = _collected(db, me)
     if not all_shots:
         return None
     since = ((now or datetime.now()) - timedelta(days=days)).isoformat() if days else ""
@@ -762,7 +807,8 @@ def armor_summary(db, me=None, days=None, match_id=None, result=None, map_name=N
                 groups["taken"][s["target_tank"]].append(s)
             if s["me_fired"]:
                 groups["fired"][s["target_tank"]].append(s)
-        return {p: {tank: {**_armor_entry(rows, p), "games": len({s["game"]["match_id"] for s in rows})}
+        told = [k for k in knocked if k["game"]["match_id"] in ids]
+        return {p: {tank: {**_armor_entry(rows, p), "crits": _crit_entry(tank, p, told, rows), "games": len({s["game"]["match_id"] for s in rows})}
                     for tank, rows in sorted(groups[p].items(), key=lambda kv: -len(kv[1]))} for p in PERSPECTIVES}
     tally = Counter("win" if games[i]["won"] else "none" if games[i]["won"] is None else "loss" for i in keep)
     return {"matches": len(chosen), "matches_all": matches_total, "matches_3d": matches_3d,

@@ -3,7 +3,7 @@
 import { el, svg, get, getCatalog, table, pct, num, one, plural, tipOn, day, show } from '../core.js';
 import { card, empty, tile, note, segmented, picker } from '../ui.js';
 import { hbars, tableView } from '../charts.js';
-import { armorTank3d, shellPen } from '../armor3d.js';
+import { armorTank3d, shellPen, SPOTS } from '../armor3d.js';
 
 const PERSP = [
   ['taken', 'Shots you took', 'Shells that hit or bounced off the tank you were driving'],
@@ -52,7 +52,7 @@ export default async function armor() {
 
   CAT = await getCatalog().catch(() => null);
   let live = [];
-  const build = () => [mapCard(data, redraw), versusCard(data), outcomeCard(data), penCard(data)];
+  const build = () => [mapCard(data, redraw), critCard(data), versusCard(data), outcomeCard(data), penCard(data)];
   function redraw() {
     const fresh = build();
     live.forEach((old, i) => old.replaceWith(fresh[i]));
@@ -177,6 +177,29 @@ function mapCard(data, redraw) {
           tile('Placed on the tank', num(placed), entry.unplaced ? `${num(entry.unplaced)} had no height reading` : 'every one had a height reading')),
         tableView(cols, rows, 'Every zone as a table', { open: true }),
         note(`Estimated. A replay records where a shell stopped and which way the tank faced, not which plate it struck, so each zone is inferred: the side from the shell's bearing against the hull (or turret) heading, the part from the impact height above the tank. ${num(entry.exact_panels)} of ${num(entry.n)} are confirmed by a module-break cue. ${num(entry.exact_bounces)} of ${num(entry.bounces)} bounces are confirmed by the game's own block message; the rest are shells that stopped next to a tank without damage. Zones with fewer than ${FEW} shells are faded.`))));
+}
+
+// ---- Parts knocked out ------------------------------------------------------------------------
+// The spots come from the tank's own armor model; the counts from the game's knock-out messages in each replay.
+function critCard(data) {
+  const c = ofTank(data, sel.persp)[sel.tank]?.crits, hidden = el('div', { hidden: true }); if (!c) return hidden;
+  const taken = sel.persp === 'taken', fired = sel.persp === 'fired', each = n => (c.lives ? n / c.lives : null), top = Math.max(1, ...c.kinds.map(k => k.n));
+  const found = new Map(c.kinds.map(k => [k.kind, k])), rows = SPOTS.map(([kind, name, rgb]) => ({ kind, name, rgb, ...(found.get(kind) ?? { n: 0, others: null }) })).filter(r => r.kind !== 'bonus' && (r.n || !c.n)).sort((a, b) => b.n - a.n);
+  const rest = taken && c.others_lives >= 10 ? rows.filter(r => r.n >= 5 && r.others != null).map(r => ({ ...r, gap: each(r.n) - r.others })).sort((a, b) => b.gap - a.gap)[0] : null;
+  const says = !c.n ? 'Nothing has been knocked out in these matches.' : rest && rest.gap > rest.others * 0.25 ? `Your ${rest.name.toLowerCase()} goes more often than on other players' ${sel.tank}: ${each(rest.n).toFixed(2)} times a match against ${rest.others.toFixed(2)}.` : taken && c.others_lives >= 10 ? `No part goes much more often than on other players' ${sel.tank}.` : `The ${rows[0].name.toLowerCase()} goes most often.`;
+  return card({ eyebrow: 'Crit spots', title: fired ? `What you knock out on ${sel.tank}` : taken ? `What gets knocked out on your ${sel.tank}` : `What gets knocked out on ${sel.tank}`, cls: 'span-2', summary: says },
+    el('div', { class: 'armor-body' },
+      el('div', { class: 'armor-figure' }, armorTank3d({ tank: sel.tank, mode: 'crit', label: `${sel.tank}'s crit spots`, width: 460, height: 330, showLegend: false }),
+        el('div', { class: 'armor-key' }, el('span', { class: 'dim' }, 'Colored = a part that can be knocked out. White = a bonus spot. Drag to see the back.'))),
+      el('div', { class: 'armor-side' },
+        el('div', { class: 'tiles two-up' },
+          tile('Knocked out', num(c.n), c.lives ? `${each(c.n).toFixed(1)} a match` : 'by your shells'),
+          tile('Shells that broke a part', c.landed ? pct(c.broke / c.landed) : '–', `${num(c.broke)} of ${num(c.landed)} that landed`)),
+        el('div', { class: 'crit-rows' }, rows.map(r => el('div', { class: 'crit-row' + (r.n ? '' : ' is-none') }, el('i', { class: 'crit-dot', style: `background: rgb(${r.rgb})` }), el('span', {}, r.name),
+          el('span', { class: 'crit-bar' }, el('i', { style: `width: ${r.n / top * 100}%; background: rgb(${r.rgb})` })), el('b', { class: 'num' }, num(r.n)),
+          el('span', { class: 'note' }, r.n && c.lives ? `${each(r.n).toFixed(2)} a match${r.others != null && c.others_lives >= 10 ? ` · others ${r.others.toFixed(2)}` : ''}` : '')))),
+        c.by.length ? note(`Most often by: ${c.by.map(b => `${b.tank} ${b.n}`).join(', ')}.`) : null,
+        note('The spots are the ones marked in Stoke Games\' armor data, and every knock-out is one the replay recorded. A shell that hits a spot without breaking it leaves no trace, so it isn\'t counted. Which shell did it is matched by time; the rest were mines, missiles, fire or ramming, or can\'t be told.'))));
 }
 
 // ---- Wins against losses ----------------------------------------------------------------------
