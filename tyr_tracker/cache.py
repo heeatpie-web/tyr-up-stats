@@ -58,6 +58,11 @@ def signature(db, data_dir=None, generation=0, today=None):
             parts.append(str((Path(data_dir) / "community").stat().st_mtime_ns))
         except OSError:
             parts.append("-")
+        for folder in ("coach", "coach/matches"):   # new notes show while the app is open
+            try:
+                parts.append(str((Path(data_dir) / folder).stat().st_mtime_ns))
+            except OSError:
+                parts.append("-")
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 

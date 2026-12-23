@@ -128,5 +128,5 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 
 When the user asks for feedback on their matches: run `python -m tyr_tracker coach` (it only reads), give the lines to small agents in slices, and have them
 reply with a JSON list of notes: `title`, `text`, `try`, `tone` (`good`, `work` or `watch`) and `cites` (fact ids). Read every note against its facts, drop weak or
-generic ones, then `python -m tyr_tracker coach --save notes.json`. It refuses a number that isn't in a cited fact, and any player name or id. The notes show on the
+generic ones, then `python -m tyr_tracker coach --save notes.json`. For notes match by match, follow `.claude/skills/coach/SKILL.md` (`/coach 5`); only when the user asks. It refuses a number that isn't in a cited fact, and any player name or id. The notes show on the
 Insights page and live in `data/coach/`, which is never committed.

@@ -201,6 +201,8 @@ def answer(store, path, query, saved=None):
     if path == "/api/damage":
         days = first("days")
         return deepdive.damage(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None) if me else None
+    if path == "/api/coach-match":  # notes for one match
+        return (coach.for_match(me, data_dir_of(store), first("id")) if me else None) or {"notes": []}
     if path == "/api/coach":  # notes written from your own numbers, when you asked for some
         return coach.latest(store.db, me, data_dir_of(store)) if me else None
     if path == "/api/ability-impact":
@@ -222,6 +224,13 @@ def answer(store, path, query, saved=None):
         return {**settings(store), "me": me, "people": store.people(), "version": __version__,
                 "game_data": gamedata.catalog()["changelist"]}
     return None
+
+
+def coach_facts(store, match_id):
+    """One match's facts for the coach: the same analysis the match page shows."""
+    me = store.me()
+    found = answer(store, "/api/match", {"id": [match_id]})
+    return coach.match_facts(found, coaching.match_compare(store.db, me, match_id), analytics.all_games(store.db, me)) if found else []
 
 
 def data_dir_of(store):

@@ -113,6 +113,8 @@ def main():
     commands.add_parser("read-guest", help="used by the app to read an opened replay").add_argument("sha")
     notes = commands.add_parser("coach", help="print your numbers as facts for personal feedback, or keep the notes written from them")
     notes.add_argument("--save", type=Path, help="a JSON list of notes: title, text, try, tone, cites")
+    notes.add_argument("--next", type=int, metavar="N", help="print the facts of your N newest matches that have no notes yet")
+    notes.add_argument("--match", metavar="LABEL", help="one match, by the label --next gives it: print its facts, or with --save keep its notes")
     args = parser.parse_args()
 
     if args.command == "open":
@@ -191,7 +193,27 @@ def main():
             store.set_setting("me", found[0])
             print(f"Tracking {args.name}.")
         elif args.command == "coach":
-            if args.save:
+            if args.next or args.match:
+                everyone = coach.played(store.db, store.me())
+                left = coach.waiting(store.db, store.me(), args.data)
+                chosen = [g for g in everyone if g["label"] == args.match] if args.match else left[:args.next]
+                if args.match and not chosen:
+                    sys.exit(f"No match called {args.match}.")
+                if args.save:
+                    if not args.match:
+                        sys.exit("Say which match with --match.")
+                    try:
+                        kept = coach.save_match(store.db, store.me(), args.data, args.match, server.coach_facts(store, chosen[0]["match_id"]), json.loads(args.save.read_text(encoding="utf-8")))
+                    except (OSError, ValueError) as error:
+                        sys.exit(str(error))
+                    print(f"Kept {len(kept['notes'])} notes for {args.match}.")
+                else:
+                    print(f"{len(left)} of {len(everyone)} matches have no notes yet.")
+                    for g in chosen:
+                        print(f"\n== {g['label']}")
+                        for fact in server.coach_facts(store, g["match_id"]):
+                            print(f"{fact['id']} | {fact['text']}")
+            elif args.save:
                 try:
                     kept = coach.save(store.db, store.me(), args.data, json.loads(args.save.read_text(encoding="utf-8")))
                 except (OSError, ValueError) as error:

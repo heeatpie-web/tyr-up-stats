@@ -2,6 +2,7 @@
 import { el, get, show, state, getCommunity, table, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
+import { coachNotes } from '../coachnotes.js';
 import { spreadRows, spreadKey, tipList } from '../spread.js';
 
 const LABELS = { tilt: 'After a loss', sessions: 'Through a session', squad: 'Squad or solo', alone: 'Dying alone', first: 'First kill', threat: 'Biggest threat', nemesis: 'Nemesis', keystone: 'Main talent matchup' };
@@ -10,17 +11,11 @@ const GLYPHS = { good: '▲', warn: '!', info: '●' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 // Notes somebody wrote from your own numbers, each with the lines it rests on.
-const COACH = { good: ['good', 'Keep doing'], work: ['warn', 'Work on'], watch: ['info', 'Keep an eye on'] };
 function coachCard(c) {
   const head = { eyebrow: 'For you', title: 'Personal feedback', cls: 'span-2 coach' };
   if (!c?.notes?.length) return null;   // only there once some were asked for
   return card({ ...head, summary: `Written by AI from your first ${games(c.matches)}, on ${date(c.made)}${c.since ? `; ${games(c.since)} played since` : ''}. Every number comes from your own matches; what it means is an opinion.` },
-    el('div', { class: 'findings' }, c.notes.map(n => {
-      const [tone, label] = COACH[n.tone] ?? COACH.watch;
-      return el('div', { class: `finding tone-${tone}` }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPHS[tone]),
-        el('div', {}, el('b', {}, label), el('strong', {}, n.title), el('p', {}, n.text), el('p', { class: 'try' }, el('em', {}, 'Try: '), n.try),
-          el('details', {}, el('summary', {}, 'The numbers behind it'), el('ul', {}, n.facts.map(f => el('li', {}, f))))));
-    })));
+    coachNotes(c.notes));
 }
 
 export default async function insights() {

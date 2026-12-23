@@ -7,6 +7,7 @@ import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../i
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
+import { coachNotes } from '../coachnotes.js';
 import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
@@ -38,7 +39,7 @@ const BUBBLE_R = 1400;   // cm. Neither the replay nor GameData says how big a R
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
-  const [m, catalog, silhouettes] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null), getSilhouettes()]);
+  const [m, catalog, silhouettes, notes] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null), getSilhouettes(), get('/api/coach-match', { id }).catch(() => null)]);
   if (navCtx?.isStale?.()) return [];
   const r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
   const theirs = !!m.guest && !m.guest.you;   // somebody else's match
@@ -1980,7 +1981,8 @@ export default async function match(id, navCtx) {
   builders.map = () => [viewer];
   builders.armor = () => [cardGrid(armorCard(placedShots, me, P, catalog))];
   builders.heat = () => [cardGrid(matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me))];
-  builders.summary = () => [narrativeCard(m.narrative, m, me, jump),
+  builders.summary = () => [notes?.notes?.length ? card({ eyebrow: 'For you', title: 'Coach\'s notes on this match', cls: 'coach', summary: 'Written by AI when you asked. Every number comes from this match or your own record; what it means is an opinion.' }, coachNotes(notes.notes)) : null,
+    narrativeCard(m.narrative, m, me, jump),
     cardGrid(adviceCard(r.advice), theirs || m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'mv-wide mv-tips' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
       damageChart ? card({ eyebrow: 'Damage', title: 'Damage taken over time' }, legend([['ally', OURS, 'line'], ['enemy', 'Enemy team', 'line']]), damageChart) : null,
