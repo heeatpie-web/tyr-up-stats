@@ -58,6 +58,32 @@ export function bumps(mask, px, n = SIDE) {
   return h;
 }
 
+// Maps whose raised parts are built, not grown: straight up, flat on top. Where they stand is found the same way; the shape is known
+// from playing them, the height is still a guess.
+export const isSteep = map => map === 'Core' || map === 'Wind Valley';
+function blocks(mask, px, n = SIDE) {
+  const { widest } = depths(mask, n, px), h = new Float32Array(n * n);
+  for (let i = 0; i < n * n; i++) if (widest[i]) h[i] = clamp(widest[i] * 0.65, 2.5, 7);
+  let near = h; for (let r = 0; r < 4; r++) { const from = near; near = Float32Array.from(from); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = j * n + i; if (!from[k]) near[k] = Math.max(i ? from[k - 1] : 0, i < n - 1 ? from[k + 1] : 0, j ? from[k - n] : 0, j < n - 1 ? from[k + n] : 0); } }
+  return { h, near, solid: blur(blur(Float32Array.from(h, v => v ? 1 : 0), n, 1), n, 1) };   // the blur takes the pixel steps out of the outline
+}
+// One square of the ground where a block's edge may run through it. f: how solid each corner is (its edge is at 0.5), h: how high the
+// block there is; corners in the order (0,0) (1,0) (1,1) (0,1). Gives polygons [[x, y, height], ...]: the block's top, the open ground,
+// and rim, the lines [from, to] a wall drops from, with the open ground on the same side each time.
+export function cutCell(f, h) {
+  const at = [[0, 0], [1, 0], [1, 1], [0, 1]], inside = f.map(v => v >= 0.5), top = [], low = [], rim = [], walk = [];
+  if (inside.every(Boolean)) return { top: [at.map((p, k) => [...p, h[k]])], low, rim };
+  if (!inside.some(Boolean)) return { top, low: [at.map(p => [...p, 0])], rim };
+  const cross = k => { const m = (k + 1) % 4, u = (0.5 - f[k]) / (f[m] - f[k]); return [at[k][0] + (at[m][0] - at[k][0]) * u, at[k][1] + (at[m][1] - at[k][1]) * u, h[inside[k] ? k : m]]; };
+  for (let k = 0; k < 4; k++) { if (inside[k]) walk.push([...at[k], h[k]]); if (inside[k] !== inside[(k + 1) % 4]) walk.push(cross(k)); }
+  top.push(walk);
+  for (let k = 0; k < 4; k++) if (inside[k] && !inside[(k + 1) % 4]) {   // from here to where it is solid again
+    const a = cross(k), open = [a]; let m = (k + 1) % 4; while (!inside[m]) { open.push([...at[m], 0]); m = (m + 1) % 4; }
+    const b = cross((m + 3) % 4); open.push(b); rim.push([a, b]); low.push(open.map(p => [p[0], p[1], 0]));
+  }
+  return { top, low, rim };
+}
+
 // Light for those bumps, as an RGBA layer to paint over the picture: sunlit and shaded sides, a cast shadow, and a dark foot.
 // sun: the way to the light, x east, y south, z up.
 export function light(h, px, sun, zScale, n = SIDE) {
@@ -76,11 +102,16 @@ export function light(h, px, sun, zScale, n = SIDE) {
 }
 
 // Everything for one map: { h: heights per pixel, px: metres per pixel, at(u, v): metres above ground at 0..1 across the picture }.
-export function buildRelief(rgba, points, { x0, y0, size }) {
+export function buildRelief(rgba, points, { x0, y0, size, steep = false }) {
   const n = SIDE, px = size / 100 / n, driven = new Uint8Array(n * n), r = Math.max(1, Math.round(2.5 / px));   // a tank is wider than the point it stands on
   for (const p of points) {
     const i = Math.floor((p[0] - x0) / size * n), j = Math.floor((p[1] - y0) / size * n); if (i < 0 || j < 0 || i >= n || j >= n) continue;
     for (let b = Math.max(0, j - r); b <= Math.min(n - 1, j + r); b++) for (let a = Math.max(0, i - r); a <= Math.min(n - 1, i + r); a++) driven[b * n + a] = 1;
+  }
+  if (steep) {   // solid(u, v): 0 to 1, a block's edge at 0.5; height(u, v): of the block there or right beside it
+    const b = blocks(solid(rgba, driven), px), smooth = (a, u, v) => { const x = clamp(u * n - 0.5, 0, n - 1.001), y = clamp(v * n - 0.5, 0, n - 1.001), i = Math.floor(x), j = Math.floor(y), p = x - i, q = y - j, k = j * n + i; return (a[k] * (1 - p) + a[k + 1] * p) * (1 - q) + (a[k + n] * (1 - p) + a[k + n + 1] * p) * q; };
+    const pick = a => (u, v) => a[clamp(Math.floor(v * n), 0, n - 1) * n + clamp(Math.floor(u * n), 0, n - 1)];
+    return { h: b.h, px, at: pick(b.h), solid: (u, v) => smooth(b.solid, u, v), height: pick(b.near) };
   }
   const h = bumps(solid(rgba, driven), px);
   return { h, px, at: (u, v) => h[clamp(Math.floor(v * n), 0, n - 1) * n + clamp(Math.floor(u * n), 0, n - 1)] };

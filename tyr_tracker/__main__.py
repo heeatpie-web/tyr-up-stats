@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import backup, gamelog, guest, importer, server, tanks
+from . import coach, backup, gamelog, guest, importer, server, tanks
 from .store import Store
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
@@ -111,6 +111,8 @@ def main():
     commands.add_parser("reprocess", help="re-read archived replays").add_argument("--all", action="store_true")
     commands.add_parser("open", help="add somebody else's replay to the viewer, apart from your own matches").add_argument("file", type=Path)
     commands.add_parser("read-guest", help="used by the app to read an opened replay").add_argument("sha")
+    notes = commands.add_parser("coach", help="print your numbers as facts for personal feedback, or keep the notes written from them")
+    notes.add_argument("--save", type=Path, help="a JSON list of notes: title, text, try, tone, cites")
     args = parser.parse_args()
 
     if args.command == "open":
@@ -188,6 +190,16 @@ def main():
                 sys.exit(f"Found {len(found)} players called {args.name!r}; need exactly one.")
             store.set_setting("me", found[0])
             print(f"Tracking {args.name}.")
+        elif args.command == "coach":
+            if args.save:
+                try:
+                    kept = coach.save(store.db, store.me(), args.data, json.loads(args.save.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as error:
+                    sys.exit(str(error))
+                print(f"Kept {len(kept['notes'])} notes from {kept['matches']} matches.")
+            else:
+                for fact in coach.facts(store.db, store.me()):
+                    print(f"{fact['id']} | {fact['text']}")
         elif args.command == "reprocess":
             for item in importer.reprocess(store, archive_dir, args.all):
                 show(*item)

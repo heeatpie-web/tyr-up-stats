@@ -658,13 +658,19 @@ def collect_team_health(state):
 # pawn (class BP_SlowZone_C, codename Slow) and its Duration is 15 s, as GameData says.
 # BP_SmokeWall_C is Tricera's (Sentinel) smoke screen: it tears off 25 s after it opens,
 # Tricera's AbilityDuration, and names no instigator.
+# BP_LaunchRamp_C is Ranger's ramp. Its yaw is the way it throws tanks. It goes quiet
+# ("Dormancy") within half a second but stays until it is destroyed, as does
+# BP_EngineerWall_C, Rook's wall. Both can be placed any number of times.
 DEPLOYABLE_CLASSES = {
     "BP_AbilityBush_C": "bush",
     "BP_SmokeWall_C": "smoke",
     "BP_ForcePush_C": "bubble",
     "BP_BurnMortarBomb_C": "mortar",
     "BP_SpottingShellPulse_C": "spot_pulse",
+    "BP_LaunchRamp_C": "ramp",
+    "BP_EngineerWall_C": "wall",
 }
+BUILT = {"ramp": ("BP_LaunchRamp_C", "Ranger"), "wall": ("BP_EngineerWall_C", "Wall")}   # what stays, and who builds it
 SMOKE_OWNER = "Sentinel"
 SMOKE_REACH = 15000  # cm; with two or more Tricera alive, a wall goes to one only this close and twice as close as the next
 
@@ -901,17 +907,26 @@ def _double(payload, bits):
     return None
 
 
+def _signed(degrees):
+    """An angle as -180 to 180."""
+    return (degrees + 180.0) % 360.0 - 180.0
+
+
 def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
     """[{kind, t, end, x, y, player, likely}] for every ability actor the replay shows: Helio
-    bubbles, Tricera smoke walls, Ark bushes, Pyre mortars and spotting pulses. A smoke wall
-    also has `yaw`, the way it faces; the wall itself runs across that. end is None
-    unknown; likely marks a smoke wall credited to the only Tricera near it."""
+    bubbles, Tricera smoke walls, Ark bushes, Pyre mortars, spotting pulses, Ranger ramps and
+    Rook walls. A smoke wall also has `yaw`, the way it faces; the wall itself runs across that.
+    A ramp has `yaw`, the way it launches, and a Rook wall the way it faces; both have `pitch`
+    and `roll`, how they lie on the ground. end is None when unknown, or for a ramp or a wall
+    when it stood to the end; likely marks a smoke wall credited to the only Tricera near it,
+    or a ramp or wall credited to the only tank alive on its team that builds them."""
     closes, died = _closes_by_actor(state), {}
     for d in deaths:
         died.setdefault(d["victim"], d["t"])
     by_cls = {cls: (_rows_by_actor(state, cls, "Instigator"), _rows_by_actor(state, cls, "Owner"),
                     _rows_by_actor(state, cls, "Duration"), _rows_by_actor(state, cls, "ReplicatedMovement"))
               for cls in DEPLOYABLE_CLASSES}
+    built_teams, built = {kind: _rows_by_actor(state, cls, "TeamId") for kind, (cls, _) in BUILT.items()}, {}
     out = []
     for cls, opened in _opens(state, "BP_"):
         kind = DEPLOYABLE_CLASSES.get(cls)
@@ -929,6 +944,13 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
         xy = (xyz[0], xyz[1])
         closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
         end = closed["time"] if closed and closed.get("reason") in ("Destroyed", "TearOff") else None
+        if kind in BUILT:
+            # The same one is sent again when something about it changes.
+            old = built.get((kind, actor))
+            if old and math.dist(old, xy) < 100:
+                continue
+            built[kind, actor] = xy
+            end = next((c["time"] for c in closes.get(actor, ()) if c["time"] > t0 and c.get("reason") in ("Destroyed", "TearOff")), None)
         if kind == "bubble":
             length = next((v for r in durations.get(actor, ()) if abs(r[0] - t0) < 1
                            for v in [_double(r[4], r[3])] if v and 0 < v < 120), None)
@@ -944,6 +966,12 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
                 player, likely = alive[0], True
             elif near and near[0][0] <= SMOKE_REACH and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
                 player, likely = near[0][1], True
+        if not player and kind in BUILT:
+            team = _team_int(built_teams[kind].get(actor, ()), t0, t0 + 1)
+            alive = [p["name"] for p in players if p.get("tank") == BUILT[kind][1] and team is not None and p.get("team") == team
+                     and died.get(p["name"], math.inf) >= t0]
+            if len(alive) == 1:
+                player, likely = alive[0], True
         entry = {"kind": kind, "t": round(t0, 1), "end": round(end, 1) if end else None,
                  "x": xy[0], "y": xy[1], "player": player, "likely": likely}
         if xyz[2] is not None:
@@ -951,6 +979,8 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
         turn = opened.get("rotation")
         if kind == "smoke" and turn and math.isfinite(turn[1]):
             entry["yaw"] = round(turn[1] % 360, 1)   # the way the wall faces, usually away from whoever placed it
+        if kind in BUILT and turn and all(math.isfinite(v) for v in turn[:3]):
+            entry.update(yaw=round(turn[1] % 360, 1), pitch=round(_signed(turn[0]), 1), roll=round(_signed(turn[2]), 1))
         out.append(entry)
     return sorted(out, key=lambda a: (a["t"], a["kind"], a["x"], a["y"]))
 
@@ -1327,6 +1357,52 @@ def collect_orientations(decoder, state, pawn_of, step=0.5):
     return out
 
 
+FLIGHT_AFTER = 4.0  # seconds after the last flight cue that the landing is still recorded
+FLIGHT_MOST = 45.0  # and at most this long after take-off, when no cue ended it
+
+
+def collect_flights(decoder, state, table, name_of, pawn_of, step=0.2):
+    """{player: [[t, x, y, z, yaw, pitch, roll]]} for an Ikarus from the cue that starts its jet
+    until a little after it lands: centimetres and degrees, about every `step` seconds. Closer
+    together than `orientations`, because a jet turns and climbs far faster than a tank."""
+    cues = {}
+    for rpc in CUE_RPCS:
+        for t, _, actor, _, bits, payload in (getattr(state, "event_rpcs", None) or {}).get(rpc, ()):
+            tag = _cue_tag(decoder, payload, bits, table) or ""
+            who = name_of.get(actor) or pawn_of.get(actor)
+            if who and tag.startswith("GameplayCue.CommanderAbilities.VTOL."):
+                cues.setdefault(who, []).append((t, tag.rsplit(".", 1)[-1]))
+    spans = {}
+    for who, seen in cues.items():
+        seen.sort()
+        for t, name in seen:
+            if name == "Windup":
+                end = next((u for u, other in seen if u > t and other in ("Complete", "ErrorOut")), t + FLIGHT_MOST)
+                spans.setdefault(who, []).append((t - 0.5, min(end, t + FLIGHT_MOST) + FLIGHT_AFTER))
+    if not spans:
+        return {}
+    out = {}
+    for (_, prop), rows in state.raw_prop_samples.items():
+        if prop != "ReplicatedMovement":
+            continue
+        for t, _, actor, bits, payload in sorted(rows, key=lambda r: r[0]):
+            who = pawn_of.get(actor)
+            if who not in spans or not any(a <= t <= b for a, b in spans[who]):
+                continue
+            points = out.setdefault(who, [])
+            if points and 0 <= t - points[-1][0] < step:
+                continue
+            moved = decoder.try_decode_rep_movement(payload, bits)
+            loc, rot = (moved[0].get("loc") or (), moved[0].get("rot") or ()) if moved else ((), ())
+            if len(loc) < 3 or len(rot) < 3 or not all(math.isfinite(v) for v in (*loc[:3], *rot[:3])):
+                continue
+            points.append([round(t, 2), *(round(v) for v in loc[:3]), round(rot[1] % 360.0, 1),
+                           round(_signed(rot[0]), 1), round(_signed(rot[2]), 1)])
+    for points in out.values():
+        points.sort(key=lambda q: q[0])
+    return out
+
+
 def collect_elevation(decoder, state, pawn_of, cell_cm=500):
     """Sparse 3D terrain elevation grid measured directly from tank positions (x, y, z).
     Returns {z_min, z_max, cell_cm, points: [[cx, cy, z_m], ...]} or {} when no Z data."""
@@ -1390,6 +1466,7 @@ def collect_telemetry(decoder, state, match, table):
         "missiles": collect_missiles(decoder, state, name_of, pawn_of),
         "clip_stats": collect_clip_stats(state),
         "orientations": collect_orientations(decoder, state, pawn_of),
+        "flights": collect_flights(decoder, state, table, name_of, pawn_of),
         "elevation": collect_elevation(decoder, state, pawn_of),
         "turret_states": collect_turret_states(decoder, state, table),
         "dispersion": collect_dispersion(state),

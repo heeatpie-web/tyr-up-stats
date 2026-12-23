@@ -34,7 +34,12 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   `data/guest/` with their own database and never touch your stats
 - `tyr_tracker/web/webm.js`: video export (WebCodecs, exact frame times)
 - `tyr_tracker/web/relief.js`: rocks and buildings in the 3D view, from the map
-  picture and where tanks drove. Heights are guesses, and the page says so
+  picture and where tanks drove. Heights are guesses, and the page says so. Core and
+  Wind Valley get straight walls with flat tops (`isSteep`), other maps rounded rocks
+- Ranger ramps and Rook walls stay until the replay says they were destroyed; there is
+  no limit on how many. A Helio can have two bubbles up at once
+- `armormodel.deployed`: Ikarus as a jet and Arbalest on its legs, read from GameData's
+  animation files. A mesh's `pivot` and `gun.at` are forward, right, up in metres
 - `tyr_tracker/gamedata.py`: official names, talent trees and images
 - `electron/`: desktop shell only (window, tray, startup, updates). It starts the
   Python backend, reads its port from stdout, and ends it by closing stdin. HUD
@@ -118,3 +123,10 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   errors are recorded as failures.
 - Run `python -m unittest`, every `tests/*.test.cjs`, `node tests/notices.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.
+
+## Personal feedback
+
+When the user asks for feedback on their matches: run `python -m tyr_tracker coach` (it only reads), give the lines to small agents in slices, and have them
+reply with a JSON list of notes: `title`, `text`, `try`, `tone` (`good`, `work` or `watch`) and `cites` (fact ids). Read every note against its facts, drop weak or
+generic ones, then `python -m tyr_tracker coach --save notes.json`. It refuses a number that isn't in a cited fact, and any player name or id. The notes show on the
+Insights page and live in `data/coach/`, which is never committed.

@@ -526,14 +526,15 @@ def _match(db, me, match_id, row):
     extra = saved_builds.extra(db, match_id)
     # Talent points, and the slots the replay left unnamed, for every player.
     codes = {r["name"]: r["tank"] for r in db.execute("SELECT name, tank FROM match_players WHERE match_id = ?", (match_id,))}
-    tags = {}
-    for r in db.execute("SELECT name, part FROM build_parts WHERE match_id = ? AND kind = 'component'", (match_id,)):
-        tags.setdefault(r["name"], []).append(r["part"])
+    tags, named = {}, {}
+    for r in db.execute("SELECT name, kind, part FROM build_parts WHERE match_id = ? AND kind IN ('component', 'talent')", (match_id,)):
+        (tags if r["kind"] == "component" else named).setdefault(r["name"], []).append(r["part"])
     built = (extra.get("telemetry") or {}).get("build") or {}
     for p in players:
-        p["points"] = points.solve(codes.get(p["name"]), built.get(p["name"]), tags.get(p["name"], []))
-        named = len(p["components"])
-        p["hidden_slots"] = points.SLOTS - named if 0 < named < points.SLOTS and p["name"] != extra.get("recorder") else 0
+        p["points"] = points.solve(codes.get(p["name"]), built.get(p["name"]), tags.get(p["name"], []),
+                                   named=named.get(p["name"]) if p["name"] != extra.get("recorder") else None)
+        shown = len(p["components"])
+        p["hidden_slots"] = points.SLOTS - shown if 0 < shown < points.SLOTS and p["name"] != extra.get("recorder") else 0
     found["hidden_components"] = [label(c, None, "component") for c in points.HIDDEN]
     found["telemetry"] = extra.get("telemetry")  # before the review: the damage totals in it say who hit whom
     found["review"] = review.review(found, me_name)
@@ -704,6 +705,8 @@ PRIMARY_ABILITY_CUES = {
     "SmokeWall.Burst": "Smoke wall",
     "Sonar.TargetPinged": "Sonar ping",
     "Ram": "Ram charge",
+    "Ramp": "Launch ramp",
+    "Wall": "Rook wall",
 }
 
 
@@ -782,6 +785,10 @@ def activations(db, me=None):
             for who, dmap in deploy.items():
                 if dmap.get("smoke"):
                     bump(ab_stats, "SmokeWall.Burst", PRIMARY_ABILITY_CUES["SmokeWall.Burst"], who, int(dmap["smoke"]))
+        for who, dmap in deploy.items():   # ramps have no cue and walls only a short-range one, so the things themselves are counted
+            for key in ("Ramp", "Wall"):
+                if dmap.get(key.lower()):
+                    bump(ab_stats, key, PRIMARY_ABILITY_CUES[key], who, int(dmap[key.lower()]))
 
     equipped = {r["part"]: r["c"] for r in db.execute(
         f"SELECT bp.part, COUNT(*) AS c FROM build_parts bp JOIN matches m USING (match_id)"

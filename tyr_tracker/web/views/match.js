@@ -4,8 +4,8 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
-import { armorTank3d, loadArmorModel, shellPen } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue } from '../viewmath.js';
+import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
@@ -28,7 +28,7 @@ const HIT_SHOW = 1.6;   // seconds a hit stays marked
 const ENERGY = '#60a5fa';  // energy and ability casts
 const OUT_FOR = { track: 5, gun: 2.5, engine: 8, ability: 1.5 };   // seconds a module usually stays out (the middle of 2,600 timed ones), for your own tank, whose repairs aren't in the replay
 const ZONE = { heal: ['#4ade80', 'Heal zone'], ammo: ['#fbbf24', 'Ammo zone'], ability: [ENERGY, 'Energy zone'] };
-const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse', mines: 'Mine' };
+const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse', mines: 'Mine', ramp: 'Launch ramp', wall: 'Rook wall' };
 const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? ''); return m ? (m[2] == null ? +m[1] : +m[1] * 60 + +m[2]) : null; };
 const lerp = (a, b, f) => a + (b - a) * f;
 const hashf = (a, i) => { const x = Math.sin(a * 91.7 + i * 12.9898) * 43758.5453; return x - Math.floor(x); };   // a steady pseudo-random 0..1, so a spark pattern does not flicker
@@ -67,6 +67,8 @@ export default async function match(id, navCtx) {
   // Where a tank was at t: smooth between samples (Catmull-Rom), straight across short steps,
   // never across a gap. `age` is how old the newest sample is, for fading stale tanks.
   const pos = (p, t) => {
+    const F = p.flightPath && flightNow(p.flightPath, t);   // in the air: several places a second, not one
+    if (F) { const R = F.rows, i = R.findIndex(r => r[0] > t); if (i > 0 && R[i][0] - R[i - 1][0] <= 1) return { x: curveAt(R, 1, t), y: curveAt(R, 2, t), age: 0 }; }
     const T = p.T, n = T.length; if (!n || t < T[0] - 0.5) return null;
     let lo = 0, hi = n - 1;
     if (t >= T[hi]) return t - T[hi] <= GAP ? { x: p.X[hi], y: p.Y[hi], age: t - T[hi] } : null;
@@ -313,6 +315,17 @@ export default async function match(id, navCtx) {
     for (const a of abilities) if (a.owner === p && (a.kind === 'bubble' || a.kind === 'smoke') && a.end != null) p.wins.push({ kind: a.kind, t0: a.t, t1: a.end, tForm: a.t, exact: a.exactEnd });
     p.wins.sort((x, y) => x.t0 - y.t0);
   }
+  // Ikarus flights, for its height and attitude. Matches read since 0.6 have them in full; older ones only heights twice a second.
+  {
+    const land = fullElev?.points?.length ? fullElev : tel.elevation, c = land?.cell_cm ?? 500, cells = new Map((land?.points ?? []).map(q => [`${Math.round(q[0] / c)}|${Math.round(q[1] / c)}`, q[2]]));
+    const above = r => { const i = Math.round(r[1] / c), j = Math.round(r[2] / c); for (let k = 0; k <= 4; k++) for (let a = -k; a <= k; a++) for (let b = -k; b <= k; b++) { const z = Math.max(Math.abs(a), Math.abs(b)) === k ? cells.get(`${i + a}|${j + b}`) : null; if (z != null) return r[3] - z; } return null; };
+    for (const p of P) {
+      if (p.code !== 'Vtol') continue;
+      const exact = tel.flights?.[p.name]?.map(q => [q[0], q[1], q[2], q[3] / 100, q[4], q[5], q[6]]), found = flightsOf(p.wins, exact ?? flightRows(p.ori, t => pos(p, t)), above);
+      for (const F of found) if (!F.win.exact) F.win.t1 = F.land;   // no cue ended it: it is a plane until it is down
+      p.flights = found; p.flightPath = exact ? found : null;
+    }
+  }
   const mines = tel.mines ?? [], missiles = tel.missiles ?? [];
   for (const p of P) if (p.me) p.comps = groupComponents(tel.component_events?.[p.name]);
   // What a tank's ability is doing at t, for the team list: a window from the cues, else a cast just now.
@@ -416,7 +429,7 @@ export default async function match(id, navCtx) {
     followChip.hidden = !view.follow; if (!view.follow) return;
     const at = followPoint(view.follow, t); if (!at) return;
     const shift = pinned?.tank?.name === view.follow ? -(popup.offsetWidth + 8) / 2 : 0;   // the open card covers the right side
-    if (view.layer === 'iso') { const land = ensureIso(); if (land) { Object.assign(isoCam, panTo(land, isoCam, V.w, V.h, at.x, at.y)); isoCam.panX += shift; } } else Object.assign(cam, centred(V, cam.z, at, shift));
+    if (view.layer === 'iso') { const land = ensureIso(); if (land) { const F = flightNow(PB.get(view.follow)?.flights, t); Object.assign(isoCam, panTo(land, isoCam, V.w, V.h, at.x, at.y, F ? flightHeight(F, t, land.sampleZ(at.x, at.y), land.sampleZ) : null)); isoCam.panX += shift; } } else Object.assign(cam, centred(V, cam.z, at, shift));
   };
 
   // The map picture, squares and routes, drawn once per size.
@@ -511,11 +524,11 @@ export default async function match(id, navCtx) {
         // An expanding dome sized in world units (estimate: radius is not in the replay), starting small and growing open over its duration.
         const span = Math.max(4, Math.min((a.end - a.t) || 12, 12));
         const grow = Math.min(1, age / span), e = 1 - Math.pow(1 - grow, 2), r0 = Math.max(4, BUBBLE_R * (a.scale ?? 1) * (0.12 + 0.88 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
-        const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(186,230,253,.10)'); gr.addColorStop(.75, 'rgba(56,189,248,.22)'); gr.addColorStop(1, 'rgba(14,165,233,.5)');
+        const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(221,214,254,.10)'); gr.addColorStop(.75, 'rgba(150,132,250,.23)'); gr.addColorStop(1, 'rgba(124,98,240,.5)');
         g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
-        ring(g, x, y, r0, '#7dd3fc', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
-        ring(g, x, y, r0 * (.35 + .65 * ((age * .6) % 1)), '#bae6fd', 1.3, .6 * (1 - ((age * .6) % 1)) * fade);
-        if (grow >= 1) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#bae6fd'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
+        ring(g, x, y, r0, '#b8acfd', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
+        ring(g, x, y, r0 * (.35 + .65 * ((age * .6) % 1)), '#ddd6fe', 1.3, .6 * (1 - ((age * .6) % 1)) * fade);
+        if (grow >= 1) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
         mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'smoke' && t <= (a.end ?? end)) {
         const left = (a.end ?? end) - t, fade = left < 3 ? Math.max(.25, left / 3) : 1, puff = Math.min(1, age / 1.2);
@@ -525,6 +538,23 @@ export default async function match(id, navCtx) {
         g.save(); g.lineCap = 'round';
         if (a.yaw == null) { g.globalAlpha = .16 * fade; g.fillStyle = '#e8eef5'; g.beginPath(); g.arc(x, y, half, 0, 7); g.fill(); g.setLineDash([5, 5]); ring(g, x, y, half, '#e8eef5', 1.8, .85 * fade); g.restore(); mark({ px: x, py: y, ability: a }); continue; }
         line(g, [x - dx, y - dy], [x + dx, y + dy], '#0b1216', 8, .6 * fade); line(g, [x - dx, y - dy], [x + dx, y + dy], '#e8eef5', 5, .92 * fade); line(g, [x - dx, y - dy], [x + dx, y + dy], c, 1.4, .95 * fade);
+        g.restore(); mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'ramp' && stands(a, t)) {
+        // Where it stands and which way it throws tanks are exact; its size is an estimate.
+        const s = Math.max(RAMP.long * 100 * v.k, 13), w = s * RAMP.wide / RAMP.long, fade = 1;
+        g.save(); g.globalAlpha = fade; g.translate(x, y); if (age < 1.2) ring(g, 0, 0, s * (.8 + age), c, 2, 1 - age / 1.2);
+        if (a.yaw == null) { ring(g, 0, 0, s * .6, ABILITY_FX.ramp.color, 2, fade); }
+        else {
+          g.globalAlpha = fade; g.rotate(a.yaw * Math.PI / 180); g.fillStyle = 'rgba(15,20,24,.85)'; g.strokeStyle = c; g.lineWidth = 1.6; g.beginPath(); g.rect(-s / 2, -w / 2, s, w); g.fill(); g.stroke();
+          g.strokeStyle = ABILITY_FX.ramp.color; g.lineWidth = Math.max(1.4, s * .09); g.lineJoin = 'round'; for (const u of [-.3, 0, .3]) { g.beginPath(); g.moveTo(s * (u - .1), -w * .3); g.lineTo(s * (u + .1), 0); g.lineTo(s * (u - .1), w * .3); g.stroke(); }
+        }
+        g.restore(); mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'wall' && stands(a, t)) {
+        // It runs along its yaw. Drawn to size, but never too thin to see.
+        const s = Math.max(WALL.long * 100 * v.k, 11), w = Math.max(WALL.thick * 100 * v.k, 3.4);
+        g.save(); g.translate(x, y); if (age < 1.2) ring(g, 0, 0, s * (.6 + age), c, 2, 1 - age / 1.2);
+        if (a.yaw != null) g.rotate(a.yaw * Math.PI / 180); g.fillStyle = '#d6d3d1'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1; g.beginPath(); g.rect(-s / 2, -w / 2, s, w); g.fill(); g.stroke();
+        g.strokeStyle = c; g.lineWidth = Math.max(1.3, w * .4); g.beginPath(); g.moveTo(-s / 2 + 1, 0); g.lineTo(s / 2 - 1, 0); g.stroke();
         g.restore(); mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'bush' && age < 25) {
         g.globalAlpha = age < 18 ? .9 : .9 * (1 - (age - 18) / 7); g.fillStyle = '#65a30d'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); g.globalAlpha = 1;
@@ -707,7 +737,7 @@ export default async function match(id, navCtx) {
       const tr = (ori.turret ?? ori.hull) * Math.PI / 180;
       const txW = Math.cos(hr) * sil.tx * mpx, tyW = Math.sin(hr) * sil.tx * mpx;
       const isSniper = code === 'Deadeye' || code === 'CanOpener';
-      const BL = Math.max(sil.gl || 0, isSniper ? 7.8 : tc === 'Heavy' ? 5.8 : tc === 'Light' ? 4.2 : 5.2) * mpx, gw = Math.max(1, mpx / 2.6);
+      const BL = (sil.gl || (isSniper ? 7.8 : tc === 'Heavy' ? 5.8 : tc === 'Light' ? 4.2 : 5.2)) * mpx, gw = Math.max(1, mpx / 2.6);
       g.save(); g.translate(x + txW, y + tyW); g.rotate(tr);
       if (ori.turret != null) {
         g.lineCap = 'round';
@@ -746,6 +776,11 @@ export default async function match(id, navCtx) {
     }
     g.fillStyle = c; g.strokeStyle = C.ground; g.lineWidth = 1.25;
     g.beginPath();
+    const plane = jet && isoMeshes.get('Vtol')?.forms?.at(-1);
+    if (plane) {   // the real shape from above, drawn once and kept
+      const path = plane.top ??= (() => { const q = new Path2D(); for (let t = 0; t < plane.T; t++) { const at = [0, 1, 2].map(k => plane.tri[t * 3 + k] * 3), turn = plane.N[t * 3 + 2] >= 0 ? at : at.reverse(); turn.forEach((o, k) => q[k ? 'lineTo' : 'moveTo'](plane.P[o + 1], plane.P[o])); q.closePath(); } return q; })();
+      const mpx = view.trueSize && perM ? perM : Math.max(perM, sScale * 2.15); g.scale(mpx, mpx); g.lineJoin = 'round'; g.strokeStyle = C.ground; g.lineWidth = 2.4 / mpx; g.stroke(path); g.fillStyle = c; g.fill(path); g.restore(); return;
+    }
     if (jet) {
       // Ikarus in jet form (only while its VTOL ability is flying it): sleek jet with swept wings and rear twin fins.
       g.moveTo(L * 1.15, 0); g.lineTo(L * 0.25, W * 0.55); g.lineTo(-L * 0.15, W * 1.75);
@@ -884,7 +919,11 @@ export default async function match(id, navCtx) {
         else if (w.kind === 'sonar') ring(g, x, y, size + 4 + 40 * (age / Math.max(.5, w.t1 - w.t0)), fx.color, 2, .9 * (1 - age / Math.max(.5, w.t1 - w.t0)));
         else if (w.kind === 'cloak') ring(g, x, y, size + 4 + 3 * Math.sin(t * 7), fx.color, 1.3, .8 * left, [2, 3]);
         else if (w.kind === 'jet') { if (t < w.tForm) ring(g, x, y, size + 14 - 9 * (age / Math.max(.3, w.tForm - w.t0)), fx.color, 2, .9); }
-        else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['siege', 'raise'].includes(w.kind) ? [4, 3] : undefined);
+        else if (w.kind === 'siege') {   // on its four legs
+          ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, [4, 3]); const out = deployForm([w], t, 'siege', 1), hull = (orientAt(p, t)?.hull ?? 0) * Math.PI / 180, L = Math.max(size * 1.45, 540 * v.k);
+          g.save(); g.translate(x, y); g.rotate(hull); g.globalAlpha = out; g.lineCap = 'round'; for (const [ink, wide] of [['#05080a', 2.4], [fx.color, 0]]) { g.strokeStyle = ink; g.lineWidth = Math.max(2.4, L * .09) + wide; for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) { g.beginPath(); g.moveTo(a * L * .3, b * L * .25); g.lineTo(a * L * (.3 + .48 * out), b * L * (.25 + .39 * out)); g.stroke(); } } g.restore();
+        }
+        else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['raise'].includes(w.kind) ? [4, 3] : undefined);
       }
       if (p.me) { ring(g, x, y, size + 6.5, color(p), 2.0, .92); ring(g, x, y, size + 9.5, '#fff', 1.1, .55); }
       if (p.name === view.focus && !p.me) ring(g, x, y, size + 7, C.ink, 1.6, .88);
@@ -1016,7 +1055,7 @@ export default async function match(id, navCtx) {
     for (const p of P) {
       if (!p.tank || seen.has(p.tank)) continue;
       seen.add(p.tank);
-      loading.push(loadArmorModel(p.tank).then(mesh => {
+      loading.push((SHAPESHIFTERS.has(p.code) ? loadForms(p.code) : loadArmorModel(p.tank)).then(mesh => {
         if (!mesh) return;
         isoMeshes.set(p.tank, mesh);
         if (p.code) isoMeshes.set(p.code, mesh);
@@ -1025,7 +1064,7 @@ export default async function match(id, navCtx) {
     }
     return isoMeshes;
   };
-  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image, P.flatMap(p => p.track.map(q => [q[1], q[2]]))); ensureIsoMeshes(); return isoTerrain; };
+  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image, P.flatMap(p => groundTrack(p.track, p.flights)), m.map); ensureIsoMeshes(); return isoTerrain; };
   // The clock on a clip, and who the pictures in it belong to.
   function clipStamp(g, v, t, note) {
     g.textAlign = 'left'; font(g, 14, 600); const label = `${clock(t)}  ${m.map ?? ''}${note ? ` · ${note}` : ''}`, w = g.measureText(label).width + 20, x = (v.w - w) / 2;   // the corners hold the compass, the Action cam, the tips and the credit
@@ -1117,7 +1156,7 @@ export default async function match(id, navCtx) {
   // The part that stays the same: what it did in the match and what it is built like.
   const tankFixed = p => {
     const spots = spotting?.players?.[p.name]?.spots, cell = (k, v) => el('div', {}, el('b', { class: 'num' }, num(v)), el('small', {}, k)), spent = p.points.filter(x => x.points);
-    const stat = Object.entries(p.bld ?? {}).filter(([k, [now, base]]) => STAT[k] && base && Math.abs(now - base) / base >= .005).map(([k, [now, base]]) => { const d = (now - base) / base, better = (d > 0) !== (STAT[k][1] === 1); return el('span', { class: `mv-chip ${better ? 'good' : 'bad'}`, title: `${round1(base)} → ${round1(now)}` }, `${STAT[k][0]} ${d > 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))}%`); });
+    const stat = Object.entries(p.bld ?? {}).filter(([k, [now, base]]) => STAT[k] && base && Math.abs((now - base) / base) >= .005).map(([k, [now, base]]) => { const d = (now - base) / base, better = (d > 0) !== (STAT[k][1] === 1); return el('span', { class: `mv-chip ${better ? 'good' : 'bad'}`, title: `${round1(base)} → ${round1(now)}` }, `${STAT[k][0]} ${d > 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))}%`); });
     return [el('div', { class: 'mv-tc-nums' }, cell('dealt', p.damage), cell('taken', p.damage_taken), cell('kills', p.kills), cell('blocked', p.blocked), cell('assist', p.assist), spots != null ? cell('spotted (est.)', spots) : null),
       group('Components', p.components.length ? el('div', { class: 'mv-parts' }, partsOf('components', p.components), p.hidden_slots ? el('span', { class: 'mv-part unknown', title: `The replay names ${p.components.length} of 3 components. ${m.hidden_components.join(', ')} never show up for anyone in the replays checked, so it is most likely one of those. The slot could also be empty.` }, `${p.hidden_slots} not shown: likely ${m.hidden_components.join(', ').replace(/, ([^,]+)$/, ' or $1')}`) : null) : el('small', { class: 'few' }, 'Not in the replay')),
       group('Keystone and shells', p.keystone || p.shells.length ? el('div', { class: 'mv-parts' }, p.keystone ? el('span', { class: 'mv-part key' }, p.keystone) : null, partsOf('ammo', p.shells)) : null),
@@ -1172,12 +1211,12 @@ export default async function match(id, navCtx) {
   const abilityText = a => {
     const durLine = a.dur != null
       ? `${a.exactEnd ? 'Lasted' : 'Est. duration'} ${a.dur} s (until ${clock(a.end)})${a.extraPts ? ` · base ${a.baseDur} s + ${a.extraPts} pt${a.extraPts > 1 ? 's' : ''} Repulsor Duration` : a.baseDur && !a.exactEnd ? ' from GameData' : ''}`
-      : a.kind === 'bush' ? 'The replay doesn\'t say when it went' : 'End not in the replay';
+      : a.kind === 'ramp' || a.kind === 'wall' ? 'Stood until the end of the replay' : a.kind === 'bush' ? 'The replay doesn\'t say when it went' : 'End not in the replay';
     return [`${KIND[a.kind] ?? a.kind} at ${clock(a.t)}`,
       a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
       durLine,
       a.keystoneNote,
-      a.kind === 'bubble' ? 'Where and when are exact; the size drawn is an estimate (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
+      a.kind === 'bubble' ? 'Where and when are exact; the size drawn is an estimate (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'ramp' ? `Where it stands and which way it launches are exact; its size is an estimate` : a.kind === 'wall' ? 'Where it stands and which way it runs are exact; its size is measured from walls placed side by side' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
   };
   const describeHit = hit => {
     if (hit.tank) return { kind: 'tank', tank: hit.tank };
@@ -2143,7 +2182,7 @@ function telemetryCard(tel, allPlayers, me, end) {
     series: [{ get: x => x.ours, cls: 'ally', step: true, end }, { get: x => x.theirs, cls: 'enemy', step: true, end }], y: { min: 0 }, height: 130,
     tip: x => [clock(x.t), `Your team: ${num(x.ours)} HP`, `Enemy team: ${num(x.theirs)} HP`], label: 'Team health over time' }) : null;
   const zoneLabel = { heal: 'Heal', ammo: 'Ammo', ability: 'Energy' };
-  const depLabel = { bush: 'Bush', smoke: 'Smoke', bubble: 'Bubble', push: 'Bubble', mortar: 'Mortar', spot_pulse: 'Spot pulse' };
+  const depLabel = { bush: 'Bush', smoke: 'Smoke', bubble: 'Bubble', push: 'Bubble', mortar: 'Mortar', spot_pulse: 'Spot pulse', ramp: 'Ramp', wall: 'Wall' };
   const pingLabel = tag => tag.replace(/\./g, ' · ');
   const cues = tel.cues ?? {}, cueFires = new Map();
   for (const [, name] of cues.fires ?? []) if (name) cueFires.set(name, (cueFires.get(name) ?? 0) + 1);
@@ -2204,8 +2243,13 @@ function telemetryCard(tel, allPlayers, me, end) {
 // Stats the replay reports for each tank, against the GameData base. Lower is better for these.
 const STAT = { MaxHealth: ['Health', 0], MaxReverseSpeed: ['Reverse speed', 0], AccelerationTime: ['Acceleration time', 1], ReloadTime: ['Reload', 1], IntraClipReloadTime: ['Reload between shells', 1],
   AbilityCost: ['Ability cost', 1], ShellDamage: ['Shell damage', 0], ShellPenetration: ['Penetration', 0], HullTraverseSpeed: ['Hull traverse', 0], TurretTraverseSpeed: ['Turret traverse', 0],
-  GunTraverseSpeed: ['Gun traverse', 0], ShellVelocity: ['Shell speed', 0], CamoPercentage: ['Camouflage', 0] };
-const round1 = v => v == null ? '–' : Number.isInteger(v) ? String(v) : (Math.round(v * 100) / 100).toString();
+  GunTraverseSpeed: ['Gun traverse', 0], ShellVelocity: ['Shell speed', 0], CamoPercentage: ['Camouflage', 0],
+  BaseDispersionPenalty: ['Aiming spread', 1], DispersionReductionSpeed: ['Aim speed', 0], PreciseDispersionTime: ['Time to precision aim', 1], MovementDispersionPenalty: ['Spread from driving', 1],
+  HullTraverseDispersionPenalty: ['Spread from turning the hull', 1], TurretTraverseDispersionPenalty: ['Spread from turning the turret', 1], FiringDispersionPenalty: ['Spread from firing', 1],
+  GunMaxDepression: ['Gun depression', 0], ShellSwapTime: ['Shell swap', 1], SecondaryShells: ['Second shell type, starting count', 0], TertiaryShells: ['Third shell type, starting count', 0], MaxStrafingSpeed: ['Sideways speed', 0],
+  AbilityCooldown: ['Ability cooldown', 1], InitialAbilityResource: ['Starting energy', 0], DamageDealtEnergy: ['Energy per damage dealt', 0], DamageTakenEnergy: ['Energy per damage taken', 0], BounceEnergy: ['Energy per bounce', 0],
+  SpottingAssistEnergy: ['Energy per spotting assist', 0], TrackingAssistEnergy: ['Energy per tracking assist', 0] };
+const round1 = v => v == null ? '–' : Number.isInteger(v) ? String(v) : String(Math.abs(v) < 1 ? +v.toPrecision(3) : Math.round(v * 100) / 100);
 function effectiveBuildCard(P, me, catalog) {
   const list = P.filter(p => p.bld && Object.keys(p.bld).length);
   if (!list.length) return null;
@@ -2213,10 +2257,10 @@ function effectiveBuildCard(P, me, catalog) {
   const body = el('div', { class: 'mv-eff' }), pick = el('select', { 'aria-label': 'Tank', onchange: e => show(list.find(p => p.name === e.target.value)) });
   for (const p of list) pick.append(el('option', { value: p.name, selected: p === first }, `${p.me ? YOU : p.name} · ${p.tank}${p.me ? '' : p.team === me?.team ? ' (team)' : ' (enemy)'}`));
   const show = p => {
-    const rows = Object.entries(p.bld).filter(([k]) => STAT[k]).map(([k, [now, base]]) => ({ k, now, base, d: base ? (now - base) / base : 0 }));
+    const rows = Object.entries(p.bld).filter(([k, [now, base]]) => STAT[k] && (now || base)).map(([k, [now, base]]) => ({ k, now, base, d: base ? (now - base) / base : now ? 1 : 0 }));
     const changed = rows.filter(r => Math.abs(r.d) >= 0.005).length;
     body.replaceChildren(table([{ head: 'Stat', cell: r => STAT[r.k][0] }, { head: 'Base', num: true, cell: r => round1(r.base) }, { head: 'Effective', num: true, cell: r => round1(r.now) },
-      { head: 'Change', num: true, cell: r => { if (Math.abs(r.d) < 0.005) return '–'; const better = (r.d > 0) !== (STAT[r.k][1] === 1); return el('span', { class: `mv-delta ${better ? 'up' : 'down'}` }, `${r.d > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.d * 1000) / 10)}%`); } }], rows, { dense: true }),
+      { head: 'Change', num: true, cell: r => { if (Math.abs(r.d) < 0.005) return '–'; const better = (r.d > 0) !== (STAT[r.k][1] === 1); return el('span', { class: `mv-delta ${better ? 'up' : 'down'}` }, `${r.d > 0 ? '▲' : '▼'} ${r.base ? `${Math.abs(Math.round(r.d * 1000) / 10)}%` : `+${round1(r.now)}`}`); } }], rows, { dense: true }),
     p.points.some(x => x.points) ? el('div', { class: 'mv-tc-group' }, el('div', { class: 'eyebrow' }, 'Talent points'), el('div', { class: 'mv-parts' }, p.points.filter(x => x.points).map(x => el('span', { class: 'mv-part' }, x.name, el('b', { class: 'num' }, `${x.points}/${x.max}`)))), note('Worked out from the difference between base and effective stats, and only shown when exactly one answer fits. Talents that change none of these stats aren\'t listed.')) : '',
     note(`${changed ? `${changed} of ${rows.length} stats differ from the tank's base` : 'Every stat matches the tank\'s base'}. Values are as the replay sent them when the tank spawned (talents, components and shells included). Green is better for the tank, red worse.`));
   };

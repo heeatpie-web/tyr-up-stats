@@ -5,6 +5,7 @@
 
 import { get } from './core.js';
 import { renderer } from './gl3d.js';
+import { facesOpen, sightFrom } from './armorsight.js';
 
 const models = new Map();   // tank -> Promise of the prepared mesh, or null
 const ZONES = ['Front', 'Right side', 'Rear', 'Left side'];
@@ -109,6 +110,11 @@ const mix = (hex, a) => {
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Turn the server's mesh into per-triangle data in this file's axes (X right, Y forward, Z up, metres).
+// The barrel's outline, [[metres forward of its joint, radius], ...]: a collar, the tube, the muzzle and its dark end.
+function gunShape({ length, r, muzzle }) {
+  const L = length / 100, a = r / 100, b = muzzle / 100, collar = Math.min(0.5, L * 0.16), brake = Math.min(0.7, L * 0.14);
+  return [[0, 0], [0, a * 1.55], [collar, a * 1.55], [collar + 0.05, a * 1.1], [L - brake, a], [L - brake + 0.02, b], [L, b], [L, b * 0.55], [L - 0.12, 0]];
+}
 function prepare(m) {
   const n = m.pos.length / 3, P = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -142,7 +148,8 @@ function prepare(m) {
     const key = `${PARTS[m.part[t]]}|${ZONES[zone[t]]}`;
     (groups.get(key) ?? groups.set(key, []).get(key)).push(t);
   }
-  return { P, C, N, zone, T, tri: m.tri, thick: m.thick, part: m.part, absorb, maxT, R: Math.sqrt(r2), mid, lo, hi, pivot: m.pivot ? [m.pivot[0] / 100, m.pivot[2] / 100, m.pivot[1] / 100] : null, groups, name: m.name, code: m.code };
+  return { P, C, N, zone, T, tri: m.tri, thick: m.thick, part: m.part, absorb, maxT, R: Math.sqrt(r2), mid, lo, hi, pivot: m.pivot ? [m.pivot[0] / 100, m.pivot[2] / 100, m.pivot[1] / 100] : null,   // forward, right, up: the order the renderer's vertices have
+    gun: m.gun ? { at: [m.gun.at[0] / 100, m.gun.at[2] / 100, m.gun.at[1] / 100], shape: gunShape(m.gun) } : null, groups, name: m.name, code: m.code };
 }
 
 export const loadArmorModel = tank => {
@@ -152,6 +159,13 @@ export const loadArmorModel = tank => {
   }
   return models.get(tank);
 };
+
+// A tank with the shapes its ability gives it, Ikarus as a jet and Arbalest on its legs: { ...mesh, forms: [mesh, ...], formSeconds } from
+// tank to deployed, or the plain mesh for any other tank or when they aren't there.
+export const SHAPESHIFTERS = new Set(['Vtol', 'CanOpener']);
+const formsOf = new Map();
+export const loadForms = code => formsOf.get(code) ?? formsOf.set(code, Promise.all([loadArmorModel(code), get('/api/armor-model', { tank: code }), get('/api/armor-model', { tank: code, form: 'deployed' })])
+  .then(([mesh, m, to]) => { if (mesh && to?.frames) { mesh.forms ??= to.frames.map((pos, k) => prepare({ ...m, pos, pivot: to.pivots[k], gun: m.gun && { ...m.gun, at: to.guns[k], length: to.guns[k][3] } })); mesh.formSeconds = to.seconds; } return mesh; }).catch(() => null)).get(code);
 
 // Point-in-triangle hit test (screen coordinates) for hover inspection.
 function inTri(px, py, ax, ay, bx, by, cx, cy) {
@@ -270,6 +284,7 @@ export function armorTank3d({
       for (const p of [part, null]) for (const aim of aims) { struck ??= firstPlate(M, shotFrom, aim, p); }
     }
     if (!struck && ids.length) { const t = ids.reduce((a, q) => M.C[q * 3] ** 2 + M.C[q * 3 + 1] ** 2 > M.C[a * 3] ** 2 + M.C[a * 3 + 1] ** 2 ? q : a, ids[0]); struck = { t, at: [M.C[t * 3], M.C[t * 3 + 1], M.C[t * 3 + 2]], cos: 1 }; }
+    if (struck && shotFrom) struck.outer = firstPlate(M, shotFrom, struck.at);   // a skirt or track in front of the plate is where the shell is seen to land
   };
   const activePen = () => pen != null && pen > 0;
   // What a shell from `shotFrom` meets on this plate: { mm, reach }. Without a direction, the plate's own thickness.
@@ -300,7 +315,7 @@ export function armorTank3d({
     for (const [k, ds] of dotsBy) {
       const ids = M.groups.get(k); if (!ids) continue;
       const area = t => { const a = M.tri[t * 3] * 3, b = M.tri[t * 3 + 1] * 3, c = M.tri[t * 3 + 2] * 3, P = M.P, u = [0, 1, 2].map(q => P[b + q] - P[a + q]), v = [0, 1, 2].map(q => P[c + q] - P[a + q]); return Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]); };
-      const pool = ids.map(t => [t, area(t)]).sort((a, b) => b[1] - a[1]).slice(0, Math.max(6, Math.ceil(ids.length / 3)));   // the big outer plates, not bolts
+      const want = Math.max(6, Math.ceil(ids.length / 3)), big = ids.map(t => [t, area(t)]).sort((a, b) => b[1] - a[1]).slice(0, want * 2), open = big.filter(([t]) => facesOpen(M, t)).slice(0, want), pool = open.length ? open : big;   // the big outer plates, not bolts or inner faces
       ds.slice(0, 60).forEach((d, i) => {
         const t = pool[Math.floor((i * 0.6180339887 + hash(ids.length)) % 1 * pool.length)][0], a = M.tri[t * 3] * 3, b = M.tri[t * 3 + 1] * 3, c = M.tri[t * 3 + 2] * 3, u = 0.2 + 0.55 * hash(i * 3 + t), w = (1 - u) * (0.2 + 0.6 * hash(i + t * 5));
         dotSpots.push({ t, col: OUT[d.outcome] ?? '#fff', p: [0, 1, 2].map(q => M.P[a + q] + (M.P[b + q] - M.P[a + q]) * u + (M.P[c + q] - M.P[a + q]) * w) });
@@ -310,7 +325,7 @@ export function armorTank3d({
   };
 
   const picture = document.createElement('canvas'), pg = picture.getContext('2d');   // the model as last drawn; the tracer goes over it
-  let pictureKey = '', projected = null;
+  let pictureKey = '', projected = null, sight = null;
   const projection = () => {
     const yr = view.yaw * Math.PI / 180, pr = view.pitch * Math.PI / 180, cy = Math.cos(yr), sy = Math.sin(yr), cp = Math.cos(pr), sp = Math.sin(pr);
     const px = Math.min(width, height) * (compact ? 0.56 : 0.47) / mesh.R * view.zoom, m = mesh.mid;
@@ -327,6 +342,19 @@ export function armorTank3d({
     order.sort((a, b) => depth[a] - depth[b]);
     return projected = { key: pictureKey, SX, SY, SD, order };
   };
+  const clear = hit => hit.at.map((v, k) => v + (shotFrom ? shotFrom[k] / (Math.hypot(...shotFrom) || 1) : mesh.N[hit.t * 3 + k]) * 0.03);   // just off the plate, on the side the shell came from
+  // What this side of the tank shows: worked out when the view changes, not for every step of an animation.
+  const inSight = V => {
+    if (sight?.key === pictureKey) return sight;
+    const seen = sightFrom(mesh, V), spots = spotsOf().map(d => V.face(d.t) >= 0.05 && seen(d.p));
+    const side = h => shotFrom && shotFrom.reduce((q, v, k) => q + v * mesh.N[h.t * 3 + k], 0) < 0 ? -1 : 1, shows = h => V.face(h.t) * side(h) > 0 && seen(clear(h));   // the face the shell met must be turned this way too
+    const badges = numbers && !plateMode ? [...cell].map(([k, cl]) => {   // a count sits in the middle of the plates of its zone that can be seen
+      const ids = mesh.groups.get(k); if (!val(cl) || !ids) return null;
+      let x = 0, y = 0, shown = 0; for (const t of ids) { const c = [0, 1, 2].map(q => mesh.C[t * 3 + q]); if (V.face(t) < 0.12 || !seen(c)) continue; const at = V.at(...c); x += at[0]; y += at[1]; shown++; }
+      return shown >= ids.length * 0.15 ? { cl, x: x / shown, y: y / shown } : null;
+    }).filter(Boolean) : [];
+    return sight = { key: pictureKey, seen, spots, away: spots.filter(v => !v).length, badges, struck: !struck ? null : shows(struck) ? struck.at : struck.outer && shows(struck.outer) ? struck.outer.at : null };
+  };
   const swap = v => [v[1], v[0], v[2]];   // (right, forward, up) -> the renderer's (forward, right, up)
   function drawPicture() {
     const key = `${view.yaw.toFixed(2)}|${view.pitch.toFixed(2)}|${view.zoom.toFixed(3)}|${width}x${height}`;
@@ -335,7 +363,8 @@ export function armorTank3d({
     picture.width = canvas.width; picture.height = canvas.height;
     if (gl) {
       gl.begin({ w: width, h: height, ratio: dpr, rows: [swap(V.right), swap(V.up), swap(V.eye)], scale: V.px, ox: V.ox, oy: V.oy, reach: M.R * 6 });
-      gl.tank({ mesh: M, colors: col, light: swap([0, 1, 2].map(k => -0.25 * V.right[k] + 0.48 * V.up[k])), shade: [0.5, 0.58, 0.52, 1] });
+      gl.tank({ mesh: M, colors: col, light: swap([0, 1, 2].map(k => -0.25 * V.right[k] + 0.48 * V.up[k])), shade: [0.5, 0.58, 0.52, 1],
+        gun: M.gun ? { ...M.gun, color: [0.36, 0.4, 0.44] } : null });   // no armor value of its own, so plain steel
       pg.drawImage(gl.canvas, 0, 0); return;
     }
     const { SX, SY, order } = project(); pg.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -347,28 +376,30 @@ export function armorTank3d({
   }
 
   function drawMesh() {
-    const M = mesh; drawPicture(); const V = projection(), pencheck = activePen();
+    const M = mesh; drawPicture(); const V = projection(), pencheck = activePen(), S = inSight(V);
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, canvas.width, canvas.height); g.drawImage(picture, 0, 0); g.scale(dpr, dpr);
     if (hoverTri >= 0) {   // the plate under the pointer
       const at = [0, 1, 2].map(k => { const v = M.tri[hoverTri * 3 + k] * 3; return V.at(M.P[v], M.P[v + 1], M.P[v + 2]); });
       g.beginPath(); at.forEach((p, k) => k ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); g.fillStyle = 'rgba(255,255,255,0.3)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke();
     }
-    for (const d of spotsOf()) {
-      if (V.face(d.t) < 0.05) continue;   // on the far side of the tank
+    for (const [i, d] of spotsOf().entries()) {
+      if (!S.spots[i]) continue;   // on another side, or behind another part of the tank
       const [x, y] = V.at(...d.p); g.beginPath(); g.arc(x, y, compact ? 3.1 : 4.1, 0, 6.3); g.fillStyle = d.col; g.fill(); g.strokeStyle = 'rgba(0,0,0,.85)'; g.lineWidth = 1.15; g.stroke();
     }
 
     // The struck plate: a ring and a dot on the spot, so the armor's own colours stay readable all around it.
     if (struck) {
-      const [hitX, hitY] = V.at(...struck.at), p = tracer ? clamp(tracer.progress ?? 1, 0, 1) : 1, out = tracer?.outcome ?? hilite.outcome, hitCol = out === 'deflect' ? '#fbbf24' : '#f87171';
+      const [hitX, hitY] = V.at(...(S.struck ?? struck.at)), p = tracer ? clamp(tracer.progress ?? 1, 0, 1) : 1, out = tracer?.outcome ?? hilite.outcome, hitCol = out === 'deflect' ? '#fbbf24' : '#f87171';
       g.save(); g.lineCap = 'round';
       if (tracer || shotFrom) {
         const f = shotFrom ?? [tracer.fromX ?? 0, tracer.fromY ?? 1, tracer.fromZ ?? 0.2], l = Math.hypot(...f) || 1, [sx, sy] = V.at(...struck.at.map((v, k) => v + f[k] / l * M.R * 2.1)), mixP = u => [sx + (hitX - sx) * u, sy + (hitY - sy) * u];
+        const free = u => S.seen(struck.at.map((v, k) => v + f[k] / l * M.R * 2.1 * (1 - u) + f[k] / l * 0.03));   // the tank hides the part of the path behind it
+        const along = (a, b, col, w) => { for (let n = 0, m = Math.max(1, Math.ceil((b - a) * 28)); n < m; n++) { const u = a + (b - a) * n / m, v = a + (b - a) * (n + 1) / m; if (free((u + v) / 2)) path(mixP(u), mixP(v), col, w); } };
         const path = (a, b, col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); };
-        g.setLineDash([4, 3]); g.globalAlpha = 0.65; path([sx, sy], [hitX, hitY], hitCol, 1.6); g.setLineDash([]); g.globalAlpha = 1;
-        if (tracer) { path(mixP(Math.max(0, p - 0.35)), mixP(p), hitCol, 4); path(mixP(Math.max(0, p - 0.35)), mixP(p), '#fff', 1.8); }
+        g.globalAlpha = 0.65; along(0, 1, hitCol, 1.6); g.setLineDash([]); g.globalAlpha = 1;
+        if (tracer) { along(Math.max(0, p - 0.35), p, hitCol, 4); along(Math.max(0, p - 0.35), p, '#fff', 1.8); }
       }
-      if (p >= 0.85) {
+      if (p >= 0.85 && S.struck) {
         const q = (p - 0.85) / 0.15, rad = compact ? 8 : 11;
         g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.7)'; g.beginPath(); g.arc(hitX, hitY, rad, 0, 6.3); g.stroke();
         g.lineWidth = 2.2; g.strokeStyle = hitCol; g.stroke(); g.globalAlpha = 0.7 * (1 - q * 0.6); g.beginPath(); g.arc(hitX, hitY, rad + q * 8, 0, 6.3); g.stroke(); g.globalAlpha = 1;
@@ -379,13 +410,12 @@ export function armorTank3d({
     }
 
     // Zone count badges (only when numbers enabled & not in pure plate mode).
-    if (numbers && !plateMode) for (const [k, cl] of cell) {
-      const v = val(cl), ids = M.groups.get(k); if (!v || !ids) continue;
-      let sx = 0, sy = 0, face = 0; for (const t of ids) { const [x, y] = V.at(M.C[t * 3], M.C[t * 3 + 1], M.C[t * 3 + 2]); sx += x; sy += y; face += V.face(t); }
-      const n = ids.length; if (face / n < 0.12) continue;
+    for (const { cl, x, y } of S.badges) {
       g.fillStyle = '#fff'; g.font = '700 13px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)';
-      const text = String(mode === 'imp' ? cl.hits + cl.bounces : v); g.strokeText(text, sx / n, sy / n); g.fillText(text, sx / n, sy / n); g.textBaseline = 'alphabetic';
+      const text = String(val(cl)); g.strokeText(text, x, y); g.fillText(text, x, y); g.textBaseline = 'alphabetic';
     }
+    const away = struck && !S.struck ? 'This hit is on the other side' : S.away ? `${S.away} more on the sides you can't see` : '';
+    if (away) { g.fillStyle = ink; g.globalAlpha = 0.8; g.font = '600 11px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillText(away, 8, 16); g.globalAlpha = 1; }
     if (compact) return;
     g.fillStyle = ink; g.globalAlpha = 0.72; g.font = '700 10px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
     g.fillText(`${M.name ?? label} · ${M.maxT} mm max · drag to turn, scroll to zoom`, 8, height - 8); g.globalAlpha = 1;
@@ -486,7 +516,7 @@ export function armorTank3d({
       canvas.style.maxWidth = full ? 'none' : `${home.width}px`;
       canvas.style.width = full ? '100vw' : '100%';
       canvas.style.height = full ? '100vh' : 'auto';
-      paint();
+      pictureKey = ''; paint();
     };
     box.addEventListener('fullscreenchange', fit);
     box.append(btn);

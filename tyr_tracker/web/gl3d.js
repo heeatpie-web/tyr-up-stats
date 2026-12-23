@@ -15,20 +15,27 @@ uniform float uDepth;                       // clip depth per unit
 uniform vec3 uAt; uniform float uSize;      // where the tank stands, units per metre
 uniform vec2 uHull, uTurret;                // cos, sin
 uniform vec2 uSlope;                        // the ground's slope east and south: the tank leans with it
+uniform vec3 uTilt;                         // in the air: nose up and right side down (radians), and the height it turns about (metres)
 uniform vec3 uPivot, uLift;                 // turret pivot (metres), extra turret offset (metres)
-uniform vec4 uGun;                          // the barrel: length, width, pitch (radians), height; length 0 for the tank itself
+uniform vec2 uGun;                          // the barrel: how much thicker than life, pitch (radians); 0 for the tank itself
+uniform vec3 uGunAt;                        // the joint it tips about (metres)
 out vec3 vN; out vec4 vC; flat out float vPart;
 void main() {
   vec3 p = aPos, n = aNrm; vec2 r = uHull;
   if (uGun.x > 0.0) {
-    float c = cos(uGun.z), d = sin(uGun.z); p *= vec3(uGun.x, uGun.y, uGun.y);
-    p = vec3(p.x * c - p.z * d + uPivot.x, p.y + uPivot.y, p.x * d + p.z * c + uGun.w); n = vec3(n.x * c - n.z * d, n.y, n.x * d + n.z * c);
+    float c = cos(uGun.y), d = sin(uGun.y); p.yz *= uGun.x;
+    p = vec3(p.x * c - p.z * d, p.y, p.x * d + p.z * c) + uGunAt; n = vec3(n.x * c - n.z * d, n.y, n.x * d + n.z * c);
   }
   if (aPart > 0.5 && aPart < 1.5) {
     p -= uPivot;
     vec2 a = vec2(uTurret.x * uHull.x + uTurret.y * uHull.y, uTurret.y * uHull.x - uTurret.x * uHull.y);   // turret angle relative to the hull
     p.xy = vec2(p.x * a.x - p.y * a.y, p.x * a.y + p.y * a.x); n.xy = vec2(n.x * a.x - n.y * a.y, n.x * a.y + n.y * a.x);
     p += uPivot + uLift;
+  }
+  if (uTilt.x != 0.0 || uTilt.y != 0.0) {
+    vec2 a = vec2(cos(uTilt.y), sin(uTilt.y)), b = vec2(cos(uTilt.x), sin(uTilt.x)); p.z -= uTilt.z;
+    p.yz = vec2(p.y * a.x + p.z * a.y, p.z * a.x - p.y * a.y); n.yz = vec2(n.y * a.x + n.z * a.y, n.z * a.x - n.y * a.y);
+    p.xz = vec2(p.x * b.x - p.z * b.y, p.x * b.y + p.z * b.x); n.xz = vec2(n.x * b.x - n.z * b.y, n.x * b.y + n.z * b.x); p.z += uTilt.z;
   }
   p.xy = vec2(p.x * r.x - p.y * r.y, p.x * r.y + p.y * r.x); n.xy = vec2(n.x * r.x - n.y * r.y, n.x * r.y + n.y * r.x);
   p.z += dot(p.xy, uSlope); n = vec3(n.xy - uSlope * n.z, n.z);
@@ -60,8 +67,13 @@ void main() {
 }`;
 const GROUND_FS = `#version 300 es
 precision highp float;
-in vec2 vUv; in vec4 vC; uniform sampler2D uTex; out vec4 o;
-void main() { o = vC.a > 0.5 ? vec4(vC.rgb, 1.0) : vec4(texture(uTex, vUv).rgb, 1.0); }`;
+in vec2 vUv; in vec4 vC; uniform sampler2D uTex, uGrain; uniform float uTiles; out vec4 o;
+void main() {
+  if (vC.a > 0.5) { o = vec4(vC.rgb, 1.0); return; }
+  // Fine grain up close, which no map picture has. From further off its smaller copies are plain grey, so it fades by itself.
+  vec2 q = vUv * uTiles; float grain = texture(uGrain, vec2(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8)).r + texture(uGrain, vec2(q.x * 0.35 + q.y * 0.22, q.y * 0.35 - q.x * 0.22) + 0.21).r - 1.0;
+  o = vec4(texture(uTex, vUv).rgb * (1.0 + grain * 0.4), 1.0);
+}`;
 // A standing sheet of smoke: soft ends and top, slow drifting noise, dense enough to read as something you can't see through.
 const SMOKE_VS = `#version 300 es
 precision highp float;
@@ -97,6 +109,20 @@ function program(gl, vs, fs, attribs) {
   return { p, at };
 }
 
+// A square of grey noise that repeats without a seam, from broad patches down to grit. Mean 0.5.
+function grainTile(n = 256) {
+  const v = new Float32Array(n * n), out = new Uint8Array(n * n);
+  for (const [cells, amount] of [[8, 0.2], [24, 0.25], [64, 0.3], [128, 0.25]]) {
+    const at = Float32Array.from({ length: cells * cells }, (_, i) => { const x = Math.sin(i * 127.1 + cells * 311.7) * 43758.5453; return x - Math.floor(x) - 0.5; }), s = f => f * f * (3 - 2 * f);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = i / n * cells, y = j / n * cells, a = Math.floor(x), b = Math.floor(y), fx = s(x - a), fy = s(y - b), q = (p, r) => at[(r % cells) * cells + p % cells];
+      v[j * n + i] += amount * ((q(a, b) * (1 - fx) + q(a + 1, b) * fx) * (1 - fy) + (q(a, b + 1) * (1 - fx) + q(a + 1, b + 1) * fx) * fy);
+    }
+  }
+  for (let i = 0; i < n * n; i++) out[i] = Math.round(Math.max(0, Math.min(1, 0.5 + v[i])) * 255);
+  return { n, out };
+}
+
 function createRenderer() {
   const canvas = document.createElement('canvas');
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
@@ -121,13 +147,26 @@ function createRenderer() {
     attr(0, 3, gl.FLOAT, false, 28, 0); attr(1, 3, gl.FLOAT, false, 28, 12); attr(2, 1, gl.FLOAT, false, 28, 24);
     m = { vao, n: M.T * 3, colors: null }; meshes.set(M, m); return m;
   };
-  // A six-sided gun barrel one metre long and one wide, along +x: part 1, so it turns with the turret.
-  const barrel = (() => {
-    const v = []; for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2, b = (k + 1) / 6 * Math.PI * 2, c = (a + b) / 2, q = (x, r) => [x, Math.cos(r) / 2, Math.sin(r) / 2, 0, Math.cos(c), Math.sin(c)]; v.push(...q(0, a), ...q(1, a), ...q(1, b), ...q(0, a), ...q(1, b), ...q(0, b)); }
-    const vao = gl.createVertexArray(); gl.bindVertexArray(vao); buffer(new Float32Array(v)); attr(0, 3, gl.FLOAT, false, 24, 0); attr(1, 3, gl.FLOAT, false, 24, 12); return { vao, n: 36 };
-  })();
+  // A gun barrel turned on a lathe: shape is [[metres forward of its joint, radius], ...] from back to front. Part 1, so it turns with the turret.
+  const barrels = new WeakMap(), SIDES = 10;
+  const barrelOf = shape => {
+    let b = barrels.get(shape); if (b) return b;
+    const v = [], at = (x, r, a, n) => [x, Math.cos(a) * r, Math.sin(a) * r, n[0], Math.cos(a) * n[1], Math.sin(a) * n[1]];
+    for (let q = 0; q + 1 < shape.length; q++) {
+      const [x0, r0] = shape[q], [x1, r1] = shape[q + 1], l = Math.hypot(x1 - x0, r1 - r0) || 1, n = [(r0 - r1) / l, (x1 - x0) / l];
+      for (let k = 0; k < SIDES; k++) { const a = k / SIDES * Math.PI * 2, c = (k + 1) / SIDES * Math.PI * 2; v.push(...at(x0, r0, a, n), ...at(x1, r1, a, n), ...at(x1, r1, c, n), ...at(x0, r0, a, n), ...at(x1, r1, c, n), ...at(x0, r0, c, n)); }
+    }
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao); buffer(new Float32Array(v)); attr(0, 3, gl.FLOAT, false, 24, 0); attr(1, 3, gl.FLOAT, false, 24, 12);
+    b = { vao, n: v.length / 6 }; barrels.set(shape, b); return b;
+  };
   const sheet = (() => { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); buffer(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1])); attr(0, 2, gl.FLOAT, false, 0, 0); return { vao, n: 6 }; })();
-  let cam = null;
+  let cam = null, grain = null;
+  const grainTexture = () => {
+    if (grain) return grain;
+    const { n, out } = grainTile(); grain = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, grain);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, n, n, 0, gl.RED, gl.UNSIGNED_BYTE, out); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); return grain;
+  };
   const camera = u => { gl.uniformMatrix3fv(u.uCam, false, cam.m); gl.uniform4fv(u.uView, cam.view); gl.uniform1f(u.uDepth, cam.depth); };
 
   return {
@@ -141,7 +180,7 @@ function createRenderer() {
       gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     },
     // Ground geometry: `key` is the object it belongs to, build() returns { pos, uv, col, index }, texture a canvas (redrawn when `version` changes).
-    ground({ key, build, texture, version, at, size, depthOnly = false, bias = 0 }) {
+    ground({ key, build, texture, version, at, size, tiles = 1, depthOnly = false, bias = 0 }) {
       let q = grounds.get(key);
       if (!q) {
         const d = build(), vao = gl.createVertexArray(); gl.bindVertexArray(vao);
@@ -156,11 +195,12 @@ function createRenderer() {
         q.version = version;
       }
       gl.useProgram(ground.p); camera(ground.at); gl.uniform3fv(ground.at.uAt, at); gl.uniform3fv(ground.at.uSize, size); gl.uniform1f(ground.at.uBias, bias); gl.uniform1i(ground.at.uTex, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, grainTexture()); gl.uniform1i(ground.at.uGrain, 1); gl.uniform1f(ground.at.uTiles, tiles); gl.activeTexture(gl.TEXTURE0);
       if (depthOnly) gl.colorMask(false, false, false, false);
       gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, q.type, 0); gl.colorMask(true, true, true, true);
     },
     // One tank. colors: a byte RGBA per triangle (armor), or null to use tint/tracks (replay).
-    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0] }) {
+    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0], tilt = [0, 0, 0] }) {
       const m = uploadMesh(mesh), u = tank.at, tur = turret ?? hull; gl.useProgram(tank.p); camera(u); gl.bindVertexArray(m.vao);
       if (colors) {
         const v = new Uint8Array(m.n * 4); for (let t = 0; t < mesh.T; t++) for (let k = 0; k < 3; k++) v.set(colors.subarray(t * 4, t * 4 + 4), (t * 3 + k) * 4);
@@ -168,14 +208,14 @@ function createRenderer() {
       } else { gl.disableVertexAttribArray(3); gl.vertexAttrib4f(3, 1, 1, 1, 1); }
       gl.uniform3fv(u.uAt, at); gl.uniform1f(u.uSize, size); gl.uniform2f(u.uHull, Math.cos(hull), Math.sin(hull)); gl.uniform2f(u.uTurret, Math.cos(tur), Math.sin(tur));
       gl.uniform3fv(u.uPivot, pivot); gl.uniform3fv(u.uLift, lift); gl.uniform3fv(u.uLight, light); gl.uniform3fv(u.uEye, cam.eye); gl.uniform4fv(u.uShade, shade);
-      gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform3fv(u.uTracks, tracks); gl.uniform1f(u.uUseTint, colors ? 0 : 1); gl.uniform4f(u.uGun, 0, 0, 0, 0); gl.uniform2fv(u.uSlope, slope);
+      gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform3fv(u.uTracks, tracks); gl.uniform1f(u.uUseTint, colors ? 0 : 1); gl.uniform2f(u.uGun, 0, 0); gl.uniform2fv(u.uSlope, slope); gl.uniform3fv(u.uTilt, tilt);
       const paint = () => {
         gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.n);
-        if (!gun) return;   // the armor meshes leave the gun out: { length, width, pitch, up, color }
-        gl.bindVertexArray(barrel.vao); gl.vertexAttrib1f(2, 1); gl.vertexAttrib4f(3, 1, 1, 1, 1);
-        gl.uniform4f(u.uGun, gun.length, gun.width, gun.pitch ?? 0, gun.up); gl.uniform4f(u.uTint, ...gun.color, alpha); gl.uniform1f(u.uUseTint, 1);
+        if (!gun) return;   // the armor meshes leave the gun out: { shape, at, pitch, fat, color }
+        const barrel = barrelOf(gun.shape); gl.bindVertexArray(barrel.vao); gl.vertexAttrib1f(2, 1); gl.vertexAttrib4f(3, 1, 1, 1, 1);
+        gl.uniform2f(u.uGun, gun.fat ?? 1, gun.pitch ?? 0); gl.uniform3fv(u.uGunAt, gun.at); gl.uniform4f(u.uTint, ...gun.color, alpha); gl.uniform1f(u.uUseTint, 1);
         gl.drawArrays(gl.TRIANGLES, 0, barrel.n);
-        gl.uniform4f(u.uGun, 0, 0, 0, 0); gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform1f(u.uUseTint, colors ? 0 : 1);
+        gl.uniform2f(u.uGun, 0, 0); gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform1f(u.uUseTint, colors ? 0 : 1);
       };
       if (alpha < 1) { gl.colorMask(false, false, false, false); paint(); gl.colorMask(true, true, true, true); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); paint(); gl.disable(gl.BLEND); } else paint();
     },

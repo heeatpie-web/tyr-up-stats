@@ -2,6 +2,7 @@
 import json
 import struct
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 from tyr_tracker import coaching, detail, narrative, shots, store
@@ -30,6 +31,19 @@ class FakeDecoder3D:
 def pack_mv(x, y, z, vx=0.0, vy=0.0, vz=0.0, pitch=0.0, yaw=0.0, roll=0.0):
     data = struct.pack("<9f", x, y, z, vx, vy, vz, pitch, yaw, roll)
     return len(data) * 8, data
+
+
+class Flights(unittest.TestCase):
+    def test_a_flight_is_kept_close_together_and_only_around_the_jet(self):
+        tags = {1: "GameplayCue.CommanderAbilities.VTOL.Windup", 2: "GameplayCue.CommanderAbilities.VTOL.Complete"}
+        cue = lambda t, n: (t, 0, 5, 0, 64, n)
+        rows = [(k / 10, 1, 5, *pack_mv(k, -k, 300, pitch=350, yaw=-90, roll=181)) for k in range(400)]
+        state = SimpleNamespace(event_rpcs={detail.CUE_RPCS[0]: [cue(10.0, 1), cue(20.0, 2)]}, raw_prop_samples={("BP_Vtol_C", "ReplicatedMovement"): rows})
+        with mock.patch.object(detail, "_cue_tag", lambda dec, payload, bits, table: table[payload]):
+            out = detail.collect_flights(FakeDecoder3D, state, tags, {}, {5: "Me"})["Me"]
+        self.assertEqual((out[0][0], out[-1][0] <= 24.0, out[-1][0] >= 23.7), (9.5, True, True))
+        self.assertLessEqual(max(b[0] - a[0] for a, b in zip(out, out[1:])), 0.31)
+        self.assertEqual(out[0][1:], [95, -95, 300, 270.0, -10.0, -179.0])
 
 
 class ShotExtraction3D(unittest.TestCase):

@@ -1,7 +1,7 @@
 // Checks the replay viewer's pure maths: which side of a tank a shell struck (world +Y is south).
 const assert = require('assert'), path = require('path'), { pathToFileURL } = require('url');
 (async () => {
-  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
+  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightRows, stands, wallLevels, deployForm, turretJoint, groundTrack } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
   // A tank at the origin facing east (hull 0). Screen up is north, which is -Y.
   const at = (hull, fx, fy) => impactZone(hull, 0, 0, fx, fy);
   assert.equal(at(0, 0, -1000).zone, 'Left side', 'shooter to the north of an east-facing tank hits its left');
@@ -65,5 +65,33 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   const shots = [{ end: 1, p: 0 }, { end: 2, p: 5 }, { end: 20, p: 1 }], next = shotQueue(shots, q => q.p), runs = [];
   for (let f = 0; f < 600; f++) { const got = next(f / 30 * 2, f / 30)?.shot ?? null; if (runs.at(-1)?.s !== got) runs.push({ s: got, n: 0 }); runs.at(-1).n++; }
   assert.deepEqual(runs.filter(q => q.s).map(q => q.s.end), [1, 2, 20], 'each shot is shown once, in turn'); assert.ok(runs.filter(q => q.s).every(q => q.n >= 74), 'no card flickers');
+  // Ikarus: recorded heights of a real flight (metres), 3 m above a bumpy drawn ground. It must leave the ground before the engines
+  // fire, as it did in the game, and never jump: that was the hop.
+  const zs = [[34, 1], [36, 1], [37.7, 1], [37.8, 3.4], [38.2, 8.8], [38.7, 12.4], [39.1, 14.4], [39.5, 17.2], [40, 23], [41, 39], [42, 50], [43, 62], [44, 62], [45, 45], [46, 24], [47, 16], [49, 9], [51, 5], [52, 1.4], [52.4, 1.2], [53, 1.1], [54, 1.2], [56, 1]];
+  const rows = zs.map(([t, z]) => [t, t * 2500, 0, z, 350 + t, 0, 0]), ground = x => 4 + Math.sin(x / 900) * 0.8;
+  const [F] = flightsOf(abilityWindows([[35.7, 'VTOL.Windup'], [39.1, 'VTOL.Thrust'], [52.2, 'VTOL.Complete']], 600), rows, () => null), high = t => { const g = ground(t * 2500); return flightNow([F], t) ? flightHeight(F, t, g, ground) : g; };
+  assert.ok(F.land >= 51 && F.land <= 53, `lands at ${F.land}`);
+  assert.ok(high(38.7) - ground(38.7 * 2500) > 8, 'off the ground before the engines fire');
+  let worst = 0; for (let t = 35; t < 55; t += 1 / 60) worst = Math.max(worst, Math.abs(high(t + 1 / 60) - high(t)));
+  assert.ok(worst < 0.6, `no jump between two pictures (${worst.toFixed(2)} m)`);
+  assert.ok(Math.abs(high(43.5) - 65) < 3.5, 'at the height the replay recorded');
+  assert.deepEqual([flightForm(F, 36), flightForm(F, 45), flightForm(F, 53.2)], [0, 1, 0], 'tank, plane, tank');
+  // Without a cue for the end, it flies until it is down again, not for a fixed 8 seconds.
+  const [G] = flightsOf(abilityWindows([[35.7, 'VTOL.Windup'], [39.1, 'VTOL.Thrust']], 600), rows, r => r[3] - 1); assert.ok(G.land >= 51, 'still in the air until it lands');
+  assert.equal(curveAt([[0, 1], [1, 1], [2, 9], [3, 9]], 1, 0.5), 1); for (let t = 0; t < 3; t += .1) { const v = curveAt([[0, 1], [1, 1], [2, 9], [3, 9]], 1, t); assert.ok(v >= 1 && v <= 9, 'a curve never swings past its points'); }
+  assert.ok(Math.abs(curveAt([[0, 350], [1, 10]], 1, 0.5, true) - 360) < 1e-9, 'angles go the short way round');
+  // Old matches: nose up in a climb, left wing down (negative) in a turn to the left, as the replay's own numbers have it.
+  const turn = flightRows([0, .5, 1, 1.5].map(t => [t, 90 - t * 50, null, 10 + t * 10]), t => ({ x: 0, y: t * 2500 })); assert.ok(turn[1][5] > 15 && turn[1][6] < -50, `pitch ${turn[1][5]}, roll ${turn[1][6]}`);
+  // Ramps and walls last until the replay says they are gone.
+  assert.deepEqual([stands({ t: 10, end: null }, 9), stands({ t: 10, end: null }, 900), stands({ t: 10, end: 20 }, 20), stands({ t: 10, end: 20 }, 21)], [false, true, true, false]);
+  { const [low, high, side, later] = [{ t: 1, x: 0, y: 0, z: 0, end: 50 }, { t: 5, x: 30, y: 0, z: 180, end: null }, { t: 6, x: 530, y: 0, z: 10, end: null }, { t: 60, x: 0, y: 0, z: 180, end: null }];
+  const levels = wallLevels([high, low, side, later]); assert.deepEqual([low, high, side, later].map(w => levels.get(w)), [0, 1, 0, 0], 'stacked, side by side, and after the lower one went'); }
+  const siegeWin = [{ kind: 'siege', t0: 10, t1: 20 }]; assert.deepEqual([9, 11, 15, 21, 23].map(t => deployForm(siegeWin, t, 'siege', 2)), [0, .5, 1, .5, 0]);
+  assert.deepEqual([deployForm([{ kind: 'siege', t0: 10, t1: 11 }], 11.5, 'siege', 2), deployForm(null, 5, 'siege', 2)], [.25, 0], 'cancelled halfway, it goes back from there');
+  // A turret turns about its own joint, given the way the renderer's vertices are: forward, right, up. Swapped, Helio's swung around in a circle.
+  assert.deepEqual([turretJoint({ pivot: [-2.12, 0, 1.87] }, {}), turretJoint({}, { tx: 0.3, H: 2 })], [[-2.12, 0, 1.87], [0.3, 0, 2]]);
+  // A plane over a building did not drive there, so it must not cut a slot through it.
+  assert.deepEqual(groundTrack([[1, 10, 0], [5, 20, 0], [9, 30, 0]], [{ t0: 4, t1: 8 }]), [[10, 0], [30, 0]]);
+  assert.deepEqual(groundTrack([[1, 10, 0]], undefined), [[10, 0]]);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

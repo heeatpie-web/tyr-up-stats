@@ -16,6 +16,41 @@ def _shot(outcome, target_tank, part, zone, *, me_target=False, me_fired=False, 
             "speed0": None, "pitch0": None}
 
 
+class Deployed(unittest.TestCase):
+    def test_the_jet_starts_as_the_tank_and_ends_as_a_plane(self):
+        tank, jet = armormodel.model("Vtol"), armormodel.deployed("Ikarus")
+        if not tank or not jet:
+            self.skipTest("the models are Git LFS pointers here")
+        first, last = jet["frames"][0], jet["frames"][-1]
+        self.assertEqual({len(f) for f in jet["frames"]}, {len(tank["pos"])})   # the same corners, so the same plates
+        self.assertLess(max(abs(a - b) for a, b in zip(first, tank["pos"])), 50)
+        wide = lambda f: max(f[2::3]) - min(f[2::3])
+        self.assertGreater(wide(last), wide(first) * 2)   # the wings are out
+        self.assertLess(jet["guns"][-1][3], jet["guns"][0][3] / 2)   # and the gun is drawn in
+
+    def test_the_arbalest_puts_out_its_legs_and_keeps_its_gun(self):
+        tank, siege = armormodel.model("CanOpener"), armormodel.deployed("CanOpener")
+        if not tank or not siege:
+            self.skipTest("the models are Git LFS pointers here")
+        first, last = siege["frames"][0], siege["frames"][-1]
+        wide = lambda f: max(f[2::3]) - min(f[2::3])
+        self.assertGreater(wide(last), wide(first) + 200)
+        self.assertLess(min(last[1::3]), min(first[1::3]))   # the feet reach lower than the hull
+        self.assertEqual(len(siege["guns"]), len(siege["frames"]))
+        self.assertAlmostEqual(siege["guns"][-1][3], tank["gun"]["length"], delta=5)
+        self.assertIsNone(armormodel.deployed("Helio"))
+
+    def test_every_tank_has_its_barrel(self):
+        if not armormodel.model("Slow"):
+            self.skipTest("the models are Git LFS pointers here")
+        for code in armormodel.gamedata.catalog()["tanks"]:
+            m = armormodel.model(code)
+            if m:
+                self.assertIsNotNone(m["gun"], code)
+                self.assertGreater(m["gun"]["length"], 100, code)
+                self.assertGreaterEqual(m["gun"]["at"][0], m["pivot"][0], code)   # in front of what it turns about
+
+
 class ArmorEntryTests(unittest.TestCase):
     def test_cells_count_hits_and_bounces_and_skip_misses_and_unplaced(self):
         rows = [
@@ -97,11 +132,11 @@ class ArmorRouteTests(unittest.TestCase):
         turned = lambda *t: struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *t, 1)
         blob = turned(0, 0, 0) + turned(1.36, -2.7, 0)
         j = {"skins": [{"joints": [0, 1], "inverseBindMatrices": 0}], "nodes": [{"name": "jnt_hull"}, {"name": "jnt_turret"}]}
-        views, acc = [{"byteOffset": 0}], [{"bufferView": 0}]
-        self.assertEqual(armormodel._turret_pivot(j, blob, 0, views, acc), [-136, 270, 0])
+        j.update(bufferViews=[{"byteOffset": 0}], accessors=[{"bufferView": 0}])
+        self.assertEqual(armormodel._joint(j, blob, 0, "jnt_turret"), [-136, 270, 0])
         j["nodes"][1]["name"] = "jnt_gun"
-        self.assertIsNone(armormodel._turret_pivot(j, blob, 0, views, acc))
-        self.assertIsNone(armormodel._turret_pivot({}, blob, 0, views, acc))
+        self.assertIsNone(armormodel._joint(j, blob, 0, "jnt_turret"))
+        self.assertIsNone(armormodel._joint({}, blob, 0, "jnt_turret"))
 
     def test_empty_database_gives_none(self):
         s = store.Store(":memory:")

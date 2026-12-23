@@ -38,6 +38,10 @@ jobs:
           if ($LASTEXITCODE) { throw "Picture download failed" }
           git -C vendor/GameData lfs pull --include="assets/models/vehicles/*.glb" --exclude="assets/models/vehicles/*-*.glb"
           if ($LASTEXITCODE) { throw "Armor model download failed" }
+          foreach ($tank in "vtol", "canopener") {
+            git -C vendor/GameData lfs pull --include="assets/models/vehicles/$tank-deployed-enter.glb"
+            if ($LASTEXITCODE -or (Get-Item "vendor/GameData/assets/models/vehicles/$tank-deployed-enter.glb").Length -lt 1000000) { throw "$tank changing shape: download failed" }
+          }
           $missing = Get-ChildItem vendor/GameData/assets/images -Recurse -Filter *.png | Where-Object Length -lt 200
           if ($missing) { throw "$($missing.Count) pictures were not downloaded" }
           $missingModels = Get-ChildItem vendor/GameData/assets/models/vehicles -Filter *.glb | Where-Object { $_.BaseName -notmatch "-" -and $_.Length -lt 50000 }
@@ -47,6 +51,7 @@ jobs:
           python -m unittest
           node tests/hudreader.test.cjs
           node tests/viewmath.test.cjs
+          node tests/armorsight.test.cjs
       - name: Build
         shell: pwsh
         run: |

@@ -114,9 +114,37 @@ export function layoutLabels(items, { gap = 2, bounds = null } = {}) {
 // (the replay and GameData don't give them).
 export const SMOKE_WALL = { long: 40, high: 7, seconds: 25 };
 
+// A Ranger's ramp, in metres. Where it stands and which way it launches are in the replay; its size isn't (tanks are thrown from about
+// 3 m past its middle, up to 2 m to either side).
+export const RAMP = { long: 6, wide: 5, high: 1.3 };
+// A Rook's wall, in metres, running along the way it was placed. Measured from walls put together: side by side they stand 5.3 m apart,
+// on top of each other 1.8 m. How thick it is, is an estimate.
+export const WALL = { long: 5.3, thick: 0.9, high: 1.8 };
+// Ramps and walls stay until the game takes them away, however many there are.
+export const stands = (a, t) => t >= a.t && (a.end == null || t <= a.end);
+// How many walls each wall stands on: Map(wall -> 0, 1, ...). The ground's height under it isn't known well enough to say it another way.
+export function wallLevels(walls) {
+  const level = new Map();
+  for (const w of [...walls].sort((a, b) => a.t - b.t)) {
+    let most = -1;
+    for (const [q, n] of level) { const up = w.z != null && q.z != null ? w.z - q.z : 0; if (stands(q, w.t) && Math.hypot(q.x - w.x, q.y - w.y) < 260 && up > 90 && up < 270) most = Math.max(most, n); }
+    level.set(w, most + 1);
+  }
+  return level;
+}
+// How far a tank is into its deployed shape, 0 to 1: it takes `seconds` to change, and the same to change back.
+export function deployForm(wins, t, kind, seconds) {
+  let form = 0;
+  for (const w of wins ?? []) if (w.kind === kind && t >= w.t0 && t <= w.t1 + seconds) form = Math.max(form, Math.min((Math.min(t, w.t1) - w.t0) / seconds, 1) - Math.max(0, t - w.t1) / seconds);
+  return Math.max(0, form);
+}
+
+// The joint a turret turns about: forward, right and up in metres, the order the renderer has (not the mesh's own right, forward, up).
+export const turretJoint = (mesh, shape) => mesh.pivot ?? [shape.tx, 0, shape.H];
+
 // ---- Ability effects: one table of colours and names the HUD, the 2D map and the 3D view all share.
 export const ABILITY_FX = {
-  bubble: { label: 'Repulsor bubble', short: 'Bubble', color: '#38bdf8' },
+  bubble: { label: 'Repulsor bubble', short: 'Bubble', color: '#9b8cfa' },
   smoke: { label: 'Smoke wall', short: 'Smoke', color: '#cbd5e1' },
   jet: { label: 'Jet form', short: 'Jet', color: '#fde047' },
   cloak: { label: 'Cloaked', short: 'Cloak', color: '#c084fc' },
@@ -133,6 +161,7 @@ export const ABILITY_FX = {
   mortar: { label: 'Mortar', short: 'Mortar', color: '#fb923c' },
   spot_pulse: { label: 'Spotting pulse', short: 'Pulse', color: '#22d3ee' },
   bush: { label: 'Bush', short: 'Bush', color: '#84cc16' },
+  ramp: { label: 'Launch ramp', short: 'Ramp', color: '#fcd34d' },
 };
 
 // Which game cues start and end each ability. `end` lists the cues that close it (exact); without one the window
@@ -176,6 +205,64 @@ export function windowAt(list, t, kind = null, grace = 0) {
   let best = null;
   for (const w of list) if ((!kind || w.kind === kind) && t >= w.t0 && t <= w.t1 + grace && (!best || w.t0 > best.t0)) best = w;
   return best;
+}
+
+// ---- Ikarus in the air. rows: [t, x, y, z metres, yaw, pitch, roll], in time order.
+const fold = d => ((d + 540) % 360 + 360) % 360 - 180, unit = f => Math.max(0, Math.min(1, f)), ease = f => { f = unit(f); return f * f * (3 - 2 * f); };
+// One column of those rows at t: a smooth curve through every row that never swings past them. turn: the column is an angle.
+export function curveAt(rows, k, t, turn = false) {
+  const n = rows.length; if (!n) return null; if (t <= rows[0][0]) return rows[0][k]; if (t >= rows[n - 1][0]) return rows[n - 1][k];
+  let lo = 0, hi = n - 1; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (rows[mid][0] <= t) lo = mid; else hi = mid; }
+  const a = rows[lo], b = rows[hi], h = b[0] - a[0], p1 = a[k], near = v => turn ? p1 + fold(v - p1) : v, p2 = near(b[k]), slope = (p2 - p1) / h; if (!slope) return p1;
+  const q = rows[lo - 1], r = rows[hi + 1], limit = m => slope * Math.max(0, Math.min(3, m / slope));
+  const m1 = q && a[0] - q[0] < 3 ? limit((p2 - near(q[k])) / (b[0] - q[0])) : slope, m2 = r && r[0] - b[0] < 3 ? limit((near(r[k]) - p1) / (r[0] - a[0])) : slope;
+  const f = (t - a[0]) / h, f2 = f * f, f3 = f2 * f;
+  return (2 * f3 - 3 * f2 + 1) * p1 + (f3 - 2 * f2 + f) * h * m1 + (3 * f2 - 2 * f3) * p2 + (f3 - f2) * h * m2;
+}
+// When it was back on the ground: the first row near the ground after which it neither climbs nor falls. above(row): metres over the ground, or null.
+export function landingAt(rows, from, until, above) {
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]; if (r[0] < from) continue; if (r[0] > until) break;
+    const h = above(r); if (h == null || h > 6) continue;
+    let n = 0, still = true; for (let j = i + 1; j < rows.length && rows[j][0] <= r[0] + 0.8; j++) { n++; if (Math.abs(rows[j][3] - r[3]) > 1.2) { still = false; break; } }
+    if (n && still) return r[0];
+  }
+  return null;
+}
+// One flight per jet window: { t0, tForm, tEnd (it starts turning back into a tank), land, t1 (its height is the ground's again), rows }.
+export function flightsOf(wins, rows, above) {
+  const jets = (wins ?? []).filter(w => w.kind === 'jet').sort((a, b) => a.t0 - b.t0), out = [];
+  jets.forEach((w, i) => {
+    const next = jets[i + 1]?.t0 ?? Infinity, own = rows.filter(r => r[0] >= w.t0 - 0.6 && r[0] <= Math.min(next, w.t0 + 50));
+    if (own.length < 3) return;
+    const land = w.exact ? landingAt(own, w.t1 - 1.5, w.t1 + 3.5, () => 0) ?? w.t1 + 1 : landingAt(own, w.tForm + 1.5, Infinity, above) ?? w.t1;
+    out.push({ t0: w.t0, tForm: w.tForm, tEnd: w.exact ? w.t1 : land, land, t1: Math.min(next, land + 1), rows: own, win: w });
+  });
+  return out;
+}
+export const flightNow = (flights, t) => flights?.find(F => t >= F.t0 && t <= F.t1) ?? null;
+// Where a tank drove, [[x, y], ...]: its track without the times it was in the air.
+export const groundTrack = (track, flights) => track.filter(q => !flightNow(flights, q[0])).map(q => [q[1], q[2]]);
+// How far it has turned into the plane, 0 to 1. The game's take-off animation runs 1.87 s and ends as the engines fire; landing takes 0.87 s.
+export const flightForm = (F, t) => Math.min(unit((t - F.tForm + 1.87) / 1.87), 1 - unit((t - F.tEnd) / 0.87));
+// Its height in metres, never a jump: the recorded climb and dive, moved so that it leaves from and comes back to the drawn ground,
+// which is a smoothed one. `ground` is the ground right below it, groundAt(x, y) the ground anywhere.
+export function flightHeight(F, t, ground, groundAt) {
+  let m = F.marks; if (m?.groundAt !== groundAt) { const off = at => groundAt(curveAt(F.rows, 1, at), curveAt(F.rows, 2, at)) - curveAt(F.rows, 3, at); const down = off(F.land); m = F.marks = { groundAt, up: F.rows[0][0] <= F.t0 + 1 ? off(F.t0) : down, down }; }   // first seen when already climbing: only the landing tells
+  const z = curveAt(F.rows, 3, t) + m.up + (m.down - m.up) * ease((t - F.t0) / Math.max(0.1, F.land - F.t0));
+  return ground + Math.max(0, z - ground) * Math.min(ease((t - F.t0) / 0.8), ease((F.t1 - t) / Math.max(0.1, F.t1 - F.land)));
+}
+// Rows for a match read before flights were kept: its half-second heights, with the nose along the path and the bank a turn at that speed needs.
+export function flightRows(orient, place) {
+  const got = (orient ?? []).map(o => { const at = o[3] == null ? null : place(o[0]); return at && [o[0], at.x, at.y, o[3], o[1], 0, 0]; }).filter(Boolean), z = got.map(r => r[3]);
+  got.forEach((r, i) => {
+    const a = got[i - 1], b = got[i + 1]; if (!a || !b || b[0] - a[0] > 2.5) return;
+    const dt = b[0] - a[0], flat = Math.hypot(b[1] - a[1], b[2] - a[2]) / 100;
+    r[3] = (z[i - 1] + 2 * z[i] + z[i + 1]) / 4;   // the old times are rounded to a tenth of a second, a metre or two at this speed
+    r[5] = Math.atan2(z[i + 1] - z[i - 1], Math.max(1, flat)) * 180 / Math.PI;
+    r[6] = Math.atan(flat / dt * fold(b[4] - a[4]) / dt * Math.PI / 180 / 9.81) * 180 / Math.PI;
+  });
+  return got;
 }
 
 // Where a camera that follows something should look at time t: the average of where it was and will be just around then,

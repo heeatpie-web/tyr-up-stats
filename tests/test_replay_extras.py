@@ -461,6 +461,33 @@ class AbilitiesAndShots(unittest.TestCase):
             {"kind": "bush", "t": 126.5, "end": None, "x": -6430, "y": 32602, "player": "Bravo", "likely": False, "z": 0}])
         self.assertEqual(tel["deployables"], {"Charlie": {"smoke": 1}, "Alpha": {"bubble": 1}, "Bravo": {"bush": 1}})
 
+    def test_a_ramp_is_kept_once_and_does_not_end_when_it_goes_quiet(self):
+        ramp = lambda t, guid, x: {"time": t, "actorGuid": guid, "archetypePath": "Default__BP_LaunchRamp_C", "location": (x, 7860.0, 161.0), "rotation": (20.1, -194.1, 371.0)}
+        phase = {**ramp(137.4, 9, 4032.0), "archetypePath": "Default__BP_LaunchRamp_PhaseIn_C"}
+        team = lambda guid, t: (t, 0, guid, 32, struct.pack("<i", 1))
+        state = self.state({("BP_LaunchRamp_C", "TeamId"): [team(40, 138.2), team(41, 200.0)]},
+                           opens=[phase, ramp(138.2, 40, 4032.0), ramp(146.8, 40, 4032.0), ramp(200.0, 41, 90000.0)],
+                           closes=[{"time": 138.4, "actorGuid": 40, "reason": "Dormancy"}, {"time": 147.0, "actorGuid": 40, "reason": "Dormancy"},
+                                   {"time": 173.7, "actorGuid": 40, "reason": "Destroyed"}, {"time": 200.3, "actorGuid": 41, "reason": "Dormancy"}])
+        rangers = [{"name": "Alpha", "team": 1, "tank": "Ranger"}, {"name": "Bravo", "team": 0, "tank": "Ranger"}]
+        first, second = detail.collect_abilities(FakeMovement, state, {}, {}, rangers)
+        self.assertEqual((first["kind"], first["t"], first["end"], first["yaw"], first["pitch"], first["roll"]), ("ramp", 138.2, 173.7, 165.9, 20.1, 11.0))
+        self.assertEqual((first["player"], first["likely"]), ("Alpha", True))   # the only Ranger on that team
+        self.assertEqual((second["t"], second["end"]), (200.0, None))
+        both = detail.collect_abilities(FakeMovement, state, {}, {}, [*rangers, {"name": "Charlie", "team": 1, "tank": "Ranger"}])
+        self.assertIsNone(both[0]["player"])
+
+    def test_a_rook_wall_stays_until_the_game_destroys_it(self):
+        wall = lambda t, guid, x, z=0.0: {"time": t, "actorGuid": guid, "archetypePath": "Default__BP_EngineerWall_C", "location": (x, 500.0, z), "rotation": (0.0, 90.0, 0.0)}
+        phase = {**wall(50.0, 9, 100.0), "archetypePath": "Default__BP_Engineer_Wall_PhaseIn_C"}
+        state = self.state({("BP_EngineerWall_C", "TeamId"): [(53.0, 0, 40, 32, struct.pack("<i", 0)), (70.0, 0, 41, 32, struct.pack("<i", 0))]},
+                           opens=[phase, wall(53.0, 40, 100.0), wall(60.0, 40, 100.0), wall(70.0, 41, 100.0, 180.0)],
+                           closes=[{"time": 53.4, "actorGuid": 40, "reason": "Dormancy"}, {"time": 60.4, "actorGuid": 40, "reason": "Dormancy"},
+                                   {"time": 194.0, "actorGuid": 40, "reason": "Destroyed"}, {"time": 70.4, "actorGuid": 41, "reason": "Dormancy"}])
+        low, high = detail.collect_abilities(FakeMovement, state, {}, {}, [{"name": "Alpha", "team": 0, "tank": "Wall"}, {"name": "Bravo", "team": 0, "tank": "Ranger"}])
+        self.assertEqual((low["kind"], low["t"], low["end"], low["yaw"], low["player"], low["likely"]), ("wall", 53.0, 194.0, 90.0, "Alpha", True))
+        self.assertEqual((high["end"], high["z"]), (None, 180))   # stacked on the first, and never taken down
+
     def test_smoke_with_two_tricera_far_away_stays_unknown(self):
         state = self.state({}, opens=[{"time": 30.0, "actorGuid": 5, "archetypePath": "Default__BP_SmokeWall_C", "location": (0.0, 0.0, 0.0)}])
         far = lambda name: {"name": name, "tank": "Sentinel", "track": [(30.0, 50000, 0)]}

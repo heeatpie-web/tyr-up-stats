@@ -43,6 +43,7 @@ same dashboard without Electron. It only answers to this PC.
 | `open <file>` | Reads someone else's replay, apart from your own |
 | `me "Name"` | Sets which player is you, if it can't work it out |
 | `reprocess` | Re-reads replays that failed or are out of date (`--all` for every one) |
+| `coach` | Prints your numbers as facts for personal feedback; `--save notes.json` keeps the notes written from them |
 
 **Replay saving must be on in Tyr's settings.** Unless it's set to Unlimited, the
 game overwrites old replays, so leave the app running or run `import` often.

@@ -262,11 +262,14 @@ class ExtendedTelemetry(unittest.TestCase):
         )
         extra = {"telemetry": {"cues": {
             "component_triggers": {"Ann": {"DriftSparker": 4}, "Bo": {"DriftSparker": 6}},
-            "ability_cues": [[10.0, "Ann", "ForcePush.Spawn"], [12.0, "Bo", "Stealth.Cast"], [12.1, "Bo", "Stealth.End"]],
-        }}}
+            "ability_cues": [[10.0, "Ann", "ForcePush.Spawn"], [12.0, "Bo", "Stealth.Cast"], [12.1, "Bo", "Stealth.End"], [13.0, "Bo", "Wall.Cast"]],
+        }, "deployables": {"Bo": {"wall": 3}}}}
         s.db.execute("INSERT INTO match_extra (match_id, data) VALUES ('m1', ?)", (json.dumps(extra),))
         got = analytics.activations(s.db, "me1")
         self.assertEqual(got["matches"], 1)
+        walls = [a["total"] for a in got["abilities"] if a["key"] == "Wall"]
+        self.assertEqual(walls, [3], "the walls are counted, not their cue as well")
+        got["abilities"] = [a for a in got["abilities"] if a["key"] != "Wall"]
         ds, = got["components"]
         self.assertEqual((ds["total"], ds["ally_total"], ds["enemy_total"], ds["equipped"], ds["per_equipped"]), (10, 4, 6, 2, 5.0))
         self.assertEqual((got["passive_distinct"], got["passive_equipped"]), (1, 1))

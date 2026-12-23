@@ -147,19 +147,46 @@ def _build(code, blob, armor):
         return None
     flat = [round(v * 100) for p in all_pos for v in p]
     return {"pos": flat, "tri": tri, "thick": thick, "part": part, "absorb": absorb,
-            "pivot": _turret_pivot(j, blob, binstart, views, acc)}
+            "pivot": _joint(j, blob, binstart, "jnt_turret"), "gun": _gun(code, j)}
 
 
-def _turret_pivot(j, blob, binstart, views, acc):
-    """[x, y, z] in cm of the joint the turret turns about, or None. A joint's inverse bind
-    matrix moves it to the origin, so with no rotation its place is minus the translation."""
+# The armor meshes leave the gun out. Where it starts and ends is in their joints; how thick it is
+# isn't, so that was measured on Stoke Games' full models: the barrel's radius and the muzzle's, in cm.
+BARRELS = {"Blink": (8, 12), "Brawler": (15, 18), "Burn": (23, 34), "Bush": (22, 24), "CanOpener": (20, 30), "Deadeye": (19, 32),
+           "Drone": (9, 12), "Healer": (12, 19), "Ram": (19, 21), "Ranger": (11, 18), "Recall": (13, 15), "Seeker": (12, 18),
+           "Sentinel": (17, 30), "Slow": (19, 28), "Sonar": (22, 22), "Stealth": (12, 17), "Terrapin": (20, 24),
+           "Vanguard": (13, 21), "Vtol": (7, 8), "Wall": (15, 25)}
+
+
+def _gun(code, j):
+    """{at: [x, y, z] of the joint it tips about, length, r, muzzle} in cm, or None."""
+    nodes = j.get("nodes") or []
+    ids, parent = {nd.get("name"): i for i, nd in enumerate(nodes)}, {c: i for i, nd in enumerate(nodes) for c in nd.get("children") or ()}
+    if "jnt_gun" not in ids or "jnt_muzzle" not in ids:
+        return None
+
+    def world(i):
+        nd = nodes[i]
+        own = nd.get("matrix") or _trs(nd.get("translation", (0, 0, 0)), nd.get("rotation", (0, 0, 0, 1)), nd.get("scale", (1, 1, 1)))
+        return _mul(world(parent[i]), own) if i in parent else own
+    at, tip = ([round(v * 100) for v in world(ids[n])[12:15]] for n in ("jnt_gun", "jnt_muzzle"))
+    if tip[0] <= at[0]:
+        return None
+    r, muzzle = BARRELS.get(code, (15, 20))
+    return {"at": at, "length": tip[0] - at[0], "r": r, "muzzle": muzzle}
+
+
+def _joint(j, blob, binstart, name):
+    """[x, y, z] in cm of a joint, or None. A joint's inverse bind matrix moves it to the
+    origin, so with no rotation its place is minus the translation."""
     skin = (j.get("skins") or [{}])[0]
     if "inverseBindMatrices" not in skin:
         return None
+    views, acc = j["bufferViews"], j["accessors"]
     names = [(j["nodes"][n].get("name") or "") for n in skin.get("joints") or ()]
-    if "jnt_turret" not in names:
+    if name not in names:
         return None
-    m = _read_accessor_mat4(blob, binstart, views, acc, skin["inverseBindMatrices"], names.index("jnt_turret"))
+    m = _read_accessor_mat4(blob, binstart, views, acc, skin["inverseBindMatrices"], names.index(name))
     if any(abs(m[k] - (k % 5 == 0)) > 0.01 for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)):
         return None
     return [round(-m[k] * 100) for k in (12, 13, 14)]
@@ -169,6 +196,111 @@ def _read_accessor_mat4(blob, binstart, views, acc, i, index):
     a = acc[i]
     v = views[a["bufferView"]]
     return struct.unpack_from("<16f", blob, binstart + v.get("byteOffset", 0) + a.get("byteOffset", 0) + index * (v.get("byteStride") or 64))
+
+
+# Tanks whose ability changes their shape, and how many moments of the game's animation of it are kept.
+DEPLOYED = {"Vtol": 12, "CanOpener": 18}
+
+
+def _glb(path):
+    """(json, blob, where the binary part starts) of a GLB, or None for a Git LFS pointer."""
+    blob = path.read_bytes()
+    if blob[:4] != b"glTF":
+        return None
+    n = struct.unpack_from("<I", blob, 12)[0]
+    return json.loads(blob[20:20 + n]), blob, 20 + n + 8
+
+
+def _mul(a, b):
+    """Two 4 x 4 matrices, columns first as glTF stores them."""
+    return [sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4)) for c in range(4) for r in range(4)]
+
+
+def _trs(t, q, s):
+    x, y, z, w = q
+    return [(1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y + z * w) * s[0], 2 * (x * z - y * w) * s[0], 0,
+            2 * (x * y - z * w) * s[1], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z + x * w) * s[1], 0,
+            2 * (x * z + y * w) * s[2], 2 * (y * z - x * w) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0,
+            t[0], t[1], t[2], 1]
+
+
+def _poses(j, blob, start, count):
+    """(seconds, [{joint name: matrix}]): `count` moments spread over a file's animation."""
+    views, acc, nodes = j["bufferViews"], j["accessors"], j["nodes"]
+    anim = j["animations"][0]
+    parent = {c: i for i, nd in enumerate(nodes) for c in nd.get("children") or ()}
+    tracks, seconds = {}, 0.0
+    for ch in anim["channels"]:
+        sampler = anim["samplers"][ch["sampler"]]
+        times = [v[0] for v in _read_accessor(blob, start, views, acc, sampler["input"])]
+        tracks[ch["target"]["node"], ch["target"]["path"]] = (times, _read_accessor(blob, start, views, acc, sampler["output"]))
+        seconds = max(seconds, times[-1])
+
+    def value(i, path, rest, t):
+        times, values = tracks.get((i, path), ((), ()))
+        if not times:
+            return nodes[i].get(path, rest)
+        return values[min(range(len(times)), key=lambda k: abs(times[k] - t))]
+
+    out = []
+    for f in range(count):
+        t, world = seconds * f / (count - 1), {}
+
+        def place(i):
+            if i not in world:
+                nd = nodes[i]
+                own = nd.get("matrix") or _trs(value(i, "translation", (0, 0, 0), t), value(i, "rotation", (0, 0, 0, 1), t), value(i, "scale", (1, 1, 1), t))
+                world[i] = _mul(place(parent[i]), own) if i in parent else own
+            return world[i]
+        out.append({nodes[i].get("name"): place(i) for i in j["skins"][0]["joints"]})
+    return seconds, out
+
+
+def deployed(tank):
+    """A tank changing shape, Ikarus into its jet or Arbalest into siege mode: {seconds, frames:
+    [[x, y, z cm ints...], ...], pivots: [[x, y, z]], guns: [[x, y, z, length]]}, or None. The corners
+    are those of model(tank), moved by the game's own animation; changing back is the same run backwards."""
+    code = _resolve(tank)
+    if code not in DEPLOYED:
+        return None
+    key = f"{code} deployed"
+    if key in _cache:
+        return _cache[key]
+    base, out = gamedata.ROOT / "assets" / "models" / "vehicles", None
+    try:
+        mesh, moves = _glb(base / f"{code.lower()}.glb"), _glb(base / f"{code.lower()}-deployed-enter.glb")
+        if mesh and moves:
+            seconds, poses = _poses(*moves, DEPLOYED[code])
+            place = lambda pose, name: [round(v * 100) for v in pose[name][12:15]]
+            out = {"seconds": round(seconds, 2), "frames": _skinned(*mesh, poses), "pivots": [place(p, "jnt_turret") for p in poses],
+                   "guns": [[*place(p, "jnt_gun"), place(p, "jnt_muzzle")[0] - place(p, "jnt_gun")[0]] for p in poses]}
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        out = None
+    _cache[key] = out
+    return out
+
+
+def _skinned(j, blob, start, poses):
+    views, acc, skin = j["bufferViews"], j["accessors"], j["skins"][0]
+    names = [j["nodes"][n].get("name") for n in skin["joints"]]
+    binds = [_read_accessor_mat4(blob, start, views, acc, skin["inverseBindMatrices"], k) for k in range(len(names))]
+    corners = []
+    for mesh in j["meshes"]:
+        for prim in mesh["primitives"]:
+            at = prim["attributes"]
+            if "POSITION" in at and "indices" in prim:
+                corners += zip(*(_read_accessor(blob, start, views, acc, at[k]) for k in ("POSITION", "JOINTS_0", "WEIGHTS_0")))
+    frames = []
+    for pose in poses:
+        moved = [_mul(pose[name], bind) for name, bind in zip(names, binds)]
+        flat = []
+        for p, joints, weights in corners:
+            total = sum(weights) or 1
+            for r in range(3):
+                flat.append(round(100 * sum(w * (moved[k][r] * p[0] + moved[k][4 + r] * p[1] + moved[k][8 + r] * p[2] + moved[k][12 + r])
+                                            for k, w in zip(joints, weights) if w) / total))
+        frames.append(flat)
+    return frames
 
 
 def _radial_outline(pts, cx=0.0, cz=0.0, bins=24):
@@ -249,15 +381,13 @@ def _silhouette_for(code):
         tw = max(0.4, (max(bzs) - min(bzs)) * 0.5)
         # Express turret polygon relative to that pivot so it rotates cleanly with turret yaw!
         turret_poly = _radial_outline([(x - tx, z) for x, z in body_pts], 0.0, 0.0, 18)
-        # Barrel tip: furthest forward point near centerline.
-        barrel_pts = [(x, y) for x, z, y in turret_3d if abs(z) < 0.55 and x > tx]
-        if barrel_pts:
-            tip = max(barrel_pts, key=lambda p: p[0])
-            gl = max(tl + 0.8, tip[0] - tx)
-            gy = tip[1]
-        else:
-            gl = max(tl + 1.5, max(p[0] for p in turret_3d) - tx)
-            gy = sum(ys) / len(ys)
+        gun = m.get("gun")
+        gl = (gun["at"][0] + gun["length"]) / 100.0 - tx if gun else max(tl + 1.5, max(p[0] for p in turret_3d) - tx)
+        gy = gun["at"][1] / 100.0 if gun else sum(ys) / len(ys)
+
+    elif m.get("pivot") and m.get("gun"):   # no plates of its own, but the gun still turns
+        tx, gun = m["pivot"][0] / 100.0, m["gun"]
+        gl, gy = (gun["at"][0] + gun["length"]) / 100.0 - tx, gun["at"][1] / 100.0
 
     if not all_x:
         all_x, all_z = [p[0] for p in hull_pts], [p[1] for p in hull_pts]

@@ -12,6 +12,7 @@ files += [(str(data / "assets/images" / kind), str(data / "assets/images" / kind
 vehicles = data / "assets/models/vehicles"
 files += [(str(f), str(vehicles)) for f in sorted(vehicles.glob("*-armor.json"))]
 files += [(str(f), str(vehicles)) for f in sorted(vehicles.glob("*.glb")) if "-" not in f.stem]
+files += [(str(vehicles / f"{tank}-deployed-enter.glb"), str(vehicles)) for tank in ("vtol", "canopener")]   # Ikarus turning into its jet, Arbalest into siege mode
 
 a = Analysis(["backend.py"], pathex=[".", "vendor"], datas=files, hiddenimports=["tyr_replay.decode"], excludes=["tkinter", "numpy", "PIL", "cv2"])
 pyz = PYZ(a.pure)

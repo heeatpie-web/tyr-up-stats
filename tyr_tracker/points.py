@@ -29,13 +29,36 @@ TALENTS = (("MaxHealth", r"^Increases Max Health by [\d.]+ \(", "add"),
            ("AbilityCost", r"^Reduces Ability Energy Cost by [\d.]+ \(", "add"),
            ("MaxReverseSpeed", r"^Increases Max Reverse Speed by [\d.]+ kph \(", "add"),
            ("ShellVelocity", r"^Increases base Shell Velocity by [\d.]+% \(", "times"),
-           ("CamoPercentage", r"^Adds [\d.]+% Camouflage \(", "add"))
+           ("CamoPercentage", r"^Adds [\d.]+% Camouflage \(", "add"),
+           ("InitialAbilityResource", r"^Increases Starting Energy by [\d.]+ \(", "add"),
+           ("DamageDealtEnergy", r"^Amplifies Energy gain from dealing damage by ", "times"),
+           ("DamageTakenEnergy", r"^Amplifies Energy gain from taking damage by ", "times"),
+           ("BounceEnergy", r"^Amplifies Energy gain from bouncing enemy shots by ", "times"),
+           ("SpottingAssistEnergy", r"^Amplifies Energy gain from spotting assists by ", "times"),
+           ("TrackingAssistEnergy", r"^Amplifies Energy gain from tracking assists by ", "times"),
+           ("AbilityCooldown", r"^Reduces Ability Cooldown by ", "add"),
+           ("GunMaxDepression", r"^Increases Max Gun Depression by ", "add"),
+           ("BaseDispersionPenalty", r"^Reduces base Aiming Dispersion by ", "times"),
+           ("MovementDispersionPenalty", r"^Reduces Movement Dispersion on aiming by ", "times"),
+           ("HullTraverseDispersionPenalty", r"^Reduces Hull Rotation Dispersion on aiming by ", "times"),
+           ("TurretTraverseDispersionPenalty", r"^Reduces Turret Rotation Dispersion on aiming by ", "times"),
+           ("FiringDispersionPenalty", r"^Reduces Firing Dispersion on aiming by ", "times"),
+           ("DispersionReductionSpeed", r"^Increases Aim Speed by ", "times"),
+           ("PreciseDispersionTime", r"^Reduces time to enter Precision Aiming by ", "add"),
+           ("ShellSwapTime", r"^Reduces Shell Swap Time by ", "add"),
+           ("MaxStrafingSpeed", r"^Increases Max Strafing Speed by ", "add"),
+           ("AccelerationTime", r"^Increases Acceleration by ", "times"),
+           ("SecondaryShells", r"^Increases Starting Secondary Shells by ", "add"),
+           ("TertiaryShells", r"^Increases Starting Tertiary Shells by ", "add"))
 # Components that change one of those stats for the whole match.
-COMPONENTS = {"Bulkheads": ("MaxHealth", "times", 1.085), "ModuleSurger": ("MaxHealth", "add", 100), "Duplicator": ("ShellDamage", "add", 5),
-              "CoreInjector": ("AbilityCost", "times", 0.9), "RedirectorGear": ("HullTraverseSpeed", "times", 1.12)}
+COMPONENTS = {"Bulkheads": [("MaxHealth", "times", 1.085)], "ModuleSurger": [("MaxHealth", "add", 100)], "Duplicator": [("ShellDamage", "add", 5), ("SecondaryShells", "times", 2)],
+              "CoreInjector": [("AbilityCost", "times", 0.9)], "RedirectorGear": [("HullTraverseSpeed", "times", 1.12)],
+              "EnergyExpander": [("InitialAbilityResource", "times", 1.3)], "PowerConverter": [("AbilityCooldown", "times", 0.75)],
+              "Synchronizer": [("InitialAbilityResource", "add", 7.5), ("SpottingAssistEnergy", "times", 1.5), ("TrackingAssistEnergy", "times", 1.5)],
+              "Agitator": [("DispersionReductionSpeed", "times", 1.1), ("BaseDispersionPenalty", "times", 0.9)]}
 # Components that change one while something holds, which it may or may not at the moment you spawn.
-MAYBE = {"SidescrapeGear": ("HullTraverseSpeed", "times", 1.35), "SensitiveSights": ("ReloadTime", "times", 0.85),
-         "ShiftCloak": ("CamoPercentage", "add", 6), "ShellStabilizer": ("ShellDamage", "add", 10)}
+MAYBE = {"SidescrapeGear": [("HullTraverseSpeed", "times", 1.35)], "SensitiveSights": [("ReloadTime", "times", 0.85), ("DispersionReductionSpeed", "times", 1.15)],
+         "ShiftCloak": [("CamoPercentage", "add", 6)], "CamoWeb": [("CamoPercentage", "times", 1.25)], "ShellStabilizer": [("ShellDamage", "add", 10)]}
 
 
 def _talents(tank, catalog):
@@ -51,26 +74,30 @@ def _talents(tank, catalog):
     return out
 
 
-def solve(tank, build, components, catalog=None):
+def solve(tank, build, components, catalog=None, named=None):
     """[{key, name, points, max}] for the talents whose points the numbers settle, 0 included.
-    build: {stat: [effective, base]} from replay_state.collect_build."""
+    build: {stat: [effective, base]} from replay_state.collect_build. named: the talents the replay
+    names for this player, or None when it names none: an answer must take exactly those."""
     catalog = catalog or gamedata.catalog()
     found = []
     for stat, talents in _talents(tank, catalog).items():
         if stat not in (build or {}):
             continue
         real, base = build[stat]
-        always = [COMPONENTS[c][1:] for c in components if COMPONENTS.get(c, ("",))[0] == stat]
-        maybe = [MAYBE[c][1:] for c in components if MAYBE.get(c, ("",))[0] == stat]
-        near = 0.51 if stat == "MaxHealth" else max(0.006, abs(real) * 2e-4)   # health is a whole number
+        always = [e[1:] for c in components for e in COMPONENTS.get(c, ()) if e[0] == stat]
+        maybe = [e[1:] for c in components for e in MAYBE.get(c, ()) if e[0] == stat]
+        # Health is a whole number; an energy gain or a dispersion is so small that only its own size is a fair measure.
+        near = 0.51 if stat == "MaxHealth" else max(0.006, abs(real) * 2e-4) if abs(base) >= 2 or not base else abs(real) * 1.2e-3
         exact = set()
         for points in product(*(range(len(values) + 1) for *_, values in talents)):
             chosen = always + [(how, values[n - 1]) for (_, _, how, values), n in zip(talents, points) if n]
-            for steps in ([chosen, chosen + maybe] if maybe else [chosen]):
+            for steps in (chosen + [m for m, on in zip(maybe, held) if on] for held in product((False, True), repeat=len(maybe))):
                 # The game adds the flat bonuses first, then all percentages together (12% and 15% make 27%).
                 total = (base + sum(v for how, v in steps if how == "add")) * (1 + sum(v - 1 for how, v in steps if how == "times"))
                 if abs(total - real) <= near:
                     exact.add(points)
+        if named:
+            exact = {e for e in exact if all((n > 0) == (key.split(".", 1)[-1] in named) for (key, *_), n in zip(talents, e))}
         if len(exact) == 1:
             found += [{"key": key.split(".", 1)[-1], "name": name, "points": n, "max": len(values)}
                       for (key, name, _, values), n in zip(talents, next(iter(exact)))]

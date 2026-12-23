@@ -258,6 +258,11 @@ button.badge:hover { border-color: color-mix(in srgb, var(--accent), transparent
 .finding b { display: flex; align-items: baseline; gap: 8px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--soft); margin-bottom: 3px; }
 .finding b small { letter-spacing: 0; color: var(--dim); text-transform: none; }
 .finding p { margin: 0; color: var(--ink); font-size: 13.5px; }
+.coach .finding strong { display: block; margin-bottom: 4px; font-size: 14.5px; }
+.coach .finding .try { margin-top: 8px; color: var(--soft); }
+.coach .finding details { margin-top: 8px; font-size: 12px; color: var(--dim); }
+.coach .finding summary { cursor: pointer; }
+.coach .finding ul { margin: 6px 0 0; padding-left: 16px; }
 .lessons { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 8px; max-width: 86ch; }
 .lessons li { color: var(--ink); }
 .lessons li::marker { color: var(--accent-ink); }

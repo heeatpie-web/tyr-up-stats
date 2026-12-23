@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import history
+from . import coach, history
 from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, guest, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
@@ -192,7 +192,7 @@ def answer(store, path, query, saved=None):
     if path == "/api/shots-analytics":
         return shots.cross_summary(store.db, me)
     if path == "/api/armor-model":
-        return armormodel.model(first("tank"))
+        return armormodel.deployed(first("tank")) if first("form") == "deployed" else armormodel.model(first("tank"))
     if path == "/api/tank-silhouettes":
         return armormodel.silhouettes()
     if path == "/api/armor":
@@ -201,6 +201,8 @@ def answer(store, path, query, saved=None):
     if path == "/api/damage":
         days = first("days")
         return deepdive.damage(store, me, int(days) if days.isdigit() else None, first("tank") or None, first("map") or None) if me else None
+    if path == "/api/coach":  # notes written from your own numbers, when you asked for some
+        return coach.latest(store.db, me, data_dir_of(store)) if me else None
     if path == "/api/ability-impact":
         return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":

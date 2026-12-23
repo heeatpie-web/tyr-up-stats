@@ -45,7 +45,15 @@ ENERGY_POINTS = 90    # most points kept per player
 # VehicleStats base handle -> stat name; current is the next handle.
 STATS = {2: "MaxReverseSpeed", 6: "AccelerationTime", 10: "ReloadTime", 14: "IntraClipReloadTime", 22: "AbilityCost",
          28: "ShellDamage", 30: "ShellPenetration", 32: "HullTraverseSpeed", 34: "TurretTraverseSpeed",
-         36: "GunTraverseSpeed", 44: "ShellVelocity", 64: "CamoPercentage"}
+         36: "GunTraverseSpeed", 44: "ShellVelocity", 64: "CamoPercentage",
+         4: "MaxStrafingSpeed", 26: "AbilityCooldown", 38: "GunMaxDepression", 48: "BaseDispersionPenalty",
+         50: "MovementDispersionPenalty", 52: "HullTraverseDispersionPenalty", 54: "TurretTraverseDispersionPenalty",
+         56: "FiringDispersionPenalty", 58: "DispersionReductionSpeed", 60: "PreciseDispersionTime", 80: "ShellSwapTime",
+         82: "SecondaryShells", 84: "TertiaryShells"}
+# The same for the energy set. The names of the five gains are ours: each was found by which talent goes with a
+# change in it, in 255 players with no exception.
+ENERGY_STATS = {4: "InitialAbilityResource", 6: "DamageDealtEnergy", 8: "DamageTakenEnergy", 10: "BounceEnergy",
+                14: "SpottingAssistEnergy", 18: "TrackingAssistEnergy"}
 HEALTH_MAX = 0  # TyrAttributeSetHealth: 0 base, 1 current maximum
 
 AMMO = "TyrAmmunitionComponent"
@@ -338,14 +346,16 @@ def collect_build(ctx):
     is what GameData lists; Current is what the player's talents and components made of it. A
     stat is left out when the replay never sent it."""
     out = {}
-    by = {h + f: _by_actor(ctx.handles.get((STATS_SET, h + f), ())) for h in STATS for f in (0, 1)}
-    for base, name in STATS.items():
-        for actor, rows in by[base].items():
-            player = ctx.name_of.get(actor)
-            cur = by[base + 1].get(actor)
-            low, high = _num(rows[0][4], rows[0][3]), _num(cur[0][4], cur[0][3]) if cur else None
-            if player and low is not None:
-                out.setdefault(player, {})[name] = [_round(high if high is not None else low, 3), _round(low, 3)]
+    for group, stats in ((STATS_SET, STATS), (ENERGY, ENERGY_STATS)):
+        by = {h + f: _by_actor(ctx.handles.get((group, h + f), ())) for h in stats for f in (0, 1)}
+        for base, name in stats.items():
+            for actor, rows in by[base].items():
+                player = ctx.name_of.get(actor)
+                cur = by[base + 1].get(actor)
+                low, high = _num(rows[0][4], rows[0][3]), _num(cur[0][4], cur[0][3]) if cur else None
+                if player and low is not None:
+                    places = 3 if abs(low) >= 2 else 6   # an energy gain is 0.005 to 0.035
+                    out.setdefault(player, {})[name] = [_round(high if high is not None else low, places), _round(low, places)]
     health = _by_actor(ctx.handles.get((HEALTH_SET, HEALTH_MAX), ())), _by_actor(ctx.handles.get((HEALTH_SET, HEALTH_MAX + 1), ()))
     for actor, rows in health[0].items():
         player, cur = ctx.name_of.get(actor), health[1].get(actor)
