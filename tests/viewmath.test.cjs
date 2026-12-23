@@ -65,6 +65,7 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   const shots = [{ end: 1, p: 0 }, { end: 2, p: 5 }, { end: 20, p: 1 }], next = shotQueue(shots, q => q.p), runs = [];
   for (let f = 0; f < 600; f++) { const got = next(f / 30 * 2, f / 30)?.shot ?? null; if (runs.at(-1)?.s !== got) runs.push({ s: got, n: 0 }); runs.at(-1).n++; }
   assert.deepEqual(runs.filter(q => q.s).map(q => q.s.end), [1, 2, 20], 'each shot is shown once, in turn'); assert.ok(runs.filter(q => q.s).every(q => q.n >= 74), 'no card flickers');
+  { const burst = { end: 1, last: 3 }, alone = { end: 1.5 }, q = shotQueue([burst, alone], () => 1); let up = 0, then = null; for (let f = 0; f < 240; f++) { const got = q(f / 30, f / 30)?.shot; if (got === burst) up++; else if (got && !then) then = got; } assert.ok(up / 30 > 4.4, 'a burst is not cut off before its last shell'); assert.equal(then, alone); }
   // Ikarus: recorded heights of a real flight (metres), 3 m above a bumpy drawn ground. It must leave the ground before the engines
   // fire, as it did in the game, and never jump: that was the hop.
   const zs = [[34, 1], [36, 1], [37.7, 1], [37.8, 3.4], [38.2, 8.8], [38.7, 12.4], [39.1, 14.4], [39.5, 17.2], [40, 23], [41, 39], [42, 50], [43, 62], [44, 62], [45, 45], [46, 24], [47, 16], [49, 9], [51, 5], [52, 1.4], [52.4, 1.2], [53, 1.1], [54, 1.2], [56, 1]];

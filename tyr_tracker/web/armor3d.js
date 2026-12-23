@@ -199,13 +199,14 @@ export function firstPlate(M, from, aim, part = null) {
  *  pen: optional shell penetration in mm (overrides plate shading to red/amber/green pen check)
  *  shotFrom: optional [right, forward, up] toward the shooter: with `pen`, plates are checked at the angle that shell meets them,
  *    plates it can't reach are grey, and the plate it struck is marked
+ *  volley: several shells on this tank at once, [{ hilite, shotFrom, struckUp }, ...], drawn numbered; tracer is then { volley: [progress or null, ...] }
  *  tracer: optional { fromX, fromY, fromZ, outcome, progress } unit vector in local tank coords (X right, Y fwd, Z up)
  */
 export function armorTank3d({
   tank = null, cells = [], dots = [], mode = 'plate', tankClass = 'Medium',
   width = 380, height = 300, label = 'tank', hilite = null, numbers = true,
   pen = null, penLabel = '', yaw = 145, pitch = 24, zoom = 1,
-  shotFrom = null, struckUp = null, tracer = null, compact = false, showLegend = true, allowFullscreen = true,
+  shotFrom = null, struckUp = null, tracer = null, volley = null, compact = false, showLegend = true, allowFullscreen = true,
 } = {}) {
   const canvas = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -273,9 +274,13 @@ export function armorTank3d({
   }
 
   // The plate the shell struck: aimed at the height it hit when the replay has it, else the middle of that part.
-  let struck = null;
+  let struck = null, all = [];
   const findStruck = () => {
-    struck = null; const M = mesh; if (!M || !hilite) return;
+    all = mesh && volley ? volley.map(v => ({ ...v, struck: strike(v.hilite, v.shotFrom, v.struckUp) })) : [];
+    struck = volley ? null : strike(hilite, shotFrom, struckUp);
+  };
+  const strike = (hilite, shotFrom, struckUp) => {
+    let struck = null; const M = mesh; if (!M || !hilite) return null;
     const part = PARTS.indexOf(hilite.part), ids = M.groups.get(`${hilite.part}|${hilite.zone}`) ?? [];
     const mean = k => ids.reduce((a, t) => a + M.C[t * 3 + k], 0) / ids.length;
     if (shotFrom) {
@@ -285,6 +290,7 @@ export function armorTank3d({
     }
     if (!struck && ids.length) { const t = ids.reduce((a, q) => M.C[q * 3] ** 2 + M.C[q * 3 + 1] ** 2 > M.C[a * 3] ** 2 + M.C[a * 3 + 1] ** 2 ? q : a, ids[0]); struck = { t, at: [M.C[t * 3], M.C[t * 3 + 1], M.C[t * 3 + 2]], cos: 1 }; }
     if (struck && shotFrom) struck.outer = firstPlate(M, shotFrom, struck.at);   // a skirt or track in front of the plate is where the shell is seen to land
+    return struck;
   };
   const activePen = () => pen != null && pen > 0;
   // What a shell from `shotFrom` meets on this plate: { mm, reach }. Without a direction, the plate's own thickness.
@@ -342,18 +348,19 @@ export function armorTank3d({
     order.sort((a, b) => depth[a] - depth[b]);
     return projected = { key: pictureKey, SX, SY, SD, order };
   };
-  const clear = hit => hit.at.map((v, k) => v + (shotFrom ? shotFrom[k] / (Math.hypot(...shotFrom) || 1) : mesh.N[hit.t * 3 + k]) * 0.03);   // just off the plate, on the side the shell came from
+  const clear = (hit, shotFrom) => hit.at.map((v, k) => v + (shotFrom ? shotFrom[k] / (Math.hypot(...shotFrom) || 1) : mesh.N[hit.t * 3 + k]) * 0.03);   // just off the plate, on the side the shell came from
   // What this side of the tank shows: worked out when the view changes, not for every step of an animation.
   const inSight = V => {
     if (sight?.key === pictureKey) return sight;
     const seen = sightFrom(mesh, V), spots = spotsOf().map(d => V.face(d.t) >= 0.05 && seen(d.p));
-    const side = h => shotFrom && shotFrom.reduce((q, v, k) => q + v * mesh.N[h.t * 3 + k], 0) < 0 ? -1 : 1, shows = h => V.face(h.t) * side(h) > 0 && seen(clear(h));   // the face the shell met must be turned this way too
+    const side = (h, from) => from && from.reduce((q, v, k) => q + v * mesh.N[h.t * 3 + k], 0) < 0 ? -1 : 1, shows = (h, from) => V.face(h.t) * side(h, from) > 0 && seen(clear(h, from));   // the face the shell met must be turned this way too
+    const visible = (h, from) => !h ? null : shows(h, from) ? h.at : h.outer && shows(h.outer, from) ? h.outer.at : null;
     const badges = numbers && !plateMode ? [...cell].map(([k, cl]) => {   // a count sits in the middle of the plates of its zone that can be seen
       const ids = mesh.groups.get(k); if (!val(cl) || !ids) return null;
       let x = 0, y = 0, shown = 0; for (const t of ids) { const c = [0, 1, 2].map(q => mesh.C[t * 3 + q]); if (V.face(t) < 0.12 || !seen(c)) continue; const at = V.at(...c); x += at[0]; y += at[1]; shown++; }
       return shown >= ids.length * 0.15 ? { cl, x: x / shown, y: y / shown } : null;
     }).filter(Boolean) : [];
-    return sight = { key: pictureKey, seen, spots, away: spots.filter(v => !v).length, badges, struck: !struck ? null : shows(struck) ? struck.at : struck.outer && shows(struck.outer) ? struck.outer.at : null };
+    return sight = { key: pictureKey, seen, spots, away: spots.filter(v => !v).length, badges, struck: visible(struck, shotFrom), all: all.map(v => visible(v.struck, v.shotFrom)) };
   };
   const swap = v => [v[1], v[0], v[2]];   // (right, forward, up) -> the renderer's (forward, right, up)
   function drawPicture() {
@@ -388,8 +395,8 @@ export function armorTank3d({
     }
 
     // The struck plate: a ring and a dot on the spot, so the armor's own colours stay readable all around it.
-    if (struck) {
-      const [hitX, hitY] = V.at(...(S.struck ?? struck.at)), p = tracer ? clamp(tracer.progress ?? 1, 0, 1) : 1, out = tracer?.outcome ?? hilite.outcome, hitCol = out === 'deflect' ? '#fbbf24' : '#f87171';
+    const drawHit = (struck, seenAt, hilite, shotFrom, tracer) => {
+      const [hitX, hitY] = V.at(...(seenAt ?? struck.at)), p = tracer ? clamp(tracer.progress ?? 1, 0, 1) : 1, out = tracer?.outcome ?? hilite.outcome, hitCol = out === 'deflect' ? '#fbbf24' : '#f87171';
       g.save(); g.lineCap = 'round';
       if (tracer || shotFrom) {
         const f = shotFrom ?? [tracer.fromX ?? 0, tracer.fromY ?? 1, tracer.fromZ ?? 0.2], l = Math.hypot(...f) || 1, [sx, sy] = V.at(...struck.at.map((v, k) => v + f[k] / l * M.R * 2.1)), mixP = u => [sx + (hitX - sx) * u, sy + (hitY - sy) * u];
@@ -399,14 +406,27 @@ export function armorTank3d({
         g.globalAlpha = 0.65; along(0, 1, hitCol, 1.6); g.setLineDash([]); g.globalAlpha = 1;
         if (tracer) { along(Math.max(0, p - 0.35), p, hitCol, 4); along(Math.max(0, p - 0.35), p, '#fff', 1.8); }
       }
-      if (p >= 0.85 && S.struck) {
+      if (p >= 0.85 && seenAt) {
         const q = (p - 0.85) / 0.15, rad = compact ? 8 : 11;
         g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.7)'; g.beginPath(); g.arc(hitX, hitY, rad, 0, 6.3); g.stroke();
         g.lineWidth = 2.2; g.strokeStyle = hitCol; g.stroke(); g.globalAlpha = 0.7 * (1 - q * 0.6); g.beginPath(); g.arc(hitX, hitY, rad + q * 8, 0, 6.3); g.stroke(); g.globalAlpha = 1;
         g.beginPath(); g.arc(hitX, hitY, 3, 0, 6.3); g.fillStyle = hitCol; g.fill(); g.strokeStyle = 'rgba(0,0,0,.85)'; g.lineWidth = 1; g.stroke();
         if (out === 'deflect') { g.strokeStyle = '#fbbf24'; g.lineWidth = 2.2; g.beginPath(); g.moveTo(hitX - 9, hitY - 11); g.lineTo(hitX, hitY); g.lineTo(hitX + 10, hitY - 9); g.stroke(); }
       }
-      g.restore();
+      g.restore(); return [hitX, hitY, hitCol, p];
+    };
+    if (struck) drawHit(struck, S.struck, hilite, shotFrom, tracer);
+    const tags = [];
+    all.forEach((v, n) => {
+      const p = tracer?.volley ? tracer.volley[n] : 1; if (p == null || !v.struck) return;
+      const [x, y, col, at] = drawHit(v.struck, S.all[n], v.hilite, v.shotFrom, { progress: p }); if (at >= 0.85) tags.push({ n, x, y, col });
+    });
+    const put = [], size = compact ? 8 : 10;   // each shell's number beside where it struck, never on another number
+    for (const q of tags) {
+      let at = null; for (let k = 0; k < 24 && !at; k++) { const a = -0.9 + q.n * 1.3 + k * 0.8, d = size * (2.1 + Math.floor(k / 8) * 1.8), x = clamp(q.x + Math.cos(a) * d, size + 1, width - size - 1), y = clamp(q.y + Math.sin(a) * d, size + 1, height - size - 1); if (put.every(o => Math.hypot(o[0] - x, o[1] - y) > size * 2.1)) at = [x, y]; }
+      if (!at) continue; put.push(at); g.strokeStyle = q.col; g.lineWidth = 1.4; g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(...at); g.stroke();
+      g.beginPath(); g.arc(...at, size, 0, 6.3); g.fillStyle = q.col; g.fill(); g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.3; g.stroke();
+      g.fillStyle = '#0b1114'; g.font = `800 ${size * 1.4}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(q.n + 1), at[0], at[1] + 0.5); g.textBaseline = 'alphabetic'; g.textAlign = 'left';
     }
 
     // Zone count badges (only when numbers enabled & not in pure plate mode).

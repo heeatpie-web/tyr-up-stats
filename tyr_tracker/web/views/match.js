@@ -1411,11 +1411,26 @@ export default async function match(id, navCtx) {
     const says = ({ holds: 'should hold', marginal: 'could go either way', penetrates: 'should go through' })[info.verdict];
     return `${info.th} mm plate at ${info.angle}° = ${info.mm} mm${says ? ` · ${says}` : ''}${odd}`;
   };
-  // Which shot to show at t. The one on screen stays at least 1.1 s, unless a more important one (on you) lands, so bursts don't flicker.
+  // Shells that land on the same tank close together share one card: { target, shots, end, last }.
+  const bursts = shotBursts(placedShots), burstPrio = b => Math.max(...b.shots.map(shotPrio));
+  const burstModel = (b, opts) => {
+    if (b.shots.length === 1) return shotModel(b.shots[0], opts);
+    const tank = PB.get(b.target)?.tank ?? null, dirs = b.shots.map(s => { const imp = s.impact, rad = (imp.rel ?? 0) * Math.PI / 180; return { imp, x: Math.sin(rad), y: Math.cos(rad), s }; });
+    const mean = Math.atan2(dirs.reduce((q, d) => q + d.x, 0), dirs.reduce((q, d) => q + d.y, 0) || 1e-6) * 180 / Math.PI;   // seen from the side most of them came from
+    return armorTank3d({ tank, compact: true, numbers: false, showLegend: false, allowFullscreen: false, label: tank ?? 'target', mode: 'plate', yaw: shotCamYaw({ rel: mean }), pitch: 34,
+      volley: dirs.map(({ imp, x, y, s }) => ({ hilite: { part: imp.trackHit ? 'lower' : (imp.part || 'hull'), zone: imp.zone, outcome: s.outcome }, shotFrom: [x, y, imp.dz != null && s.dist_m ? clamp(imp.dz / s.dist_m, -0.6, 0.8) : 0.04], struckUp: imp.relH })), ...opts });
+  };
+  const burstTracer = (b, t) => b.shots.length === 1 ? tracerAt(b.shots[0], t) : { volley: b.shots.map(s => t < s.end - 0.18 ? null : tracerAt(s, t).progress) };
+  const tracerKey = q => q.volley ? q.volley.map(p => p ?? -1).join() : String(q.progress);
+  const outcomeWord = s => s.outcome === 'deflect' ? 'Bounced' : 'Went through';
+  const ROWS = 6;   // as many shells as a card lists
+  // Who else is being hit while this card is up, so it is clear the card isn't about them.
+  const alsoHit = b => { const n = new Map(); for (const q of bursts) if (q !== b && q.target !== b.target && q.end <= b.last + 0.6 && q.last >= b.end - 0.6) n.set(q.target, (n.get(q.target) ?? 0) + q.shots.length); return n.size ? `Also under fire: ${[...n].map(([name, k]) => `${PB.get(name)?.tank ?? name}${k > 1 ? ` ×${k}` : ''}`).join(', ')}` : null; };
+  // Which burst to show at t. The one on screen stays at least 1.1 s, unless a more important one (on you) lands, so the card doesn't flicker.
   const pickShot = (t, cam, skip = null) => {
     let best = null, top = -1;
-    for (const s of placedShots) { if (s === skip || t < s.end - 0.18 || t > s.end + 2.8) continue; const score = shotPrio(s) * 10 - Math.abs(t - s.end); if (score > top) { top = score; best = s; } }
-    const cur = cam.shot; if (cur && cur !== skip && best && best !== cur && t >= cur.end - 0.18 && t <= cur.end + 2.8 && Math.abs(t - cam.shownAt) < 1.1 && shotPrio(best) <= shotPrio(cur)) best = cur;
+    for (const b of bursts) { if (b === skip || t < b.end - 0.18 || t > b.last + 2.8) continue; const score = burstPrio(b) * 10 - Math.max(0, t - b.last); if (score > top) { top = score; best = b; } }
+    const cur = cam.shot; if (cur && cur !== skip && best && best !== cur && t >= cur.end - 0.18 && t <= cur.last + 2.8 && Math.abs(t - cam.shownAt) < 1.1 && burstPrio(best) <= burstPrio(cur)) best = cur;
     return best;
   };
   const tracerAt = (s, t) => ({ outcome: s.outcome, progress: 1 - Math.pow(1 - clamp((t - (s.end - 0.18)) / 0.65, 0.06, 1), 2) });   // eases in
@@ -1430,35 +1445,40 @@ export default async function match(id, navCtx) {
     if (!view.actionCam || (view.layer !== 'replay' && view.layer !== 'iso')) { cancelAnimationFrame(acamRaf); actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); return; }
     const best = pickShot(t, acam, acamDismissed);
     if (!best) { cancelAnimationFrame(acamRaf); actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); acam.shot = null; acam.model = null; return; }
-    const imp = best.impact, targetP = PB.get(best.targetTank), shooterP = best.shooter, tracer = tracerAt(best, t);
+    const targetP = PB.get(best.target), tracer = burstTracer(best, t), key = tracerKey(tracer), many = best.shots.length > 1;
     if (best !== acam.shot) {
-      acam.shot = best; acam.shownAt = t; acam.last = tracer.progress;
-      acam.model = shotModel(best, { width: 216, height: 152, tracer });
-      const check = el('div', { class: 'mv-acam-check' }); acam.model.ready.then(info => { check.textContent = armorLine(info, best.outcome) ?? ''; });
-      const outcomeLabel = best.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED';
-      const penText = penWords(best);
-      const dmgText = best.hit?.amount ? `−${num(best.hit.amount)} HP` : null;
-      const whoTitle = `${targetP?.me ? YOU : (targetP?.name ?? '?')} · ${targetP?.tank ?? '?'}`;
-      const fromLine = shooterP ? `${shooterP.me ? YOU : shooterP.tank} → ${penText}` : penText;
+      acam.shot = best; acam.shownAt = t; acam.last = key;
+      acam.model = burstModel(best, { width: 216, height: 152, tracer });
+      const first = best.shots[0], imp = first.impact, shooterP = first.shooter, check = el('div', { class: 'mv-acam-check' }), also = alsoHit(best);
+      if (!many) acam.model.ready.then(info => { check.textContent = armorLine(info, first.outcome) ?? ''; });
+      const penText = penWords(first), badge = many ? 'hit' : first.outcome;
+      acam.rows = many ? best.shots.slice(0, ROWS).map((s, n) => ({ s, row: el('div', { class: `mv-acam-row ${s.outcome}` }, el('i', {}, String(n + 1)), el('span', {}, s.shooter ? (s.shooter.me ? YOU : s.shooter.tank) : 'Unseen'), el('small', {}, outcomeWord(s)), el('b', { class: 'num' }, s.hit?.amount ? `−${num(s.hit.amount)}` : '')) })) : [];
+      acam.total = many ? el('b', { class: 'num' }) : null;
       actionCamEl.replaceChildren(
         el('div', { class: 'mv-acam-head' },
-          el('span', { class: `mv-pop-badge ${best.outcome}` }, outcomeLabel),
+          el('span', { class: `mv-pop-badge ${badge}` }, many ? `${best.shots.length} SHOTS` : first.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED'),
           el('b', {}, 'Action cam'),
           el('span', { class: 'num mv-acam-time' }, clock(best.end)),
           el('button', { class: 'mv-pop-x', type: 'button', 'aria-label': 'Dismiss Action Cam', onclick: () => { acamDismissed = best; actionCamEl.classList.remove('is-open'); actionCamEl.setAttribute('aria-hidden', 'true'); } }, '×')),
         el('div', { class: 'mv-acam-body' },
           acam.model,
           el('div', { class: 'mv-acam-meta' },
-            el('div', { class: 'mv-acam-target' }, whoTitle),
-            el('div', {}, `${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`),
-            el('div', { class: 'mv-acam-sub' }, fromLine), check,
-            el('div', { class: 'mv-acam-sub' }, [dmgText, best.dist_m != null ? `${best.dist_m} m` : null, imp.vert].filter(Boolean).join(' · ') || 'Estimated impact'),
+            el('div', { class: 'mv-acam-target' }, `${many ? 'On ' : ''}${targetP?.me ? YOU : (targetP?.name ?? '?')} · ${targetP?.tank ?? '?'}`, acam.total),
+            many ? [acam.rows.map(q => q.row), best.shots.length > ROWS ? el('div', { class: 'mv-acam-sub' }, `and ${best.shots.length - ROWS} more`) : null] : [
+              el('div', {}, `${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`),
+              el('div', { class: 'mv-acam-sub' }, shooterP ? `${shooterP.me ? YOU : shooterP.tank} → ${penText}` : penText), check,
+              el('div', { class: 'mv-acam-sub' }, [first.hit?.amount ? `−${num(first.hit.amount)} HP` : null, first.dist_m != null ? `${first.dist_m} m` : null, imp.vert].filter(Boolean).join(' · ') || 'Estimated impact')],
+            also ? el('div', { class: 'mv-acam-also' }, also) : null,
             el('button', { class: 'act ghost small mv-acam-btn', type: 'button', onclick: () => activate('armor') }, 'Open Armor tab →'))));
       actionCamEl.setAttribute('aria-hidden', 'false');
       cancelAnimationFrame(acamRaf);
       acamRaf = requestAnimationFrame(() => actionCamEl.classList.add('is-open'));
-    } else if (acam.last < 1 && tracer.progress !== acam.last) {   // stop once the shell has arrived; the model itself isn't redrawn
-      acam.last = tracer.progress; acam.model.setTracer(tracer);
+    } else if (key !== acam.last) {   // still once every shell has arrived; the model itself isn't redrawn
+      acam.last = key; acam.model.setTracer(tracer);
+    }
+    if (many) {   // a row lights up as its shell lands, and the damage adds up
+      let sum = 0; for (const s of best.shots) if (t >= s.end) sum += s.hit?.amount ?? 0;
+      for (const q of acam.rows) q.row.classList.toggle('is-in', t >= q.s.end - 0.05); acam.total.textContent = sum ? ` −${num(sum)}` : '';
     }
   }
 
@@ -1843,7 +1863,7 @@ export default async function match(id, navCtx) {
       const inView = (x, y, t) => { const v = viewAt(clamp(t, from, to)), [px, py] = (iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at)(x, y); return px > -8 && px < w + 8 && py > -8 && py < h + 8; };
       const kept = clipShots(shots.filter(s => s.end + TRACER.linger >= from && s.t <= to), name, inView), seen = (p, t) => { const at = pos(p, t); return !!at && inView(at.x, at.y, t); };
       const only = { shot: s => kept.has(s), from: (src, victim, t) => src.name === name || victim === name || seen(src, t) };
-      const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(placedShots.filter(s => !name || s.shooter?.name === name || s.targetTank === name), shotPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
+      const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(bursts.filter(b => !name || b.target === name || b.shots.some(s => s.shooter?.name === name)), burstPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
       return { off,
         // The armor model of a new shot has to be loaded before its first frame can be drawn.
         prepare: async t => {
@@ -1853,7 +1873,7 @@ export default async function match(id, navCtx) {
           // On whichever side has fewer tanks in the way while it's up.
           const crowd = [0, 0]; for (const u of [t, t + 2, t + 4]) { const v = viewAt(Math.min(u, to)), put = iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at; for (const q of P) { const a = (q.died == null || u < q.died) && where(q, u); if (!a) continue; const [x, y] = put(a.x, a.y); if (y > 0 && y < h * .45) { if (x > 0 && x < w * .36) crowd[0]++; else if (x > w * .64 && x < w) crowd[1]++; } } }
           clip.left = crowd[0] < crowd[1];
-          clip.model = shotModel(s, { width: 302, height: 213, tracer: clipTracer(clip) }); clip.info = await clip.model.ready;
+          clip.model = burstModel(s, { width: 302, height: 213, tracer: clipTracer(clip) }); clip.info = await clip.model.ready;
         },
         draw: t => {
           const v = viewAt(t), shown = view.labels, you = view.you;
@@ -1871,13 +1891,14 @@ export default async function match(id, navCtx) {
     if (lines.length > most) { lines.length = most; let last = lines[most - 1]; while (last && g.measureText(`${last}…`).width > width) last = last.slice(0, -1); lines[most - 1] = `${last}…`; }
     return lines;
   }
-  const clipTracer = clip => tracerAt(clip.shot, clip.shot.end - .18 + clip.age);
+  const clipTracer = clip => burstTracer(clip.shot, clip.shot.end - .18 + clip.age);
   function clipActionCam(g, v, t, clip) {
-    const s = clip.shot, imp = s.impact, target = PB.get(s.targetTank), k = clamp(v.w / 760, 0.62, 1.4), W = 236 * k, x = clip.left ? 10 : v.w - W - 10, y = clip.left ? 66 : 10, pad = 9 * k, ih = 152 * k, col = s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
+    const burst = clip.shot, many = burst.shots.length > 1, s = burst.shots[0], imp = s.impact, target = PB.get(burst.target), at = burst.end - .18 + clip.age, also = alsoHit(burst), k = clamp(v.w / 760, 0.62, 1.4), W = 236 * k, x = clip.left ? 10 : v.w - W - 10, y = clip.left ? 66 : 10, pad = 9 * k, ih = 152 * k, col = !many && s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
     clip.model.setTracer(clipTracer(clip), true);
-    const lines = [[`${target?.name ?? '?'} · ${target?.tank ?? '?'}`, 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${s.shooter.me ? s.shooter.name : s.shooter.tank}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col]].filter(l => l[0]);
+    const landed = burst.shots.filter(q => at >= q.end), sum = landed.reduce((q, x) => q + (x.hit?.amount ?? 0), 0);
+    const lines = many ? [[`On ${target?.name ?? '?'} · ${target?.tank ?? '?'}${sum ? ` −${num(sum)}` : ''}`, 700, '#f1f5f4'], ...burst.shots.slice(0, ROWS).map((q, n) => [`${n + 1}  ${q.shooter ? (q.shooter.me ? q.shooter.name : q.shooter.tank) : 'Unseen'} · ${outcomeWord(q).toLowerCase()}${q.hit?.amount ? ` −${num(q.hit.amount)}` : ''}`, 600, at < q.end ? 'rgba(151,166,164,.25)' : q.outcome === 'deflect' ? '#fbbf24' : '#f87171']), [burst.shots.length > ROWS ? `and ${burst.shots.length - ROWS} more` : null, 500, '#97a6a4'], [also, 500, '#97a6a4']].filter(l => l[0]) : [[`${target?.name ?? '?'} · ${target?.tank ?? '?'}`, 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${s.shooter.me ? s.shooter.name : s.shooter.tank}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col], [also, 500, '#97a6a4']].filter(l => l[0]);
     font(g, 11.5 * k); const rows = lines.flatMap(([text, weight, c]) => { font(g, 11.5 * k, weight); return wrapText(g, text, W - pad * 2, 4).map(q => [q, weight, c]); }), H = pad * 2 + 20 * k + ih + 6 + rows.length * 15 * k;
-    panelBox(g, x, y, W, H); g.textAlign = 'left'; font(g, 10.5 * k, 800); const badge = s.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED', bw = g.measureText(badge).width + 10 * k;
+    panelBox(g, x, y, W, H); g.textAlign = 'left'; font(g, 10.5 * k, 800); const badge = many ? `${burst.shots.length} SHOTS` : s.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED', bw = g.measureText(badge).width + 10 * k;
     g.fillStyle = col; g.beginPath(); g.roundRect(x + pad, y + pad, bw, 16 * k, 8 * k); g.fill(); g.fillStyle = '#0b1114'; g.fillText(badge, x + pad + 5 * k, y + pad + 11.8 * k); font(g, 11.5 * k, 700); g.fillStyle = '#f1f5f4'; g.fillText('Action cam', x + pad + bw + 7 * k, y + pad + 12 * k);
     g.drawImage(clip.model.canvas, x + pad, y + pad + 20 * k, W - pad * 2, ih); rows.forEach(([q, weight, c], i) => { font(g, 11.5 * k, weight); g.fillStyle = c; g.fillText(q, x + pad, y + pad + 20 * k + ih + (i + 1) * 15 * k); });
   }

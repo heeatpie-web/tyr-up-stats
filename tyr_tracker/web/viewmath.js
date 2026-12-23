@@ -288,13 +288,14 @@ export function groupCamera(boxes, { width, height, step, look = 3, least = 1.5,
 // Which shot a clip's Action cam shows, counted in seconds of video, not of the match: at 2x speed a match second is half as
 // long to the viewer. Each shot stays `hold` seconds at least; one that lands meanwhile waits its turn, the most important first.
 export function shotQueue(shots, prio, { hold = 2.5, stay = 3.5, wait = 4 } = {}) {
+  const long = s => (s.last ?? s.end) - s.end;   // a burst stays up until its last shell has landed too
   let seen = null, shown = null, since = 0, queue = [];
   return (t, video) => {
     for (const s of shots) if (s.end - .18 <= t && s.end - .18 > (seen ?? t - .2)) queue.push({ s, at: video });
     seen = t; queue = queue.filter(q => video - q.at <= wait);
-    if (!shown || video - since >= hold) {
+    if (!shown || video - since >= hold + long(shown)) {
       const next = queue.sort((a, b) => prio(b.s) - prio(a.s) || a.at - b.at).shift();
-      if (next) { shown = next.s; since = video; } else if (shown && video - since >= stay) shown = null;
+      if (next) { shown = next.s; since = video; } else if (shown && video - since >= stay + long(shown)) shown = null;
     }
     return shown && { shot: shown, age: video - since };
   };

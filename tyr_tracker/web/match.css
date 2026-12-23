@@ -302,6 +302,14 @@ main[data-view="match"] .mv-exp-extras { gap: 8px 14px; }
 main[data-view="match"] .mv-exp-extra { align-items: flex-start !important; }
 main[data-view="match"] .mv-exp-extra span { display: grid; }
 main[data-view="match"] .mv-exp-extra small { color: var(--dim); font-size: var(--t1); }
+main[data-view="match"] .mv-acam-row { display: grid; grid-template-columns: 17px 1fr auto auto; align-items: center; gap: 6px; opacity: .22; transition: opacity .18s ease; --c: #f87171; }
+main[data-view="match"] .mv-acam-row.deflect { --c: #fbbf24; }
+main[data-view="match"] .mv-acam-row.is-in { opacity: 1; }
+main[data-view="match"] .mv-acam-row i { width: 16px; height: 16px; border-radius: 50%; background: var(--c); color: #0b1114; font: 800 var(--t1)/16px var(--mono); text-align: center; }
+main[data-view="match"] .mv-acam-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+main[data-view="match"] .mv-acam-row small { color: var(--dim); font-size: var(--t1); }
+main[data-view="match"] .mv-acam-row b, main[data-view="match"] .mv-acam-target .num { color: var(--c, #f87171); }
+main[data-view="match"] .mv-acam-also { color: var(--soft); font-size: var(--t1); border-top: 1px solid var(--hair); padding-top: 4px; margin-top: 3px; }
 main[data-view="match"] .mv-acam-btn { margin-top: 4px; justify-self: start; }
 
 main[data-view="match"] .mv-tip-toast { position: absolute; left: 10px; bottom: 10px; z-index: 7; max-width: min(360px, calc(100% - 20px)); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--hair); border-left: 4px solid #38bdf8; background: color-mix(in srgb, var(--surface), #060a0e 16%); box-shadow: 0 10px 26px rgba(0,0,0,.58); font-size: var(--t2); line-height: 1.45; }
