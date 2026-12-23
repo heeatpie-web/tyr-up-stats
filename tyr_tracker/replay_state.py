@@ -640,6 +640,24 @@ def _heal_events(ctx, energy, owners):
     return out
 
 
+def collect_shell_blocks(ctx):
+    """{name: [[t, blocks left], ...]} for Terrapin's Armored Shell: 3 when it closes, one less for each
+    shot it stops, 0 when it breaks, runs out or is dropped. The exact end the ability cues don't give."""
+    seqs = defaultdict(list)
+    for t, _, actor, bits, payload in ctx.state.raw_prop_samples.get(("TyrAttributeSetTerrapin", "CurrentValue"), ()):
+        name, left = ctx.name_of.get(actor), _num(payload, bits)
+        if name and left is not None and math.isfinite(left) and 0 <= left <= 20:
+            seqs[name].append((round(t, 1), round(left)))
+    out = {}
+    for name, seq in seqs.items():
+        steps = []
+        for t, left in sorted(seq, key=lambda r: r[0]):
+            if not steps or steps[-1][1] != left:
+                steps.append([t, left])
+        out[name] = steps
+    return out
+
+
 def collect_component_events(decoder, ctx, energy=None):
     """{events: {player: [{t, component, how, end?}]}, counts: {player: {component: n}}, sources}.
     Five readings of "this component just fired", each exact in time:
@@ -871,7 +889,7 @@ def collect(decoder, state, match, table):
     components = collect_component_events(decoder, ctx, energy)
     if isinstance((match.get("telemetry") or {}).get("cues"), dict):
         merge_component_counts(match["telemetry"]["cues"], components)
-    extra = {"energy": energy, "ammo": ammo, "component_events": components["events"], "component_sources": components["sources"], "build": collect_build(ctx), "cue_log": collect_cues(decoder, ctx),
+    extra = {"energy": energy, "ammo": ammo, "component_events": components["events"], "component_sources": components["sources"], "build": collect_build(ctx), "cue_log": collect_cues(decoder, ctx), "shell_blocks": collect_shell_blocks(ctx),
              "states": totals, "clock": collect_clock(state), "objectives": collect_objectives(decoder, state),
              "shots": merge_recorder_shots(shots, trails, ctx.recorder, aim_lookup(aim)), "recorder_shots": sum(t["by"] == ctx.recorder for t in trails)}
     series = {"energy": {n: _series_pct(e, n) for n, e in energy.items()},

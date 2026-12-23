@@ -1,5 +1,6 @@
 """Tests for the Armor page data: impact zones per tank and point of view."""
 import json
+import math
 import struct
 import unittest
 from datetime import datetime, timezone
@@ -39,6 +40,25 @@ class Deployed(unittest.TestCase):
         self.assertEqual(len(siege["guns"]), len(siege["frames"]))
         self.assertAlmostEqual(siege["guns"][-1][3], tank["gun"]["length"], delta=5)
         self.assertIsNone(armormodel.deployed("Helio"))
+
+    def test_the_shape_from_above_holds_the_whole_tank(self):
+        """Every plate lies inside the drawn outline: traced from the middle, long tanks were pinched in like an hourglass."""
+        def inside(poly, x, z, slack=0.15):
+            hit = False
+            for (x1, z1), (x2, z2) in zip(poly, poly[1:] + poly[:1]):
+                length = (x2 - x1) ** 2 + (z2 - z1) ** 2
+                u = max(0, min(1, ((x - x1) * (x2 - x1) + (z - z1) * (z2 - z1)) / length)) if length else 0
+                if math.hypot(x - x1 - u * (x2 - x1), z - z1 - u * (z2 - z1)) <= slack:
+                    return True
+                if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+                    hit = not hit
+            return hit
+        for code, sil in armormodel.silhouettes().items():
+            m = armormodel.model(code)
+            corners = {(m["pos"][v * 3] / 100, m["pos"][v * 3 + 2] / 100) for t, p in enumerate(m["part"]) if p == 0 for v in m["tri"][t * 3:t * 3 + 3]}
+            out = [c for c in corners if not inside(sil["hull"], *c)]
+            self.assertLess(len(out), 0.03 * len(corners) + 1, code)
+            self.assertLess(len(sil["hull"]), 60, code)
 
     def test_every_tank_has_its_barrel(self):
         if not armormodel.model("Slow"):

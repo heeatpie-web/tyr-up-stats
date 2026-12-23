@@ -670,6 +670,7 @@ DEPLOYABLE_CLASSES = {
     "BP_LaunchRamp_C": "ramp",
     "BP_EngineerWall_C": "wall",
 }
+STAYS = {"ramp", "wall", "bush"}   # goes quiet but stays until the game destroys it, and may be sent more than once
 BUILT = {"ramp": ("BP_LaunchRamp_C", "Ranger"), "wall": ("BP_EngineerWall_C", "Wall")}   # what stays, and who builds it
 SMOKE_OWNER = "Sentinel"
 SMOKE_REACH = 15000  # cm; with two or more Tricera alive, a wall goes to one only this close and twice as close as the next
@@ -918,7 +919,7 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
     Rook walls. A smoke wall also has `yaw`, the way it faces; the wall itself runs across that.
     A ramp has `yaw`, the way it launches, and a Rook wall the way it faces; both have `pitch`
     and `roll`, how they lie on the ground. end is None when unknown, or for a ramp or a wall
-    when it stood to the end; likely marks a smoke wall credited to the only Tricera near it,
+    when it stood to the end. A bush stands until it is burned; likely marks a smoke wall credited to the only Tricera near it,
     or a ramp or wall credited to the only tank alive on its team that builds them."""
     closes, died = _closes_by_actor(state), {}
     for d in deaths:
@@ -944,8 +945,8 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
         xy = (xyz[0], xyz[1])
         closed = next((c for c in closes.get(actor, ()) if c["time"] > t0), None)
         end = closed["time"] if closed and closed.get("reason") in ("Destroyed", "TearOff") else None
-        if kind in BUILT:
-            # The same one is sent again when something about it changes.
+        if kind in STAYS:
+            # The same one is sent again when something about it changes, such as a bush catching fire.
             old = built.get((kind, actor))
             if old and math.dist(old, xy) < 100:
                 continue
@@ -983,6 +984,82 @@ def collect_abilities(decoder, state, name_of, pawn_of, players=(), deaths=()):
             entry.update(yaw=round(turn[1] % 360, 1), pitch=round(_signed(turn[0]), 1), roll=round(_signed(turn[2]), 1))
         out.append(entry)
     return sorted(out, key=lambda a: (a["t"], a["kind"], a["x"], a["y"]))
+
+
+def collect_burns(decoder, state, name_of, pawn_of, abilities=()):
+    """[{t, end, x, y, z, radius, player}]: the ground Pyre's Burn leaves scorched. radius is in cm. end is
+    None for one still burning when the replay ends (Endless Scorch never goes out). Whoever fired the
+    mortar that landed there is the player when the ground itself doesn't say."""
+    cls = "BP_BurnZoneLingering_C"
+    closes = _closes_by_actor(state)
+    instigators, owners, radii = (_rows_by_actor(state, cls, p) for p in ("Instigator", "Owner", "ExplosionRadius"))
+    out, sent = [], {}
+    for _, opened in _opens(state, cls):
+        actor, t0, xyz = opened.get("actorGuid"), opened["time"], _open_xyz(opened)
+        if not xyz or (actor in sent and math.dist(sent[actor], xyz[:2]) < 100):
+            continue
+        sent[actor] = xyz[:2]
+        end = next((c["time"] for c in closes.get(actor, ()) if c["time"] > t0 and c.get("reason") in ("Destroyed", "TearOff")), None)
+        size = next((struct.unpack("<f", r[4])[0] for r in radii.get(actor, ()) if r[0] >= t0 - 0.2 and r[3] == 32 and len(r[4]) == 4), None)
+        player = (_who(decoder, instigators.get(actor, ()), t0, t0 + 1, pawn_of, name_of)
+                  or _who(decoder, owners.get(actor, ()), t0, t0 + 1, pawn_of, name_of))
+        if not player:
+            fired = [a for a in abilities if a["kind"] == "mortar" and a.get("player") and -8 <= a["t"] - t0 <= 0.2
+                     and math.hypot(a["x"] - xyz[0], a["y"] - xyz[1]) < 300]
+            player = fired[-1]["player"] if len({a["player"] for a in fired}) == 1 else None
+        out.append({"t": round(t0, 1), "end": round(end, 1) if end else None, "x": xyz[0], "y": xyz[1], "z": xyz[2],
+                    "radius": round(size) if size and 0 < size < 10000 else None, "player": player})
+    return sorted(out, key=lambda b: b["t"])
+
+
+def ability_cue_rows(decoder, state, table, name_of, pawn_of, start):
+    """[(t, player, cue)] of every ability cue whose name starts with `start`. A stuck missile going off
+    is only told to whoever fired it, in the third kind of message."""
+    out = []
+    for rpc in (*CUE_RPCS, "MulticastExecuteGameplayCueOnOwner"):
+        for t, _, actor, _, bits, payload in (getattr(state, "event_rpcs", None) or {}).get(rpc, ()):
+            tag = (_cue_tag(decoder, payload, bits, table) or "").removeprefix("GameplayCue.CommanderAbilities.")
+            if tag.startswith(start):
+                out.append((t, name_of.get(actor) or pawn_of.get(actor), tag))
+    return sorted(out, key=lambda r: r[0])
+
+
+GLOM_ON = 1000   # cm between a stuck missile and the middle of the tank it is on; the longest tank is about 10 m
+
+
+def collect_gloms(decoder, state, name_of, pawn_of, players=(), cues=(), missiles=()):
+    """[{t, end, x, y, z, on, popped, owner, team}] for every Fuse missile that stuck. It doesn't go off by
+    itself: `popped` is True only when the game played the detonation as it went. Otherwise it left with the
+    tank it was on, or `end` is None and it was still there when the replay ended. `on` is the tank it hit."""
+    cls = "BP_MissileAttached_C"
+    closes = _closes_by_actor(state)
+    instigators, owners, teams = (_rows_by_actor(state, cls, p) for p in ("Instigator", "Owner", "TeamId"))
+    pops = [t for t, _, tag in cues if tag == "Missile.Pop"]
+    out, sent = [], {}
+    for _, opened in _opens(state, cls):
+        actor, t0, xyz = opened.get("actorGuid"), opened["time"], _open_xyz(opened)
+        if not xyz:
+            continue
+        gone = next((c["time"] for c in closes.get(actor, ()) if c["time"] > t0 and c.get("reason") == "Destroyed"), None)
+        if actor in sent and (sent[actor] is None or t0 < sent[actor]):
+            continue   # the same one, sent again
+        sent[actor] = gone
+        flown = min((m for m in missiles if abs(m["end"] - t0) <= 0.5 and math.hypot(m["x1"] - xyz[0], m["y1"] - xyz[1]) < 3000),
+                    key=lambda m: math.hypot(m["x1"] - xyz[0], m["y1"] - xyz[1]), default={})
+        struck = []
+        for t, name, tag in cues:
+            if tag == "Missile.OnHit" and name and abs(t - t0) <= 0.5:
+                at = next((_position(p.get("track") or (), t0) for p in players if p["name"] == name), None)
+                if at and math.hypot(at[0] - xyz[0], at[1] - xyz[1]) <= GLOM_ON:
+                    struck.append((abs(t - t0), name))
+        t1 = gone or t0 + 1
+        team = _team_int(teams.get(actor, ()), t0, t1)
+        out.append({"t": round(t0, 1), "end": round(gone, 1) if gone else None, "x": xyz[0], "y": xyz[1], "z": xyz[2],
+                    "on": min(struck)[1] if struck else None, "popped": bool(gone) and any(abs(p - gone) <= 0.45 for p in pops),
+                    "owner": (_who(decoder, instigators.get(actor, ()), t0, t1, pawn_of, name_of)
+                              or _who(decoder, owners.get(actor, ()), t0, t1, pawn_of, name_of) or flown.get("owner")),
+                    "team": flown.get("team") if team is None else team})
+    return sorted(out, key=lambda g: g["t"])
 
 
 def collect_deployables(abilities):
@@ -1445,6 +1522,7 @@ def collect_telemetry(decoder, state, match, table):
     sequences = _tag_sequences(decoder, state, table, name_of)
     sites = collect_zone_sites(decoder, state)
     abilities = collect_abilities(decoder, state, name_of, pawn_of, players, deaths)
+    missiles = collect_missiles(decoder, state, name_of, pawn_of)
     return {
         "pings": collect_pings(state, name_of),
         "disconnects": collect_disconnects(state, rec_name_of, deaths),
@@ -1463,7 +1541,9 @@ def collect_telemetry(decoder, state, match, table):
         "deployables": collect_deployables(abilities),
         "shots": collect_shots(decoder, state, name_of, pawn_of, players, deaths),
         "mines": collect_mines(decoder, state, name_of, pawn_of),
-        "missiles": collect_missiles(decoder, state, name_of, pawn_of),
+        "missiles": missiles,
+        "gloms": collect_gloms(decoder, state, name_of, pawn_of, players, ability_cue_rows(decoder, state, table, name_of, pawn_of, "Missile."), missiles),
+        "burns": collect_burns(decoder, state, name_of, pawn_of, abilities),
         "clip_stats": collect_clip_stats(state),
         "orientations": collect_orientations(decoder, state, pawn_of),
         "flights": collect_flights(decoder, state, table, name_of, pawn_of),

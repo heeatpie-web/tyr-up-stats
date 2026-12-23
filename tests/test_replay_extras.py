@@ -488,6 +488,39 @@ class AbilitiesAndShots(unittest.TestCase):
         self.assertEqual((low["kind"], low["t"], low["end"], low["yaw"], low["player"], low["likely"]), ("wall", 53.0, 194.0, 90.0, "Alpha", True))
         self.assertEqual((high["end"], high["z"]), (None, 180))   # stacked on the first, and never taken down
 
+    def test_a_burned_bush_is_one_bush_that_ends(self):
+        # Fire has the game send the bush once more, then destroy it. One nobody burned stays.
+        bush = lambda t, guid, x: {"time": t, "actorGuid": guid, "archetypePath": "Default__BP_AbilityBush_C", "location": (x, 500.0, 0.0)}
+        state = self.state({}, opens=[bush(51.7, 40, 100.0), bush(51.7, 41, 9000.0), bush(59.4, 40, 100.0)],
+                           closes=[{"time": 52.1, "actorGuid": 40, "reason": "Dormancy"}, {"time": 52.1, "actorGuid": 41, "reason": "Dormancy"},
+                                   {"time": 59.9, "actorGuid": 40, "reason": "Dormancy"}, {"time": 60.4, "actorGuid": 40, "reason": "Destroyed"}])
+        found = detail.collect_abilities(FakeMovement, state, {}, {})
+        self.assertEqual([(a["x"], a["t"], a["end"]) for a in found], [(100, 51.7, 60.4), (9000, 51.7, None)])
+
+    def test_burned_ground(self):
+        zone = lambda t, guid: {"time": t, "actorGuid": guid, "archetypePath": "Default__BP_BurnZoneLingering_C", "location": (500.0, 600.0, 70.0)}
+        state = self.state({("BP_BurnZoneLingering_C", "ExplosionRadius"): [(68.3, 0, 880, 32, struct.pack("<f", 1200.0))]},
+                           opens=[zone(68.3, 880), zone(150.0, 881)],
+                           closes=[{"time": 68.8, "actorGuid": 880, "reason": "Dormancy"}, {"time": 98.3, "actorGuid": 880, "reason": "Destroyed"},
+                                   {"time": 150.4, "actorGuid": 881, "reason": "Dormancy"}])
+        mortar = {"kind": "mortar", "t": 64.3, "end": 68.3, "x": 500, "y": 601, "player": "Alpha"}
+        self.assertEqual(detail.collect_burns(FakeMovement, state, {}, {}, [mortar]), [
+            {"t": 68.3, "end": 98.3, "x": 500, "y": 600, "z": 70, "radius": 1200, "player": "Alpha"},
+            {"t": 150.0, "end": None, "x": 500, "y": 600, "z": 70, "radius": None, "player": None}])   # it never went out, and nothing says who lit it
+
+    def test_a_stuck_missile_only_goes_off_when_the_game_says_so(self):
+        glom = lambda t, guid, x: {"time": t, "actorGuid": guid, "archetypePath": "Default__BP_MissileAttached_C", "location": (x, 0.0, 200.0)}
+        state = self.state({}, opens=[glom(74.4, 1, 1000.0), glom(80.0, 2, 90000.0), glom(90.0, 3, 1000.0)],
+                           closes=[{"time": 75.0, "actorGuid": 1, "reason": "Dormancy"}, {"time": 78.82, "actorGuid": 1, "reason": "Destroyed"},
+                                   {"time": 81.0, "actorGuid": 2, "reason": "Dormancy"}, {"time": 97.0, "actorGuid": 3, "reason": "Destroyed"}])
+        players = [{"name": "Bravo", "track": [(74.0, 1300, 0), (91.0, 1300, 0)]}, {"name": "Charlie", "track": [(74.0, 50000, 0), (91.0, 50000, 0)]}]
+        cues = [(74.6, "Bravo", "Missile.OnHit"), (78.7, "Alpha", "Missile.Pop"), (80.1, "Charlie", "Missile.OnHit"), (90.1, "Bravo", "Missile.OnHit")]
+        flown = [{"t": 72.0, "end": 74.4, "x1": 1050, "y1": 0, "owner": "Alpha", "team": 1}]
+        shot, waiting, gone = detail.collect_gloms(FakeMovement, state, {}, {}, players, cues, flown)
+        self.assertEqual((shot["t"], shot["end"], shot["popped"], shot["on"], shot["owner"], shot["team"]), (74.4, 78.8, True, "Bravo", "Alpha", 1))
+        self.assertEqual((waiting["end"], waiting["popped"], waiting["on"]), (None, False, None))   # on the ground, and still there; the tank the cue names is far off
+        self.assertEqual((gone["end"], gone["popped"], gone["on"]), (97.0, False, "Bravo"))         # it went with the tank, no blast
+
     def test_smoke_with_two_tricera_far_away_stays_unknown(self):
         state = self.state({}, opens=[{"time": 30.0, "actorGuid": 5, "archetypePath": "Default__BP_SmokeWall_C", "location": (0.0, 0.0, 0.0)}])
         far = lambda name: {"name": name, "tank": "Sentinel", "track": [(30.0, 50000, 0)]}

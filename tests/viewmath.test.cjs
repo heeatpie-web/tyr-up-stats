@@ -52,7 +52,7 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   const cloak = abilityWindows([[45.8, 'Stealth.Windup'], [48.4, 'Stealth.BodyEffect'], [48.8, 'Stealth.Cast'], [58.8, 'Stealth.End']], 600);
   assert.deepEqual([cloak[0].kind, cloak[0].t1], ['cloak', 58.8]);
   const shell = abilityWindows([[102.9, 'TurtleShell.Active'], [104.7, 'TurtleShell.Duration']], 600);
-  assert.deepEqual([shell[0].kind, shell[0].exact, +(shell[0].t1 - shell[0].t0).toFixed(1)], ['shell', false, 15], 'no end cue: a 15 s estimate');
+  assert.deepEqual([shell[0].kind, shell[0].exact, +(shell[0].t1 - shell[0].t0).toFixed(1)], ['shell', false, 16.8], 'nothing says when it ended: two seconds to close and fifteen up');
   const twice = abilityWindows([[10, 'SiegeMode.Windup'], [10.1, 'SiegeMode.Windup'], [14, 'SiegeMode.Cancel'], [20, 'SiegeMode.Windup']], 25);
   assert.equal(twice.length, 2, 'a repeated start cue is one window');
   assert.equal(twice[1].t1, 25, 'an unclosed window stops at the end of the match');
@@ -82,6 +82,25 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.ok(Math.abs(curveAt([[0, 350], [1, 10]], 1, 0.5, true) - 360) < 1e-9, 'angles go the short way round');
   // Old matches: nose up in a climb, left wing down (negative) in a turn to the left, as the replay's own numbers have it.
   const turn = flightRows([0, .5, 1, 1.5].map(t => [t, 90 - t * 50, null, 10 + t * 10]), t => ({ x: 0, y: t * 2500 })); assert.ok(turn[1][5] > 15 && turn[1][6] < -50, `pitch ${turn[1][5]}, roll ${turn[1][6]}`);
+  // Tank size: zooming in, a tank always grows on screen, never faster than the map, and never jumps.
+  const { tankScale, tracerFade, TRACER, blastAt, trackMarks, shotBursts, clipShots, blocksLeft } = await import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  for (const most of [3.4, 4.2]) for (let px = .5, was = null; px < 400; px *= 1.05) {
+    const drawn = px * tankScale(px, most); if (was) { const grew = drawn / was; assert.ok(grew > 1.008 && grew <= 1.05 + 1e-9, `at ${px.toFixed(1)} px it grew ${grew.toFixed(3)}`); } was = drawn;
+  }
+  assert.ok(4.3 * tankScale(4.3) > 12 && tankScale(150) < 1.02, 'readable from afar, true to the map up close');
+  assert.deepEqual([tracerFade(0).path, tracerFade(TRACER.linger).path, tracerFade(9).path], [1, 0, 0]); assert.ok(tracerFade(1.2).path > .6, 'still easy to see after a second');
+  assert.equal(blastAt(-.1), null); assert.equal(blastAt(5), null); assert.ok(blastAt(.05).flash > .5 && blastAt(1.5).flash === 0 && blastAt(1.5).smoke > 0);
+  { const drive = Array.from({ length: 30 }, (_, i) => [i, i * 1000, 0]);
+    const [run] = trackMarks(drive, 20.5, { keep: 5 }); assert.deepEqual([run[0][0], run.at(-1)[0]], [16, 20], 'the last five seconds, nothing from the future');
+    assert.equal(trackMarks([[0, 0, 0], [1, 900, 0], [2, 60000, 0], [3, 60900, 0]], 3).length, 2, 'no line across a teleport');
+    assert.equal(trackMarks([[0, 0, 0], [1, 900, 0], [6, 1500, 0], [7, 2400, 0]], 7).length, 2, 'nor across a time out of sight');
+    assert.equal(trackMarks(drive, 20, { keep: 10, flown: [[13, 16]] }).length, 2, 'none in the air'); assert.equal(trackMarks([[0, 0, 0], [1, 1, 0], [2, 2, 0]], 2).length, 0, 'none standing still'); }
+  { const S = (end, targetTank, by, x0 = 0) => ({ end, t: end - .3, targetTank, by, x0, y0: 0 }), all = [S(1, 'A', 'x'), S(1.1, 'B', 'x'), S(1.6, 'A', 'y'), S(2.4, 'A', 'z'), S(6, 'A', 'x')], bursts = shotBursts(all);
+    assert.deepEqual(bursts.map(b => [b.target, b.shots.length, b.end, b.last]), [['A', 3, 1, 2.4], ['B', 1, 1.1, 1.1], ['A', 1, 6, 6]], 'by target, never two tanks in one');
+    assert.ok(shotBursts(Array.from({ length: 30 }, (_, i) => S(i, 'A', 'x')), { gap: 1.2, most: 2.5 }).every(b => b.last - b.end <= 2.5), 'a long siege is still split up');
+    const far = S(9, 'B', 'far', 99999), mine = S(9, 'B', 'me', 99999), onMe = S(9, 'me', 'far', 99999), near = S(9, 'B', 'n', 10), kept = clipShots([far, mine, onMe, near], 'me', x => x < 1000);
+    assert.deepEqual([far, mine, onMe, near].map(s => kept.has(s)), [false, true, true, true]); assert.equal(clipShots([far], null, () => false).size, 0); }
+  assert.deepEqual([9, 10, 12.5, 28].map(t => blocksLeft([[10, 3], [12, 1], [27.5, 0]], t)), [null, 3, 1, null]); assert.equal(blocksLeft(undefined, 5), null);
   // Ramps and walls last until the replay says they are gone.
   assert.deepEqual([stands({ t: 10, end: null }, 9), stands({ t: 10, end: null }, 900), stands({ t: 10, end: 20 }, 20), stands({ t: 10, end: 20 }, 21)], [false, true, true, false]);
   { const [low, high, side, later] = [{ t: 1, x: 0, y: 0, z: 0, end: 50 }, { t: 5, x: 30, y: 0, z: 180, end: null }, { t: 6, x: 530, y: 0, z: 10, end: null }, { t: 60, x: 0, y: 0, z: 180, end: null }];

@@ -170,6 +170,21 @@ class AbilityImpactTests(unittest.TestCase):
         self.assertTrue(row["casts_detail"][0]["broken_early"])
         self.assertFalse(row["casts_detail"][1]["broken_early"])
 
+    def test_the_shell_ends_when_its_last_block_is_gone(self):
+        """The replay counts the blocks left, so its end is not the next cooldown but the moment the count reaches none."""
+        match = {
+            "duration_s": 200, "deaths": [], "review": {},
+            "players": [{"name": "Shell", "me": False, "team": 0, "tank": "Terrapin", "health": [[0, 2000]]}],
+            "telemetry": {
+                "cue_log": _cue_log([(10.0, "Shell", "CommanderAbilities.TurtleShell.Active")]),
+                "timelines": {"Shell": {"abilities": [30.0]}},
+                "shell_blocks": {"Shell": [[10.0, 3], [14.0, 1], [16.5, 0], [60.0, 3]]},
+            },
+        }
+        cast = abilities.summarize_match(match, classified=[])["terrapin"][0]["casts_detail"][0]
+        self.assertEqual((cast["end"], cast["broken_early"]), (16.5, True))
+        self.assertEqual(cast["blocks"], [[10.0, 3], [14.0, 1], [16.5, 0]])
+
     def test_cross_summary_and_server_route(self):
         store = Store(":memory:")
         try:

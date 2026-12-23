@@ -713,14 +713,8 @@ export default async function match(id, navCtx) {
       const mpx = view.trueSize && perM ? perM : Math.max(perM, sScale * 2.15);
       const mx = (vx, vz) => [vx * mpx, vz * mpx];
       g.save(); g.translate(x, y); g.rotate(hr);
-      // Real tracks / lower hull boxes
-      if (sil.trackL || sil.trackR) {
-        g.fillStyle = 'rgba(0,0,0,.68)';
-        for (const bx of [sil.trackL, sil.trackR]) {
-          if (!bx) continue;
-          g.fillRect(bx[0] * mpx, bx[1] * mpx, Math.max(2, (bx[2] - bx[0]) * mpx), Math.max(1.8, (bx[3] - bx[1]) * mpx));
-        }
-      }
+      g.fillStyle = 'rgba(0,0,0,.68)';   // the tracks, where they show past the hull
+      for (const side of sil.tracks ?? []) { g.beginPath(); side.forEach(([vx, vz], i) => { const [px, py] = mx(vx, vz); i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.closePath(); g.fill(); }
       // Real hull silhouette
       g.fillStyle = c; g.strokeStyle = wreck ? 'rgba(0,0,0,.8)' : C.ground; g.lineWidth = 1.25;
       g.beginPath();

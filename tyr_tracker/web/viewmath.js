@@ -169,7 +169,7 @@ export const ABILITY_FX = {
 const FAMILIES = [
   { kind: 'jet', start: 'VTOL.Windup', form: 'VTOL.Thrust', end: ['VTOL.Complete', 'VTOL.ErrorOut'], max: 45, dur: 8 },
   { kind: 'cloak', start: 'Stealth.Windup', form: 'Stealth.BodyEffect', end: ['Stealth.End'], max: 15 },
-  { kind: 'shell', start: 'TurtleShell.Active', end: [], dur: 15 },
+  { kind: 'shell', start: 'TurtleShell.Active', end: [], dur: 16.8 },
   { kind: 'raise', start: 'TurretRaise.Windup', end: ['TurretRaise.End'], max: 15, dur: 8 },
   { kind: 'siege', start: 'SiegeMode.Windup', end: ['SiegeMode.Cancel'], max: 20, dur: 10 },
   { kind: 'heal', start: 'HealingShot.Load', end: [], dur: 6 },
@@ -298,4 +298,63 @@ export function shotQueue(shots, prio, { hold = 2.5, stay = 3.5, wait = 4 } = {}
     }
     return shown && { shot: shown, age: video - since };
   };
+}
+
+// ---- Shared by the 2D and the 3D replay, so both show the same thing.
+// How much larger than life a tank is drawn, from how long it really is on screen in pixels. Zoomed out it would be a speck; zoomed
+// in it is true to the map. In between it eases over, so on screen a tank always grows as you zoom in and never faster than the map.
+export const tankScale = (px, most = 3.4) => 1 + (most - 1) / (1 + (px / 10) ** 2);
+
+// A shell's line after it lands: the whole path stays bright a moment and then fades, while the streak runs into the target.
+export const TRACER = { linger: 2.4, hold: 0.7, streak: 0.7 };
+export function tracerFade(since) {
+  if (since <= 0) return { path: 1, streak: 1 };
+  return { path: since < TRACER.hold ? 1 : Math.max(0, 1 - (since - TRACER.hold) / (TRACER.linger - TRACER.hold)), streak: Math.max(0, 1 - since / TRACER.streak) };
+}
+
+// An explosion `since` seconds after it went off: how far it has spread (0 to 1), and how strong its flash, fire, shock ring and smoke are.
+export const BLAST = { seconds: 2.2, death: 1100, glom: 800 };   // radii in cm, for the picture only: the replay has no blast size
+export function blastAt(since) {
+  if (!(since >= 0 && since < BLAST.seconds)) return null;
+  const q = since / BLAST.seconds;
+  return { spread: 1 - (1 - Math.min(1, since / 0.9)) ** 3, flash: Math.max(0, 1 - since / 0.25), fire: Math.max(0, 1 - since / 1.1), ring: Math.max(0, 1 - since / 0.9), smoke: Math.min(1, since / 0.3) * (1 - q) };
+}
+
+// Where a tank drove in the last `keep` seconds: runs of [t, x, y], oldest first, ending at t. track: [[t, x, y], ...] in time order.
+// A run breaks where the replay lost sight of it, where it jumped (a teleport) and while it was in the air (`flown`: [[from, to], ...]).
+export function trackMarks(track, t, { keep = 14, gap = 2.6, fastest = 3500, flown = [] } = {}) {
+  let hi = track.length; for (let lo = 0; lo < hi;) { const mid = (lo + hi) >> 1; if (track[mid][0] <= t) lo = mid + 1; else hi = mid; }
+  const runs = []; let run = null, last = null;
+  let i = hi; while (i > 0 && track[i - 1][0] > t - keep) i--;
+  for (; i < hi; i++) {
+    const q = track[i], up = flown.some(([a, b]) => q[0] >= a && q[0] <= b);
+    if (up) { run = last = null; continue; }
+    const step = last && Math.hypot(q[1] - last[1], q[2] - last[2]), dt = last && q[0] - last[0];
+    if (last && (dt > gap || step > fastest * Math.max(dt, 0.4))) run = last = null;
+    if (last && step < 40) { last = [q[0], last[1], last[2]]; continue; }   // standing still leaves no new mark
+    if (!run) runs.push(run = []);
+    run.push(last = [q[0], q[1], q[2]]);
+  }
+  return runs.filter(r => r.length > 1);
+}
+
+// Shells that landed on the same tank close together, as one burst: { target, shots, end, last }, by when the first one landed.
+export function shotBursts(shots, { gap = 1.2, most = 2.5 } = {}) {
+  const open = new Map(), out = [];
+  for (const s of [...shots].sort((a, b) => a.end - b.end)) {
+    const b = open.get(s.targetTank);
+    if (b && s.end - b.last <= gap && s.end - b.end <= most) { b.shots.push(s); b.last = s.end; }
+    else { const next = { target: s.targetTank, shots: [s], end: s.end, last: s.end }; open.set(s.targetTank, next); out.push(next); }
+  }
+  return out;
+}
+
+// The shells a clip shows: those fired by a tank in the picture, and every one fired by or landing on the tank it follows. Decided once for a
+// shell, when it's fired, so none blinks as the camera moves. inView(x, y, t) says whether a place is in the picture.
+export const clipShots = (shots, hero, inView) => new Set(shots.filter(s => (hero && (s.by === hero || s.shooter?.name === hero || s.targetTank === hero)) || (s.x0 != null && inView(s.x0, s.y0, s.t, s.shooter))));
+
+// The blocks left in Terrapin's shell at t, from [[t, left], ...], or null when it isn't up.
+export function blocksLeft(steps, t) {
+  let left = null; for (const [at, n] of steps ?? []) { if (at > t) break; left = n; }
+  return left > 0 ? left : null;
 }

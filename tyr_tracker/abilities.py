@@ -252,6 +252,12 @@ def _terrapin_summary(match, cues):
         })
         ab_times = (timelines.get(who) or {}).get("abilities") or []
         nxt_cd = next((ct for ct in ab_times if ct >= t - 0.5), None)
+        # The replay counts the blocks left in the shell, so its end is exact: when none are left.
+        steps = [s for s in (tel.get("shell_blocks") or {}).get(who) or () if s[0] >= t - 0.6]
+        gone = next((k for k, s in enumerate(steps) if s[1] == 0), None)
+        left = steps[:gone + 1] if gone is not None else steps
+        if gone is not None:
+            nxt_cd = steps[gone][0]
         died_t = deaths.get(who)
         end = nxt_cd if nxt_cd is not None else (died_t if died_t is not None and died_t >= t else end_s)
         dur = round(max(0.0, end - t), 1) if end is not None else None
@@ -278,7 +284,7 @@ def _terrapin_summary(match, cues):
         e["casts_detail"].append({
             "t": round(t, 1), "end": round(end, 1) if end is not None else None,
             "duration_s": dur, "broken_early": early,
-            "damage_taken": round(dmg_taken), "hits_taken": hits_taken,
+            "damage_taken": round(dmg_taken), "hits_taken": hits_taken, "blocks": left,
         })
 
     out = []

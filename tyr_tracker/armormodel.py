@@ -303,21 +303,42 @@ def _skinned(j, blob, start, poses):
     return frames
 
 
-def _radial_outline(pts, cx=0.0, cz=0.0, bins=24):
-    """Build a compact top-down (x fwd, z right) polygon by taking the farthest point in each angular bin."""
-    if not pts:
+def _simplify(line, slack):
+    """A line of points without those that lie within `slack` of a straight run between two others."""
+    if len(line) < 3:
+        return line
+    (xa, za), (xb, zb) = line[0], line[-1]
+    length = math.hypot(xb - xa, zb - za)
+    off = [abs((x - xa) * (zb - za) - (z - za) * (xb - xa)) / length if length else math.hypot(x - xa, z - za) for x, z in line]
+    k = max(range(len(line)), key=off.__getitem__)
+    return [line[0], line[-1]] if off[k] <= slack else _simplify(line[:k + 1], slack)[:-1] + _simplify(line[k:], slack)
+
+
+def _outline(tris, slices=40):
+    """The shape of some triangles seen from above, as one polygon of (x forward, z right) points: how far they reach
+    to each side at `slices` places along their length."""
+    xs = [p[0] for t in tris for p in t]
+    if not xs or max(xs) - min(xs) < 0.05:
         return []
-    best = [None] * bins
-    for x, z in pts:
-        dx, dz = x - cx, z - cz
-        r2 = dx * dx + dz * dz
-        if r2 < 1e-6:
-            continue
-        ang = math.atan2(dz, dx)
-        b = int(((ang + math.pi) / (2 * math.pi)) * bins) % bins
-        if best[b] is None or r2 > best[b][0]:
-            best[b] = (r2, [round(x, 2), round(z, 2)])
-    return [p[1] for p in best if p is not None]
+    x0, step = min(xs), (max(xs) - min(xs)) / slices
+    cuts = []   # two to a slice, so a sudden step in the side isn't cut off at an angle
+    for i in range(slices * 2 + 1):
+        x, lo, hi = x0 + step / 2 * min(slices * 2 - 0.04, max(0.04, i)), math.inf, -math.inf   # just inside both ends
+        for t in tris:
+            if min(p[0] for p in t) > x or max(p[0] for p in t) < x:
+                continue
+            for (xa, za), (xb, zb) in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+                if xa != xb and min(xa, xb) <= x <= max(xa, xb):
+                    z = za + (zb - za) * (x - xa) / (xb - xa)
+                    lo, hi = min(lo, z), max(hi, z)
+        cuts.append((lo, hi))
+    rows = []
+    for i in range(slices + 1):
+        near = [c for c in cuts[max(0, i * 2 - 1):i * 2 + 2] if c[1] >= c[0]]
+        if near:
+            rows.append((x0 + step * i, min(c[0] for c in near), max(c[1] for c in near)))
+    right, left = _simplify([(x, hi) for x, _, hi in rows], 0.04), _simplify([(x, lo) for x, lo, _ in rows], 0.04)
+    return [[round(x, 2), round(z, 2)] for x, z in right + left[::-1]]
 
 
 def _silhouette_for(code):
@@ -329,7 +350,8 @@ def _silhouette_for(code):
     def v_xz_y(vi):
         return pos[vi * 3] / 100.0, pos[vi * 3 + 2] / 100.0, pos[vi * 3 + 1] / 100.0
 
-    hull_pts, turret_pts, turret_3d, lower_l, lower_r = [], [], [], [], []
+    flat = [[v_xz_y(vi)[:2] for vi in tri[t * 3:t * 3 + 3]] for t in range(len(part))]   # each plate from above
+    hull_pts, turret_pts, turret_3d = [], [], []
     all_x, all_z = [], []   # the hull and tracks only: a turret that hangs over the tail doesn't make the tank longer
     for t in range(len(part)):
         p = part[t]
@@ -340,27 +362,15 @@ def _silhouette_for(code):
             if p == 1:
                 turret_pts.append((x, z))
                 turret_3d.append((x, z, y))
-            elif p == 2:
-                if z < -0.15:
-                    lower_l.append((x, z))
-                elif z > 0.15:
-                    lower_r.append((x, z))
-            else:
+            elif p == 0:
                 hull_pts.append((x, z))
 
     if not hull_pts:
         hull_pts = [(pos[i * 3] / 100.0, pos[i * 3 + 2] / 100.0) for i in range(len(pos) // 3)]
 
-    def box_of(pts):
-        if not pts:
-            return None
-        xs = [p[0] for p in pts]; zs = [p[1] for p in pts]
-        return [round(min(xs), 2), round(min(zs), 2), round(max(xs), 2), round(max(zs), 2)]
-
-    # Hull dimensions and silhouette.
-    hxs = [p[0] for p in hull_pts]; hzs = [p[1] for p in hull_pts]
-    hcx = (min(hxs) + max(hxs)) * 0.5
-    hull_poly = _radial_outline(hull_pts, hcx, 0.0, 24)
+    # Tracks and wheels on each side. What lies in the middle, under the hull, isn't seen from above.
+    side = lambda s: _outline([t for t, p in zip(flat, part) if p == 2 and all(s * z > 0.15 for _, z in t)], 12)
+    hull_poly = _outline([t for t, p in zip(flat, part) if p == 0] or flat)
 
     # Separate turret body from the long gun barrel (barrel points forward along +x and is narrow in z).
     turret_poly = []
@@ -380,7 +390,8 @@ def _silhouette_for(code):
         tl = max(0.4, (max(bxs) - min(bxs)) * 0.5)
         tw = max(0.4, (max(bzs) - min(bzs)) * 0.5)
         # Express turret polygon relative to that pivot so it rotates cleanly with turret yaw!
-        turret_poly = _radial_outline([(x - tx, z) for x, z in body_pts], 0.0, 0.0, 18)
+        body = [t for t, p in zip(flat, part) if p == 1 and any(abs(z) > 0.40 or x <= body_x_max for x, z in t)]
+        turret_poly = _outline([[(x - tx, z) for x, z in t] for t in body])
         gun = m.get("gun")
         gl = (gun["at"][0] + gun["length"]) / 100.0 - tx if gun else max(tl + 1.5, max(p[0] for p in turret_3d) - tx)
         gy = gun["at"][1] / 100.0 if gun else sum(ys) / len(ys)
@@ -413,8 +424,7 @@ def _silhouette_for(code):
         "gy": round(gy or hull_top, 2),
         "hull": hull_poly,
         "turret": turret_poly,
-        "trackL": box_of(lower_l),
-        "trackR": box_of(lower_r),
+        "tracks": [poly for poly in (side(-1), side(1)) if len(poly) >= 3],
     }
 
 

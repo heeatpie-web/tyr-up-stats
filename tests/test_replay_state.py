@@ -103,6 +103,14 @@ class Energy(unittest.TestCase):
         self.assertEqual(rs.collect_energy(ctx)["Bo"]["pts"], [[0.2, 60], [20, 30]])
 
 
+class ShellBlocks(unittest.TestCase):
+    def test_the_blocks_left_in_terrapins_shell(self):
+        key = ("TyrAttributeSetTerrapin", "CurrentValue")
+        _, _, ctx = fake(rows={key: [row(10.0, 10, F32(3)), row(12.04, 10, F32(1)), row(12.04, 10, F32(1)), row(27.5, 10, F32(0)), row(27.5, 10, F32(0)),
+                                     row(5.0, 99, F32(3)), row(6.0, 11, F32(float("nan")))]})
+        self.assertEqual(rs.collect_shell_blocks(ctx), {"Ann": [[10.0, 3], [12.0, 1], [27.5, 0]]})
+
+
 class Build(unittest.TestCase):
     def test_current_against_base(self):
         handles = {("TyrAttributeSetVehicleStats", 10): [row(0.2, 10, F32(9.0))], ("TyrAttributeSetVehicleStats", 11): [row(0.2, 10, F32(8.1)), row(50, 10, F32(9.0))],
