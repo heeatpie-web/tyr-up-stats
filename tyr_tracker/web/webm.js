@@ -23,22 +23,27 @@ const ID = { ebml: 0x1A45DFA3, segment: 0x18538067, seekHead: 0x114D9B74, seek: 
 // The numbers WebM uses for the colour spaces WebCodecs names.
 const MATRIX = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, 'bt2020-ncl': 9 }, TRANSFER = { bt709: 1, smpte170m: 6, linear: 8, 'iec61966-2-1': 13 }, PRIMARIES = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020: 9 };
 
-// frames: [{ data: Uint8Array, key: boolean }], in order, one every 1/fps seconds. Returns the file as a list of byte arrays.
-export function writeWebm({ width, height, fps, codec = 'V_VP9', color = null, frames }) {
+// The header every Opus track carries, for an encoder that doesn't hand over its own.
+const opusHead = () => { const b = new Uint8Array(19); b.set(text('OpusHead')); const d = new DataView(b.buffer); b[8] = 1; b[9] = 2; d.setUint16(10, 312, true); d.setUint32(12, 48000, true); return b; };
+
+// frames: [{ data: Uint8Array, key: boolean }], in order, one every 1/fps seconds. audio: { head, packets: [{ data, ms }] } of Opus, or null. Returns the file as a list of byte arrays.
+export function writeWebm({ width, height, fps, codec = 'V_VP9', color = null, frames, audio = null }) {
   if (!frames.length || !frames[0].key) throw new Error('A video has to start with a keyframe.');
   const ms = i => Math.round(i * 1000 / fps);
   const shade = color && [[0x55B1, MATRIX[color.matrix]], [0x55BA, TRANSFER[color.transfer]], [0x55BB, PRIMARIES[color.primaries]], [0x55B9, color.fullRange == null ? null : color.fullRange ? 2 : 1]].filter(([, v]) => v != null);
   const info = node(ID.info, node(0x2AD7B1, uint(1e6)), node(0x4489, float(frames.length * 1000 / fps)), node(0x4D80, text('Tyr Up Stats')), node(0x5741, text('Tyr Up Stats')));
   const tracks = node(ID.tracks, node(0xAE, node(0xD7, uint(1)), node(0x73C5, uint(1)), node(0x9C, uint(0)), node(0x83, uint(1)), node(0x86, text(codec)), node(0x23E383, uint(1e9 / fps)),
-    node(0xE0, node(0xB0, uint(width)), node(0xBA, uint(height)), ...(shade?.length ? [node(0x55B0, ...shade.map(([id, v]) => node(id, uint(v))))] : []))));
+    node(0xE0, node(0xB0, uint(width)), node(0xBA, uint(height)), ...(shade?.length ? [node(0x55B0, ...shade.map(([id, v]) => node(id, uint(v))))] : []))), ...(audio ? [soundTrack(audio.head ?? opusHead())] : []));
 
+  const sound = audio?.packets ?? []; let heard = 0;   // sound goes in right after the picture it belongs with
+  const block = (c, track, at, key, data) => { const rel = at - c.start, head = Uint8Array.from([0x80 | track, rel >> 8 & 255, rel & 255, key ? 0x80 : 0]); c.parts.push(idBytes(0xA3), vint(head.length + data.length), head, data); };
   // A cluster starts at every keyframe (and before a block's 16-bit offset would run out), so each one can be jumped to.
   const clusters = [];
   frames.forEach((f, i) => {
     let c = clusters.at(-1);
     if (!c || f.key || ms(i) - c.start > 30000) { c = { start: ms(i), key: f.key, parts: [node(0xE7, uint(ms(i)))] }; clusters.push(c); }
-    const rel = ms(i) - c.start, head = Uint8Array.from([0x81, rel >> 8 & 255, rel & 255, f.key ? 0x80 : 0]);
-    c.parts.push(idBytes(0xA3), vint(head.length + f.data.length), head, f.data);
+    block(c, 1, ms(i), f.key, f.data);
+    const until = i + 1 < frames.length ? ms(i + 1) : Infinity; while (heard < sound.length && sound[heard].ms < until) { block(c, 2, sound[heard].ms, true, sound[heard].data); heard++; }
   });
   for (const c of clusters) { const size = c.parts.reduce((n, p) => n + p.length, 0); c.bytes = [idBytes(ID.cluster), vint(size), ...c.parts]; c.length = c.bytes.reduce((n, p) => n + p.length, 0); }
 
@@ -51,6 +56,9 @@ export function writeWebm({ width, height, fps, codec = 'V_VP9', color = null, f
   const head = node(ID.ebml, node(0x4286, uint(1)), node(0x42F7, uint(1)), node(0x42F2, uint(4)), node(0x42F3, uint(8)), node(0x4282, text('webm')), node(0x4287, uint(4)), node(0x4285, uint(2)));
   return [head, idBytes(ID.segment), vint(body.reduce((n, p) => n + p.length, 0), true), ...body];
 }
+
+const soundTrack = head => node(0xAE, node(0xD7, uint(2)), node(0x73C5, uint(2)), node(0x9C, uint(0)), node(0x83, uint(2)), node(0x86, text('A_OPUS')), node(0x63A2, head),
+  node(0x56AA, uint((head[10] | head[11] << 8) * 1e9 / 48000)), node(0x56BB, uint(8e7)), node(0xE1, node(0xB5, float(48000)), node(0x9F, uint(2))));
 
 const CODECS = [['vp09.00.51.08', 'V_VP9'], ['vp8', 'V_VP8']];
 // Encodes a canvas frame by frame: await add() after each drawing, then finish() for the file.
@@ -79,10 +87,10 @@ export async function videoWriter({ canvas, fps, bitrate, quantizer }) {
       encoder.encode(frame, { keyFrame: count % every === 0, ...(config === steady ? { vp9: { quantizer } } : {}) }); frame.close(); count++;
       while (encoder.encodeQueueSize > 6 && !failed) await new Promise(done => { const t = setTimeout(done, 250); encoder.addEventListener('dequeue', () => { clearTimeout(t); done(); }, { once: true }); });
     },
-    async finish() {
+    async finish(audio = null) {
       await encoder.flush(); encoder.close(); if (failed) throw failed;
       if (frames.length !== count) throw new Error(`The encoder returned ${frames.length} of ${count} frames.`);
-      return new Blob(writeWebm({ width, height, fps, codec: webmCodec, color, frames }), { type: 'video/webm' });
+      return new Blob(writeWebm({ width, height, fps, codec: webmCodec, color, frames, audio }), { type: 'video/webm' });
     },
     cancel() { if (encoder.state !== 'closed') encoder.close(); },
   };

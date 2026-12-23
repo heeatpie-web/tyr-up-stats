@@ -7,6 +7,7 @@ import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../i
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
+import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
 import { MODULES, drawBadges, moduleIcon, outAt } from '../modules.js';
@@ -1862,9 +1863,15 @@ export default async function match(id, navCtx) {
       // Shells from tanks outside the picture are left out of a clip, except those the followed tank fired or was hit by.
       const inView = (x, y, t) => { const v = viewAt(clamp(t, from, to)), [px, py] = (iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at)(x, y); return px > -8 && px < w + 8 && py > -8 && py < h + 8; };
       const kept = clipShots(shots.filter(s => s.end + TRACER.linger >= from && s.t <= to), name, inView), seen = (p, t) => { const at = pos(p, t); return !!at && inView(at.x, at.y, t); };
+      // What is heard: the shells the clip shows, everything that blows up and the fires. Louder in the picture and for the tank it follows, and from its side.
+      const soundOf = (kind, t, x, y, loud, mine) => { const v = viewAt(clamp(t, from, to)), [px, py] = (iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at)(x, y), off = Math.max(0, -px / w, px / w - 1, -py / h, py / h - 1); return { t, kind, gain: loud * (mine ? 1 : .6) / (1 + off * 5), pan: clamp((px / w - .5) * 1.3, -.8, .8) }; };
+      const sounds = () => [
+        ...[...kept].flatMap(s => { const mine = !!name && (s.shooter?.name === name || s.targetTank === name); return [soundOf('shot', s.t, s.x0, s.y0, .55, mine), ...(s.x1 == null ? [] : [soundOf({ hit: 'hit', deflect: 'bounce' }[s.outcome] ?? 'miss', s.end, s.x1, s.y1, s.outcome === 'hit' ? .8 : s.outcome === 'deflect' ? .6 : .25, mine)])]; }),
+        ...muzzles.map(s => soundOf('shot', s.t, s.x0, s.y0, .55, s.by === name)), ...blasts.map(b => soundOf(b.kind, b.t, b.x, b.y, 1, true)), ...burns.map(b => soundOf('fire', b.t, b.x, b.y, .5, false)),
+      ].filter(e => e.t >= from && e.t <= to && e.gain > .03);
       const only = { shot: s => kept.has(s), from: (src, victim, t) => src.name === name || victim === name || seen(src, t) };
       const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(bursts.filter(b => !name || b.target === name || b.shots.some(s => s.shooter?.name === name)), burstPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
-      return { off,
+      return { off, sounds,
         // The armor model of a new shot has to be loaded before its first frame can be drawn.
         prepare: async t => {
           if (!action || !extras) return;
@@ -2037,7 +2044,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   // What goes into the clip besides the map. Each box starts the way the viewer is set.
   const box = (key, text, help) => { const input = el('input', { type: 'checkbox', onchange: () => { box.touched = true; refresh(); } }); extra[key] = input; return el('label', { class: 'mv-exp-extra', title: help }, input, el('span', {}, el('b', {}, text), el('small', {}, help))); };
   const extra = {}, extras = el('div', { class: 'mv-export-row mv-exp-extras', role: 'group', 'aria-label': 'Include in the clip' },
-    box('bullet', 'Bullet cam', 'Rushes between shots, slows down on hits'), box('action', 'Action cam', 'The armor model for each shot that lands'), box('tips', 'Tips', 'Coaching notes as they come up'));
+    box('bullet', 'Bullet cam', 'Rushes between shots, slows down on hits'), box('action', 'Action cam', 'The armor model for each shot that lands'), box('tips', 'Tips', 'Coaching notes as they come up'), box('sound', 'Sound', 'Shots, hits, bounces and explosions. Made by this app, not the game\'s own sounds'));
+  extra.sound.checked = true;
   const from = el('input', { type: 'text', value: '0:00', size: 5, 'aria-label': 'Clip starts at (m:ss)' });
   const to = el('input', { type: 'text', value: clock(end), size: 5, 'aria-label': 'Clip ends at (m:ss)' });
   const pick = (label, options, value) => el('select', { 'aria-label': label }, options.map(([v, text]) => el('option', { value: v, selected: v === value }, text)));
@@ -2084,7 +2092,7 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     speed.disabled = extra.bullet.checked; speed.title = extra.bullet.checked ? 'Bullet cam sets the speed' : '';
     if (format.value === 'gif' && +scale.value > 720) scale.value = '720';
     const { w, h } = dims(); sizeNote.textContent = `${w} × ${h} px`;
-    quality.disabled = format.value === 'gif';
+    quality.disabled = extra.sound.disabled = format.value === 'gif';
     if (format.value === 'gif' && +fps.value > 15) fps.value = '15';
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
     if (t0 != null && t1 != null && t1 > t0 && t0 >= 0 && end > 0) {
@@ -2119,7 +2127,7 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     const size = likely(total / rate); if (format.value !== 'gif' && size > 1000) return finish(`That could reach ${(size / 1000).toFixed(1)} GB. Pick a shorter range, a faster speed, a smaller size or lower quality (1 GB at most).`);
     status.textContent = 'Getting ready…';
     let made; try { made = await frame(cssW, LAYOUT, ratio, camera, { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif', labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: first, to: last, fps: rate }); } catch (err) { return finish(`Could not draw the clip: ${err.message}`); }
-    const { off, draw, prepare } = made;
+    const { off, draw, prepare, sounds } = made;
     if (format.value === 'gif') {
       const gif = gifWriter(off.width, off.height, 1000 / rate), g = off.getContext('2d', { willReadFrequently: true });
       for (let i = 0, t = first; t <= last + 1e-6; i++, t += stepOf(t)) {
@@ -2135,15 +2143,16 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     try {
       if (off.width !== outW || off.height !== outH) { off.width = outW; off.height = outH; }
       video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), quantizer: QUANT[quality.value][0] });
-      const began = performance.now(); let shown = began;
+      const began = performance.now(), times = []; let shown = began;
       for (let i = 0, t = first; i < total; i++, t = Math.min(last, t + stepOf(t))) {
         if (cancelled) { video.cancel(); return finish('Cancelled.'); }
-        await prepare(t); draw(t); await video.add();
+        times.push(t); await prepare(t); draw(t); await video.add();
         const at = performance.now();
         if (at - shown > 60) { const left = (at - began) / (i + 1) * (total - i - 1) / 1000; shown = at; status.textContent = `Making the video… ${Math.floor((i + 1) / total * 100)}%${at - began > 2000 ? ` · about ${left < 60 ? `${Math.ceil(left)} s` : clock(left)} left` : ''}`; await new Promise(r => setTimeout(r)); }
       }
       status.textContent = 'Finishing…';
-      const file = await video.finish(); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB.`);
+      const audio = extra.sound.checked ? await soundtrack(placeSounds(sounds(), times, rate), times.length / rate).catch(() => null) : null;
+      const file = await video.finish(audio); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB${extra.sound.checked && !audio ? ', without sound: this PC can\'t encode it' : ''}.`);
     } catch (err) { video?.cancel(); finish(`Could not make the video: ${err.message}`); }
   });
   const nowBtn = (input, text) => el('button', { class: 'act ghost small', type: 'button', onclick: () => { input.value = clock(getNow()); refresh(); } }, text);
