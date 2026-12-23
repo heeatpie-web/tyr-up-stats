@@ -68,11 +68,21 @@ void main() {
 const GROUND_FS = `#version 300 es
 precision highp float;
 in vec2 vUv; in vec4 vC; uniform sampler2D uTex, uGrain; uniform float uTiles; out vec4 o;
+float grit(vec2 q) { return texture(uGrain, q).r - 0.5; }
 void main() {
   if (vC.a > 0.5) { o = vec4(vC.rgb, 1.0); return; }
-  // Fine grain up close, which no map picture has. From further off its smaller copies are plain grey, so it fades by itself.
-  vec2 q = vUv * uTiles; float grain = texture(uGrain, vec2(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8)).r + texture(uGrain, vec2(q.x * 0.35 + q.y * 0.22, q.y * 0.35 - q.x * 0.22) + 0.21).r - 1.0;
-  o = vec4(texture(uTex, vUv).rgb * (1.0 + grain * 0.4), 1.0);
+  // The map picture has about a pixel a metre. The closer the camera, the more it is sharpened and the more fine ground is laid over it.
+  vec2 across = fwidth(vUv); float texels = max(across.x, across.y) * float(textureSize(uTex, 0).x), near = smoothstep(1.1, 0.25, texels);
+  vec3 c = texture(uTex, vUv).rgb;
+  if (near > 0.0) {
+    vec3 soft = textureLod(uTex, vUv, 2.2).rgb; c = clamp(c + (c - soft) * 0.75 * near, 0.0, 1.0);
+    vec2 q = vUv * uTiles, a = mat2(0.8, 0.6, -0.6, 0.8) * q, b = mat2(0.31, -0.2, 0.2, 0.31) * q + 0.21, sun = vec2(0.010, 0.008);
+    float broad = grit(b), fine = grit(a), lump = (broad - grit(b - sun * 0.6)) * 1.5 + (fine - grit(a - sun)) * 1.1;   // lit from one side, so it reads as bumps and not as noise
+    float lum = dot(c, vec3(0.3, 0.59, 0.11));
+    c *= 1.0 + near * (lump * 0.9 + broad * 0.36 + fine * 0.2);
+    c = mix(c, c * vec3(1.07, 1.02, 0.9), near * clamp(broad * 2.0, 0.0, 1.0)); c = mix(vec3(lum), c, 1.0 + 0.12 * near);
+  }
+  o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 // A standing sheet of smoke: soft ends and top, slow drifting noise, dense enough to read as something you can't see through.
 const SMOKE_VS = `#version 300 es

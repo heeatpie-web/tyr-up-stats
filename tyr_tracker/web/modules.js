@@ -20,9 +20,9 @@ export function outAt(windows, t) {
   return out;
 }
 
-// A row of badges centred on x: a dark disc with the icon struck through, and a ring that runs down until the repair.
-export function drawBadges(g, list, x, y, r, t) {
-  const gap = r * 2 + 3; let cx = x - (list.length - 1) * gap / 2;
+// A row of badges centred on x, or (side 1 or -1) starting at x and going right or left: a dark disc with the icon struck through, and a ring that runs down until the repair.
+export function drawBadges(g, list, x, y, r, t, side = 0) {
+  const gap = r * 2 + 3; let cx = side > 0 ? x + r : side < 0 ? x - r - (list.length - 1) * gap : x - (list.length - 1) * gap / 2;
   for (const m of list) {
     const { color } = MODULES[m.kind], age = t - m.t0, grow = age < 0.25 ? 0.6 + age * 1.6 : 1, left = Math.max(0, Math.min(1, (m.t1 - t) / Math.max(0.1, m.t1 - m.t0))), R = r * grow, k = R * 1.35 / 24;
     g.save(); g.translate(cx, y); g.setLineDash([]); g.lineCap = 'round'; g.lineJoin = 'round';

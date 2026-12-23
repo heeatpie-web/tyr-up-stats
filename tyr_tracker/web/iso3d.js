@@ -6,9 +6,10 @@
 // puts the ground back over a tank that stands behind a hill.
 
 import { buildRelief, cutCell, isSteep, light, SIDE, GRID } from './relief.js';
-import { ABILITY_FX, RAMP, SMOKE_WALL, WALL, curveAt, deployForm, flightForm, flightHeight, flightNow, layoutLabels, stands, turretJoint, wallLevels, windowAt } from './viewmath.js';
+import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { drawBadges, outAt } from './modules.js';
+import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from './effects.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, f) => a + (b - a) * f;
@@ -426,7 +427,7 @@ const WALL_MESH = shapeMesh(face => {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], interacting = false, silhouettes = null, meshes = null, full = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -439,6 +440,9 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const raised = !!view.relief && !!terrain.relief, ground = groundFor(g, terrain, V, cam, w, h, effRatio, interacting && !gl, raised, gl);
   g.drawImage(ground.canvas, 0, 0, ground.canvas.width, ground.canvas.height, 0, 0, w, h);
   const byName = new Map(P.map(p => [p.name, p]));
+
+  // One scale for every tank, so they keep their real sizes next to each other: true to the map zoomed in, larger than life zoomed out.
+  const tankK = view.trueSize ? 1 : tankScale(760 * baseScale);
 
   // ---- helpers on the ground picture ----
   const ellipseAt = (x, y, zm, rCm) => { const p = proj(x, y, zm), rx = rCm * baseScale; return [p[0], p[1], rx, rx * sinT]; };
@@ -505,9 +509,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const drawTank = (tk, pass) => {
     const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass, silhouettes);
     const { gz, tz, F, form, hull } = stance(tk), jet = p.code === 'Vtol' && form >= 0.5, air = tz > gz + 1.5;
-    // One scale for every tank, so they keep their real sizes next to each other. Zoomed in it is 1: true to the map. Zoomed
-    // out a tank would be a few pixels long, so all of them are drawn larger, by the same amount.
-    const k = view.trueSize ? 1 : clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, Hm = m => m * k / zScale;
+    const k = tankK, f = 100 * k, Hm = m => m * k / zScale;
     const hc = Math.cos(hull), hs = Math.sin(hull);
     const alpha = cloakOf(p, wreck) * (here.held ? 0.55 : 1);
     const gp = proj(here.x, here.y, gz), tp = proj(here.x, here.y, tz), reach = Math.max(sh.L1, -sh.L0) * f, footR = reach * baseScale;
@@ -603,7 +605,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const { p, here, ori, wreck } = tk, base = meshes?.get(p.code) ?? meshes?.get(p.tank); if (!base) return;
     const { tz, form, air, hull, tilt } = stance(tk), forms = form > 0 ? base.forms : null, flying = p.code === 'Vtol'; if (flying && form >= 0.5 && !forms) return;   // the plane's model didn't load
     const mesh = forms ? forms[Math.round(form * (forms.length - 1))] : base;
-    const sh = shapeOf(p.code, p.tclass, silhouettes), k = view.trueSize ? 1 : clamp(22 / (760 * baseScale), 1, 3.4), f = 100 * k, d = 300 * k;
+    const sh = shapeOf(p.code, p.tclass, silhouettes), k = tankK, f = 100 * k, d = 300 * k;
     const slope = [(sampleZ(here.x + d, here.y) - sampleZ(here.x - d, here.y)) * zExag / (2 * d), (sampleZ(here.x, here.y + d) - sampleZ(here.x, here.y - d)) * zExag / (2 * d)].map(v => clamp(v, -0.8, 0.8) * (1 - air));
     const aim = ((ori?.turret ?? ori?.hull ?? 0) * Math.PI / 180 - hull + 3 * Math.PI) % TAU - Math.PI;   // the turret folds in to point ahead
     const turret = wreck ? ((ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40) * Math.PI / 180 : hull + aim * (flying ? 1 - Math.min(1, form * 2) : 1);
@@ -635,8 +637,27 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   }
   things.sort((a, b) => a.ry - b.ry);
 
-  // ---- Under the tanks: mines (small markers) and ability marks on the ground ----
+  // ---- Under the tanks: the marks their tracks left, burning ground, bushes, mines and ability marks ----
+  if (view.marks !== false) {
+    g.save();
+    for (const p of P) {
+      if (!TRACKED.has(p.code) || !p.track?.length || (p.died != null && t > p.died + 14)) continue;
+      const half = (silhouettes?.[p.code]?.W ?? 2.2) * 80 * tankK;
+      drawTrackMarks(g, trackMarks(p.track, t, { flown: (p.flights ?? []).map(F => [F.t0, F.t1]) }), t, (x, y) => proj(x, y, sampleZ(x, y)), half, clamp(45 * tankK * baseScale, 1, 9));
+    }
+    g.restore();
+  }
   if (view.abilities) {
+    for (const b of burns) {
+      if (t < b.t || (b.end != null && t > b.end)) continue;
+      const [cx, cy, rx] = ellipseAt(b.x, b.y, sampleZ(b.x, b.y), b.radius ?? 1200); drawBurn(g, cx, cy, rx, t - b.t, b.end == null ? null : b.end - t, sinT, b.t);
+      mark({ px: cx, py: cy, ability: { kind: 'burn', t: b.t, x: b.x, y: b.y, end: b.end, exactEnd: b.end != null, dur: b.end == null ? null : +(b.end - b.t).toFixed(1), owner: byName.get(b.player) } });
+    }
+    for (const a of abilities) {
+      if (a.kind !== 'bush' || a.x == null || t < a.t || (a.end != null && t > a.end + BUSH_BURNS)) continue;
+      const cp = proj(a.x, a.y, a.z != null ? a.z / 100 : sampleZ(a.x, a.y)), r = Math.max(4.5, 330 * baseScale); if (cp[0] < -r || cp[0] > w + r || cp[1] < -r || cp[1] > h + r) continue;
+      drawBush(g, cp[0], cp[1], r, t - a.t, a.end != null && t > a.end ? t - a.end : null); mark({ px: cp[0], py: cp[1], ability: a });
+    }
     for (let n = 0; n < mines.length; n++) {
       const m = mines[n], age = t - m.t; if (age < 0.4 || age > 90 || m.x == null) continue;
       const own = byName.get(m.owner), c = own ? colors[own.side] : '#ef4444', zz = m.z != null ? m.z / 100 : sampleZ(m.x, m.y), a = proj(m.x, m.y, zz), fade = clamp((90 - age) / 10, 0.25, 1), blink = 0.5 + 0.5 * Math.sin(t * 6 + n);
@@ -656,16 +677,12 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         if (o) { const oz = sampleZ(o.x, o.y) + 2.4, mid = proj((o.x + a.x) / 2, (o.y + a.y) / 2, Math.max(oz, zz) + Math.hypot(o.x - a.x, o.y - a.y) / 4000), s = proj(o.x, o.y, oz); g.save(); g.globalAlpha = 0.7 * fade; g.strokeStyle = '#fb923c'; g.lineWidth = 1.6; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(s[0], s[1]); g.quadraticCurveTo(mid[0], mid[1] - 8, cp[0], cp[1]); g.stroke(); g.restore(); }
         ringG(a.x, a.y, zz, 400 + age * 900, '#fb923c', 2.4, fade); ringG(a.x, a.y, zz, 200 + age * 450, '#fde68a', 1.6, fade);
         g.fillStyle = '#fb923c'; g.beginPath(); g.arc(cp[0], cp[1], 2.6, 0, TAU); g.fill(); mark({ px: cp[0], py: cp[1], ability: a });
-      } else if (a.kind === 'bush' && age < 25) {
-        const cp = proj(a.x, a.y, zz), r = Math.max(2.6, 480 * baseScale), grow = Math.min(1, age / 0.8), fade = age > 18 ? 1 - (age - 18) / 7 : 1;
-        g.save(); g.globalAlpha = 0.92 * fade; const gr = g.createRadialGradient(cp[0] - r * 0.3, cp[1] - r * 0.7, 1, cp[0], cp[1] - r * 0.4, r * 1.2); gr.addColorStop(0, '#bef264'); gr.addColorStop(1, '#3f7d20'); g.fillStyle = gr; g.beginPath(); g.ellipse(cp[0], cp[1] - r * 0.45 * grow, r * grow, r * 0.85 * grow, 0, 0, TAU); g.fill(); g.restore();
-        mark({ px: cp[0], py: cp[1], ability: a });
       }
     }
   }
 
   // Ramps: the wedge is drawn with the tanks below, so what stands in front hides it.
-  const ramps = view.abilities ? abilities.filter(a => a.kind === 'ramp' && a.x != null && stands(a, t)) : [], rampK = view.trueSize ? 1 : clamp(22 / (760 * baseScale), 1, 3.4);
+  const ramps = view.abilities ? abilities.filter(a => a.kind === 'ramp' && a.x != null && stands(a, t)) : [], rampK = tankK;
   for (const a of ramps) {
     const zz = sampleZ(a.x, a.y), at = proj(a.x, a.y, zz), col = a.owner ? colors[a.owner.side] : ABILITY_FX.ramp.color, fade = 1, age = t - a.t, R = RAMP.long * 50 * rampK, rad = (a.yaw ?? 0) * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
     ringG(a.x, a.y, zz, R * 1.35, col, 1.6, 0.75 * fade); if (age < 1.2) ringG(a.x, a.y, zz, R * (1.35 + age * 2), col, 2, 0.8 * (1 - age / 1.2));
@@ -721,7 +738,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const sh = shapeOf(tk.p.code, tk.p.tclass, silhouettes), at = drawTank(tk, 'over'), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
     if (!gl) occlude(at.cx, at.cy, at.R, depth, at.gz);
     if (tk.wreck) { smokes.push([tk, at, sh]); mark({ px: at.cx, py: at.cy, tank: tk.p }); continue; }
-    overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 8, r: at.reach * baseScale });
+    overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 8, r: at.reach * baseScale, mid: at.cy });
     mark({ px: at.anchor[0], py: at.anchor[1], tank: tk.p });
     // The effect of an ability this tank is using.
     if (view.abilities) {
@@ -731,7 +748,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         const age = t - q.t0, left = clamp((q.t1 - t) / 0.4, 0, 1), cx = tk.here.x, cy = tk.here.y, r0 = at.reach * 1.25;
         if (q.kind === 'cloak') { for (let n = 0; n < 3; n++) ringG(cx, cy, at.gz, r0 * (0.8 + 0.35 * ((age * 0.8 + n / 3) % 1)), fx.color, 1.2, 0.5 * left); continue; }
         if (q.kind === 'jet') { if (t < q.tForm) ringG(cx, cy, at.gz, r0 * (1.6 - 0.9 * ((t - q.t0) / Math.max(0.3, q.tForm - q.t0))), fx.color, 2, 0.9); continue; }
-        if (q.kind === 'shell') { discG(cx, cy, at.gz, r0 * 1.15, 'rgba(34,211,238,.13)', left); ringG(cx, cy, at.gz, r0 * 1.15, fx.color, 2, 0.9 * left); ringG(cx, cy, at.gz + 0.1, r0 * 1.15 * (0.55 + 0.45 * ((age * 0.7) % 1)), '#a5f3fc', 1, 0.55 * left); continue; }
+        if (q.kind === 'shell') { const [sx, sy, sr] = ellipseAt(cx, cy, at.gz, r0 * 1.1); drawShell(g, sx, sy, Math.max(12, sr), sinT, age, left, blocksLeft(tk.p.blocks, t), fx.color); continue; }
         if (q.kind === 'siege') { ringG(cx, cy, at.gz, r0, fx.color, 2, 0.9 * left, [5, 3]); continue; }
         if (q.kind === 'raise') { ringG(cx, cy, at.gz, r0, fx.color, 1.6, 0.85 * left, [3, 3]); continue; }
         if (q.kind === 'heal') { ringG(cx, cy, at.gz, r0 * (0.6 + 1.2 * ((age * 0.9) % 1)), fx.color, 2.2, 0.9 * (1 - ((age * 0.9) % 1)) * left); continue; }
@@ -774,23 +791,33 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(6,16,22,.85)'; g.strokeText(text, mx, ty); g.fillStyle = '#e8eef5'; g.fillText(text, mx, ty); g.restore();
       mark({ px: mx, py: my, ability: q.a });
     }
-    // Missiles: a bright head with a fading smoke trail, and a pop where it lands.
+    // Missiles: a bright head with a fading smoke trail. One that lands doesn't explode: it sticks, until something sets it off.
     for (const ms of missiles) {
-      if (t < ms.t || t > ms.end + 0.7) continue;
+      if (t < ms.t || t > ms.end) continue;
       const dur = Math.max(0.3, ms.end - ms.t), fr = clamp((t - ms.t) / dur, 0, 1), z0 = (ms.z0 ?? 0) / 100, z1 = (ms.z1 ?? ms.z0 ?? 0) / 100;
       const at = u => proj(lerp(ms.x0, ms.x1, u), lerp(ms.y0, ms.y1, u), lerp(z0, z1, u) + Math.sin(u * Math.PI) * 3);
-      if (fr < 1) {
+      {
         const u0 = Math.max(0, fr - 0.4); g.save(); g.lineCap = 'round';
         for (let n = 0; n < 8; n++) { const a = at(lerp(u0, fr, n / 8)), b = at(lerp(u0, fr, (n + 1) / 8)); g.strokeStyle = `rgba(251,146,60,${(0.15 + 0.75 * (n + 1) / 8).toFixed(2)})`; g.lineWidth = 1 + 2.2 * (n + 1) / 8; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
         const hd = at(fr); g.fillStyle = '#fff7ed'; g.beginPath(); g.arc(hd[0], hd[1], 2.4, 0, TAU); g.fill(); g.restore();
-      } else { const hd = at(1), age = t - ms.end, f = 1 - age / 0.7; g.save(); g.globalAlpha = f; g.strokeStyle = '#fb923c'; g.lineWidth = 2; g.beginPath(); g.arc(hd[0], hd[1], 4 + age * 26, 0, TAU); g.stroke(); g.fillStyle = 'rgba(253,186,116,.5)'; g.beginPath(); g.arc(hd[0], hd[1], 3 + age * 10, 0, TAU); g.fill(); g.restore(); }
+      }
     }
+    for (const m of gloms) {   // on a tank it rides along
+      if (t < m.t || (m.end != null && t >= m.end)) continue;
+      const on = m.on && byName.get(m.on), at = on ? pos(on, t) : m; if (!at || (on?.died != null && t >= on.died)) continue;
+      const q = proj(at.x, at.y, on ? sampleZ(at.x, at.y) + 2.4 * tankK / zScale : m.z != null ? m.z / 100 : sampleZ(m.x, m.y)); drawGlom(g, q[0], q[1], t, m.t);
+      mark({ px: q[0], py: q[1], ability: { kind: 'glom', t: m.t, x: at.x, y: at.y, end: m.end, popped: m.popped, on, owner: byName.get(m.owner) } });
+    }
+  }
+  for (const b of blasts) {
+    if (t < b.t || t > b.t + BLAST.seconds) continue;
+    const q = proj(b.x, b.y, sampleZ(b.x, b.y) + (b.up ?? 1)); drawBlast(g, q[0], q[1], Math.max(b.kind === 'death' ? 26 : 15, b.r * baseScale * Math.sqrt(tankK)), t - b.t, { flat: sinT, seed: b.t });
   }
 
   // ---- Shells: a bright tracer with a short trail while it flies, a streak that lingers, and a flash or spark where it lands ----
   if (view.shots) {
     for (const s of shots) {
-      if (s.t > t || t - s.end > 0.78 || s.x0 == null || s.x1 == null) continue;
+      if (s.t > t || t - s.end > TRACER.linger || s.x0 == null || s.x1 == null || (only && !only.shot(s))) continue;
       const dur = Math.max(0.05, s.end - s.t), frac = clamp((t - s.t) / dur, 0, 1), landed = t >= s.end, since = t - s.end;
       const has3d = s.z0 != null && s.z1 != null;
       const z0 = has3d ? s.z0 / 100 : ((s.shooter ? orientAt(s.shooter, s.t)?.z : null) ?? sampleZ(s.x0, s.y0)) + 2.2;
@@ -801,13 +828,13 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       const at = u => proj(lerp(s.x0, s.x1, u), lerp(s.y0, s.y1, u), qz(u));
       const hit = s.outcome === 'hit', def = s.outcome === 'deflect', big = hit && ((s.hit?.amount ?? 0) >= 220);
       const core = hit ? '#fff7ed' : def ? '#fefce8' : '#e2e8f0', glow = hit ? '#f97316' : def ? '#fbbf24' : '#94a3b8';
-      const fade = landed ? clamp(1 - since / 1.1, 0, 1) : 1;
+      const tail = tracerFade(since), fade = tail.path;
       g.save(); g.lineCap = 'round';
       // The path that lingers after the flight, so a shot that took 0.1 s can still be seen.
       const p0 = at(0), p1 = at(landed ? 1 : frac), pm = at((landed ? 1 : frac) * 0.5);
-      g.globalAlpha = (hit ? 0.5 : 0.32) * fade; g.strokeStyle = glow; g.lineWidth = hit ? 1.8 : 1.2; g.beginPath(); g.moveTo(p0[0], p0[1]); g.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]); g.stroke();
+      g.globalAlpha = (hit ? 0.72 : 0.45) * fade; g.strokeStyle = glow; g.lineWidth = hit ? 2.2 : 1.4; g.beginPath(); g.moveTo(p0[0], p0[1]); g.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]); g.stroke();
       // The tracer: a few segments of rising brightness behind the head.
-      const u1 = landed ? 1 : frac, u0 = Math.max(0, u1 - (landed ? 0.28 * Math.max(0, 1 - since / 0.25) : 0.35));
+      const u1 = landed ? 1 : frac, u0 = Math.max(0, u1 - (landed ? 0.35 * tail.streak : 0.35));
       if (u1 > u0) for (let n = 0; n < 7; n++) {
         const a = at(lerp(u0, u1, n / 7)), b = at(lerp(u0, u1, (n + 1) / 7)), k = (n + 1) / 7;
         g.globalAlpha = (0.15 + 0.85 * k) * (s.outcome === 'miss' ? 0.8 : 1); g.strokeStyle = glow; g.lineWidth = (big ? 6.5 : 5) * k; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
@@ -844,7 +871,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
     const hp = hpAt(o.p, t);
     if (hp != null && o.p.maxHp) { const f = clamp(hp / o.p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(o.x - 11, o.y, 22, 3.2); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(o.x - 11, o.y, 22 * f, 3.2); }
-    const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x, o.y + 14, 8, t);
+    const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x + Math.max(16, o.r + 5), o.mid, 8, t, 1);   // beside the tank, not on it
     if (view.labels === 'none') continue;
     const win = view.abilities ? windowAt(o.p.wins, t, null, 0) : null, tag = win && ABILITY_FX[win.kind] ? ` · ${ABILITY_FX[win.kind].short}` : '';
     const text = (view.labels === 'player' ? (o.p.me ? view.you : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;

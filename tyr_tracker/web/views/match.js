@@ -5,11 +5,12 @@ import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
 import { MODULES, drawBadges, moduleIcon, outAt } from '../modules.js';
+import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from '../effects.js';
 
 // What the page calls the player it follows: you, or whoever recorded somebody else's replay.
 let YOU = 'You', OURS = 'Your team';
@@ -23,12 +24,12 @@ const prefs = () => { try { return JSON.parse(localStorage.getItem(PREFS)) ?? {}
 const savePrefs = v => { try { localStorage.setItem(PREFS, JSON.stringify(v)); } catch { /* private mode */ } };
 const GAP = 3;          // seconds between track samples that still count as driving, not a gap
 const SPOT = '#facc15';  // the spotted colour: rings, eye, spotter lines
-const SHOT_TAIL = 1.2;  // seconds a shell's line stays after it lands
+const SHOT_TAIL = 1.2;  // seconds a muzzle flash stays
 const HIT_SHOW = 1.6;   // seconds a hit stays marked
 const ENERGY = '#60a5fa';  // energy and ability casts
 const OUT_FOR = { track: 5, gun: 2.5, engine: 8, ability: 1.5 };   // seconds a module usually stays out (the middle of 2,600 timed ones), for your own tank, whose repairs aren't in the replay
 const ZONE = { heal: ['#4ade80', 'Heal zone'], ammo: ['#fbbf24', 'Ammo zone'], ability: [ENERGY, 'Energy zone'] };
-const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse', mines: 'Mine', ramp: 'Launch ramp', wall: 'Rook wall' };
+const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', mortar: 'Mortar', spot_pulse: 'Spotting pulse', mines: 'Mine', ramp: 'Launch ramp', wall: 'Rook wall', burn: 'Burning ground', glom: 'Stuck missile' };
 const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? ''); return m ? (m[2] == null ? +m[1] : +m[1] * 60 + +m[2]) : null; };
 const lerp = (a, b, f) => a + (b - a) * f;
 const hashf = (a, i) => { const x = Math.sin(a * 91.7 + i * 12.9898) * 43758.5453; return x - Math.floor(x); };   // a steady pseudo-random 0..1, so a spark pattern does not flicker
@@ -326,7 +327,13 @@ export default async function match(id, navCtx) {
       p.flights = found; p.flightPath = exact ? found : null;
     }
   }
-  const mines = tel.mines ?? [], missiles = tel.missiles ?? [];
+  const mines = tel.mines ?? [], missiles = tel.missiles ?? [], burns = tel.burns ?? [], gloms = tel.gloms ?? [];
+  for (const p of P) p.blocks = tel.shell_blocks?.[p.name] ?? null;
+  // Explosions: every tank that died, and every stuck missile that was set off, where the tank it sat on was by then.
+  const blasts = [
+    ...P.filter(p => p.died != null).map(p => ({ p, at: p.death?.x != null ? p.death : pos(p, p.died - 0.05) ?? pos(p, p.died - 1.5) })).filter(q => q.at).map(({ p, at }) => ({ kind: 'death', t: p.died, x: at.x, y: at.y, r: BLAST.death })),
+    ...gloms.filter(q => q.popped && q.end != null).map(q => { const at = (q.on && PB.get(q.on) && pos(PB.get(q.on), q.end)) || q; return { kind: 'glom', t: q.end, x: at.x, y: at.y, r: BLAST.glom, up: 2 }; }),
+  ].sort((a, b) => a.t - b.t);
   for (const p of P) if (p.me) p.comps = groupComponents(tel.component_events?.[p.name]);
   // What a tank's ability is doing at t, for the team list: a window from the cues, else a cast just now.
   const castTimes = p => { const all = [...(p.en?.casts ?? []), ...(p.line?.abilities ?? []), ...(p.wins ?? []).map(w => w.t0)].sort((a, b) => a - b); return all.filter((t, i) => !i || t - all[i - 1] > 1.2); };
@@ -343,12 +350,12 @@ export default async function match(id, navCtx) {
   // ---------- The viewer ----------
   const saved = prefs();
   const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
-    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, relief: saved.relief ?? true, trueSize: saved.trueSize ?? false,
+    depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, relief: saved.relief ?? true, trueSize: saved.trueSize ?? false, marks: saved.marks ?? true,
     actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null, follow: null, you: YOU };   // follow: the player the camera is locked on
   const cam = { z: 1, ox: 0, oy: 0 };
   let pinned = null;  // clicked item popup: { kind, data, wx, wy }
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, relief: view.relief, trueSize: view.trueSize, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, relief: view.relief, trueSize: view.trueSize, marks: view.marks, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
@@ -517,6 +524,11 @@ export default async function match(id, navCtx) {
     }
   }
   function drawAbilities(g, v, t) {
+    for (const b of burns) {
+      if (t < b.t || (b.end != null && t > b.end)) continue;
+      const [x, y] = v.at(b.x, b.y); drawBurn(g, x, y, (b.radius ?? 1200) * v.k, t - b.t, b.end == null ? null : b.end - t, 1, b.t);
+      mark({ px: x, py: y, ability: { kind: 'burn', t: b.t, x: b.x, y: b.y, end: b.end, exactEnd: b.end != null, dur: b.end == null ? null : +(b.end - b.t).toFixed(1), owner: PB.get(b.player) } });
+    }
     for (const a of abilities) {
       if (a.t > t) continue;
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
@@ -556,10 +568,9 @@ export default async function match(id, navCtx) {
         if (a.yaw != null) g.rotate(a.yaw * Math.PI / 180); g.fillStyle = '#d6d3d1'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1; g.beginPath(); g.rect(-s / 2, -w / 2, s, w); g.fill(); g.stroke();
         g.strokeStyle = c; g.lineWidth = Math.max(1.3, w * .4); g.beginPath(); g.moveTo(-s / 2 + 1, 0); g.lineTo(s / 2 - 1, 0); g.stroke();
         g.restore(); mark({ px: x, py: y, ability: a });
-      } else if (a.kind === 'bush' && age < 25) {
-        g.globalAlpha = age < 18 ? .9 : .9 * (1 - (age - 18) / 7); g.fillStyle = '#65a30d'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); g.globalAlpha = 1;
-        if (age < 1.5) ring(g, x, y, 4 + age * 8, '#a3e635', 1.5, 1 - age / 1.5);
-        mark({ px: x, py: y, ability: a });
+      } else if (a.kind === 'bush' && (a.end == null || t <= a.end + BUSH_BURNS)) {
+        const r = Math.max(4.5, 330 * v.k); if (x < -r || x > v.w + r || y < -r || y > v.h + r) continue;
+        drawBush(g, x, y, r, age, a.end != null && t > a.end ? t - a.end : null); mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'spot_pulse' && t <= (a.end ?? a.t + 3)) {
         const span = (a.end ?? a.t + 3) - a.t;
         ring(g, x, y, 5 + 18 * (age / span), '#22d3ee', 2, .9 * (1 - age / span)); ring(g, x, y, 3 + 11 * (age / span), '#a5f3fc', 1.2, .6 * (1 - age / span)); dot(g, x, y, 3, '#22d3ee'); mark({ px: x, py: y, ability: a });
@@ -578,14 +589,14 @@ export default async function match(id, navCtx) {
       g.fillStyle = `rgba(239,68,68,${(.4 + .6 * blink).toFixed(2)})`; g.beginPath(); g.arc(x, y, 1.3, 0, 7); g.fill(); g.globalAlpha = 1;
       mark({ px: x, py: y, ability: { kind: 'mines', t: mn.t, x: mn.x, y: mn.y, owner: own || null, end: mn.t + 90, estimated: true } });
     }
-    // Missiles: a bright head with a fading trail, and a pop where it lands.
+    // Missiles: a bright head with a fading trail. One that lands sticks, and only goes off when something sets it off.
     for (const ms of missiles) {
-      if (t < ms.t || t > ms.end + .7) continue;
+      if (t < ms.t || t > ms.end) continue;
       const a0 = v.at(ms.x0, ms.y0), a1 = v.at(ms.x1, ms.y1), fr = clamp((t - ms.t) / Math.max(.3, ms.end - ms.t), 0, 1), at = u => [lerp(a0[0], a1[0], u), lerp(a0[1], a1[1], u)];
-      if (fr < 1) {
+      {
         const u0 = Math.max(0, fr - .4); for (let n = 0; n < 6; n++) line(g, at(lerp(u0, fr, n / 6)), at(lerp(u0, fr, (n + 1) / 6)), '#fb923c', 1 + 2.4 * (n + 1) / 6, .15 + .8 * (n + 1) / 6);
         const hd = at(fr); dot(g, hd[0], hd[1], 2.4, '#fff7ed');
-      } else { const age = t - ms.end, hd = at(1); ring(g, hd[0], hd[1], 3 + age * 24, '#fb923c', 2, 1 - age / .7); }
+      }
     }
   }
   // High-damage threshold: top ~30% of hits in this match (at least 220 dmg) or any kill shot.
@@ -593,7 +604,24 @@ export default async function match(id, navCtx) {
   const highDmgCutoff = Math.max(220, dmgVals.length ? dmgVals[Math.floor(dmgVals.length * 0.7)] : 220);
   const isBigShot = s => (s.hit?.amount ?? 0) >= highDmgCutoff || !!s.hit?.exact;
   const REC = '#c4b5fd';
-  function drawShots(g, v, t) {
+  // The marks tracks leave on the ground for a few seconds.
+  function drawMarks(g, v, t) {
+    const perM = tankPx(v.k * 100); g.save();
+    for (const p of P) {
+      if (view.hidden.has(p.name) || !TRACKED.has(p.code) || !p.track?.length || (p.died != null && t > p.died + 14)) continue;
+      drawTrackMarks(g, trackMarks(p.track, t, { flown: (p.flights ?? []).map(F => [F.t0, F.t1]) }), t, v.at, (silhouettes?.[p.code]?.W ?? 2.2) * .8 * perM / v.k, clamp(perM * .45, 1, 9));
+    }
+    g.restore();
+  }
+  // Missiles stuck to a tank ride along with it, so they are drawn over the tanks.
+  function drawGloms(g, v, t) {
+    for (const q of gloms) {
+      if (t < q.t || (q.end != null && t >= q.end)) continue;
+      const on = q.on && PB.get(q.on), at = on ? pos(on, t) : q; if (!at || (on?.died != null && t >= on.died)) continue;
+      const [x, y] = v.at(at.x, at.y); drawGlom(g, x, y, t, q.t); mark({ px: x, py: y, ability: { kind: 'glom', t: q.t, x: at.x, y: at.y, end: q.end, popped: q.popped, on, owner: PB.get(q.owner) } });
+    }
+  }
+  function drawShots(g, v, t, only = null) {
     // The recorder's shots the replay shows only as a muzzle flash: a ring at the gun and a short tick along the turret's aim.
     for (const s of muzzles) {
       if (s.t > t || t - s.t > SHOT_TAIL) continue;
@@ -602,19 +630,19 @@ export default async function match(id, navCtx) {
       if (s.az != null) { const a = s.az * Math.PI / 180, L = 34; line(g, [x, y], [x + Math.cos(a) * L, y + Math.sin(a) * L], REC, 2, .9 * fade, [4, 3]); }
     }
     for (const s of shots) {
-      if (s.t > t || t > s.end + SHOT_TAIL) continue;
+      if (s.t > t || t > s.end + TRACER.linger || (only && !only.shot(s))) continue;
       const c = s.shooter ? color(s.shooter) : C.soft, start = v.at(s.x0, s.y0), stop = v.at(s.x1, s.y1);
       const f = s.end > s.t ? clamp((t - s.t) / (s.end - s.t), 0, 1) : 1, landed = t >= s.end, since = t - s.end;
-      const fade = landed ? 1 - since / SHOT_TAIL : 1, at = u => [lerp(start[0], stop[0], u), lerp(start[1], stop[1], u)], head = at(f);
+      const tail = tracerFade(since), fade = tail.path, at = u => [lerp(start[0], stop[0], u), lerp(start[1], stop[1], u)], head = at(f);
       const isHit = s.outcome === 'hit', isDef = s.outcome === 'deflect', big = isBigShot(s);
       const glow = isHit ? (big ? '#fbbf24' : '#f97316') : isDef ? '#fbbf24' : '#94a3b8', core = isHit ? '#fff7ed' : isDef ? '#fefce8' : '#e2e8f0';
       const gun = s.shooter && pos(s.shooter, s.t);
       if (s.rec) ring(g, start[0], start[1], 5, REC, 1.6, fade);
       if (gun) line(g, v.at(gun.x, gun.y), start, c, isHit ? 1.8 : 1.2, (isHit ? .65 : isDef ? .5 : .3) * fade, s.exact ? null : [4, 4]);
       // The whole path lingers and fades, so a shell that flew for a tenth of a second can still be seen.
-      line(g, start, landed ? stop : head, isHit ? '#fb7185' : isDef ? '#e2e8f0' : c, isHit ? 2 : 1.3, (isHit ? .6 : isDef ? .5 : .3) * fade, isDef ? [5, 3] : isHit ? null : [2, 4]);
+      line(g, start, landed ? stop : head, isHit ? '#fb7185' : isDef ? '#e2e8f0' : c, isHit ? 2.2 : 1.4, (isHit ? .75 : isDef ? .6 : .4) * fade, isDef ? [5, 3] : isHit ? null : [2, 4]);
       // The tracer: a bright head with a short trail that thickens toward it.
-      const u1 = landed ? 1 : f, u0 = Math.max(0, u1 - (landed ? .3 * Math.max(0, 1 - since / .25) : .4));
+      const u1 = landed ? 1 : f, u0 = Math.max(0, u1 - (landed ? .4 * tail.streak : .4));
       if (u1 > u0) for (let n = 0; n < 6; n++) {
         const a0 = at(lerp(u0, u1, n / 6)), a1 = at(lerp(u0, u1, (n + 1) / 6)), k = (n + 1) / 6, al = (.15 + .85 * k) * (s.outcome === 'miss' ? .8 : 1);
         line(g, a0, a1, glow, (big ? 7 : 5.5) * k, al * .55); line(g, a0, a1, core, (big ? 3.4 : 2.4) * k, al);
@@ -664,7 +692,7 @@ export default async function match(id, navCtx) {
       const [x, y] = v.at(at.x, at.y), fade = 1 - (t - h.t) / HIT_SHOW;
       ring(g, x, y, 8 + (t - h.t) * 10, '#f87171', 2.5, fade);
       const src = h.src && PB.get(h.src), there = src && !h.shot && pos(src, h.t);
-      if (there) line(g, v.at(there.x, there.y), [x, y], color(src), h.exact ? 2 : 1.2, .75 * fade, h.exact ? null : [3, 5]);
+      if (there && (!only || only.from(src, h.victim, h.t))) line(g, v.at(there.x, there.y), [x, y], color(src), h.exact ? 2 : 1.2, .75 * fade, h.exact ? null : [3, 5]);
     }
   }
   // A module breaking (engine, gun, turret, track, fire), where the tank was when the game cued it.
@@ -704,13 +732,13 @@ export default async function match(id, navCtx) {
     }
   }
   // Top-down silhouettes from each tank's real GLB armor mesh (falling back to hand-tuned hulls if unavailable).
+  // Pixels per metre a tank is drawn at, given the map's own: the same for every tank, so they keep their real sizes next to each other.
+  const tankPx = perM => view.trueSize ? perM : perM * tankScale(7.6 * perM, 3.8);
   function drawTankBody(g, p, x, y, ori, size, sScale, c, jet = false, wreck = false, perM = 0) {
     const hr = ori.hull * Math.PI / 180, code = p.code, tc = p.tclass;
     const sil = !jet ? silhouettes?.[code] : null;
     if (sil && sil.hull?.length >= 3) {
-      // Pixels per metre, the same for every tank, so they keep their real sizes next to each other. Zoomed in it is the map's own
-      // scale; zoomed out a tank would be two pixels long, so all are drawn larger by the same amount.
-      const mpx = view.trueSize && perM ? perM : Math.max(perM, sScale * 2.15);
+      const mpx = tankPx(perM);
       const mx = (vx, vz) => [vx * mpx, vz * mpx];
       g.save(); g.translate(x, y); g.rotate(hr);
       g.fillStyle = 'rgba(0,0,0,.68)';   // the tracks, where they show past the hull
@@ -773,7 +801,7 @@ export default async function match(id, navCtx) {
     const plane = jet && isoMeshes.get('Vtol')?.forms?.at(-1);
     if (plane) {   // the real shape from above, drawn once and kept
       const path = plane.top ??= (() => { const q = new Path2D(); for (let t = 0; t < plane.T; t++) { const at = [0, 1, 2].map(k => plane.tri[t * 3 + k] * 3), turn = plane.N[t * 3 + 2] >= 0 ? at : at.reverse(); turn.forEach((o, k) => q[k ? 'lineTo' : 'moveTo'](plane.P[o + 1], plane.P[o])); q.closePath(); } return q; })();
-      const mpx = view.trueSize && perM ? perM : Math.max(perM, sScale * 2.15); g.scale(mpx, mpx); g.lineJoin = 'round'; g.strokeStyle = C.ground; g.lineWidth = 2.4 / mpx; g.stroke(path); g.fillStyle = c; g.fill(path); g.restore(); return;
+      const mpx = tankPx(perM); g.scale(mpx, mpx); g.lineJoin = 'round'; g.strokeStyle = C.ground; g.lineWidth = 2.4 / mpx; g.stroke(path); g.fillStyle = c; g.fill(path); g.restore(); return;
     }
     if (jet) {
       // Ikarus in jet form (only while its VTOL ability is flying it): sleek jet with swept wings and rear twin fins.
@@ -898,7 +926,7 @@ export default async function match(id, navCtx) {
         mark({ px: x, py: y, tank: p }); continue;
       }
       const here = where(p, t); if (!here) continue;
-      const shape = silhouettes?.[p.code], size = Math.max((p.me ? 7.8 : 6.4) * sk, shape ? (shape.L1 - shape.L0) * 50 * v.k : 0), [x, y] = v.at(here.x, here.y);   // rings and bars keep clear of a tank zoomed in on
+      const shape = silhouettes?.[p.code], size = Math.max((p.me ? 7.8 : 6.4) * sk, shape ? (shape.L1 - shape.L0) * .5 * tankPx(v.k * 100) : 0), [x, y] = v.at(here.x, here.y);   // rings and bars keep clear of a tank zoomed in on
       const jetWin = p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
       const cloak = windowAt(p.wins, t, 'cloak', .6);
       g.globalAlpha = here.age > 1.5 ? .45 : cloak ? (t <= cloak.t1 ? .42 : .8) : 1;
@@ -908,7 +936,7 @@ export default async function match(id, navCtx) {
       if (view.abilities) for (const w of p.wins ?? []) {
         if (t < w.t0 || t > w.t1 + .3 || w.kind === 'bubble' || w.kind === 'smoke') continue;
         const fx = ABILITY_FX[w.kind], age = t - w.t0, left = clamp((w.t1 + .3 - t) / .4, 0, 1);
-        if (w.kind === 'shell') { g.globalAlpha = .16 * left; g.fillStyle = fx.color; g.beginPath(); g.arc(x, y, size + 6, 0, 7); g.fill(); g.globalAlpha = 1; ring(g, x, y, size + 6, fx.color, 2.2, .95 * left); }
+        if (w.kind === 'shell') drawShell(g, x, y, size + 7, 1, age, left, blocksLeft(p.blocks, t), fx.color);
         else if (w.kind === 'heal') ring(g, x, y, size + 3 + 14 * ((age * .9) % 1), fx.color, 2, .9 * (1 - ((age * .9) % 1)) * left);
         else if (w.kind === 'sonar') ring(g, x, y, size + 4 + 40 * (age / Math.max(.5, w.t1 - w.t0)), fx.color, 2, .9 * (1 - age / Math.max(.5, w.t1 - w.t0)));
         else if (w.kind === 'cloak') ring(g, x, y, size + 4 + 3 * Math.sin(t * 7), fx.color, 1.3, .8 * left, [2, 3]);
@@ -936,7 +964,7 @@ export default async function match(id, navCtx) {
       }
       g.globalAlpha = 1;
       if (x > -4 && x < v.w + 4 && y > -4 && y < v.h + 4) drawn.push({ p, x, y, size, faded: here.age > 1.5 });   // off-screen tanks get no label
-      const broken = view.crits ? outAt(p.out, t) : []; if (broken.length) drawBadges(g, broken, x, y - size - 13, 8.5 * Math.min(1.25, sk), t);
+      const broken = view.crits ? outAt(p.out, t) : []; if (broken.length) drawBadges(g, broken, x - size - 11, y, 8.5 * Math.min(1.25, sk), t, -1);   // on its left: its name is on the right
       mark({ px: x, py: y, tank: p });
     }
     // Labels last. Every tank keeps its label: one that would sit on another moves up, sideways or down with a thin line back to its tank.
@@ -1067,10 +1095,10 @@ export default async function match(id, navCtx) {
     g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(v.w - cw - 6, v.h - 22, cw, 16); g.fillStyle = 'rgba(255,255,255,.72)'; g.fillText(credit, v.w - cw, v.h - 10.5);
   }
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
-  function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer } = {}) {
+  function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer, only = null } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, interacting: isoBusy && !stamp, full: stamp, silhouettes, meshes: isoMeshes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, only, interacting: isoBusy && !stamp, full: stamp, silhouettes, meshes: isoMeshes });
       if (stamp) { clipStamp(g, v, t, note); }
       return;
     }
@@ -1083,10 +1111,13 @@ export default async function match(id, navCtx) {
       if (view.spotting) drawSpotting(g, v, t);
       if (view.spotLines) drawSpotters(g, v, t);
       if (view.aimLines) drawAimLines(g, v, t);
+      if (view.marks) drawMarks(g, v, t);
       if (view.abilities) drawAbilities(g, v, t);
-      if (view.shots) drawShots(g, v, t);
+      if (view.shots) drawShots(g, v, t, only);
       if (view.crits && critList.length) drawCrits(g, v, t);
       drawTanks(g, v, t);
+      if (view.abilities) drawGloms(g, v, t);
+      for (const b of blasts) if (t >= b.t && t <= b.t + BLAST.seconds) { const [x, y] = v.at(b.x, b.y); drawBlast(g, x, y, Math.max(b.kind === 'death' ? 24 : 14, b.r * v.k), t - b.t, { seed: b.t }); }
     } else if (layer === 'history') drawHistory(g, v, t);
     else drawStatic(g, v, t);
     if (stamp) { clipStamp(g, v, t, note); }
@@ -1205,7 +1236,7 @@ export default async function match(id, navCtx) {
   const abilityText = a => {
     const durLine = a.dur != null
       ? `${a.exactEnd ? 'Lasted' : 'Est. duration'} ${a.dur} s (until ${clock(a.end)})${a.extraPts ? ` · base ${a.baseDur} s + ${a.extraPts} pt${a.extraPts > 1 ? 's' : ''} Repulsor Duration` : a.baseDur && !a.exactEnd ? ' from GameData' : ''}`
-      : a.kind === 'ramp' || a.kind === 'wall' ? 'Stood until the end of the replay' : a.kind === 'bush' ? 'The replay doesn\'t say when it went' : 'End not in the replay';
+      : a.kind === 'glom' ? `${a.on ? `Stuck to ${a.on.me ? YOU.toLowerCase() : a.on.tank}` : 'Stuck to the ground'}${a.popped ? `, set off at ${clock(a.end)}` : ', never set off'}` : ['ramp', 'wall', 'bush', 'burn'].includes(a.kind) ? 'Stood until the end of the replay' : 'End not in the replay';
     return [`${KIND[a.kind] ?? a.kind} at ${clock(a.t)}`,
       a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
       durLine,
@@ -1628,9 +1659,9 @@ export default async function match(id, navCtx) {
       critList.length ? opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones'),
       elev?.points?.length ? opt('depth', 'Depth map', 'Ground height from where tanks drove: blue low, amber high') : null,
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
-      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), labelPick());
+      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
-      opt('relief', 'Rocks and buildings', 'Raised where tanks steer around something solid; heights are a guess'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
+      opt('relief', 'Rocks and buildings', 'Raised where tanks steer around something solid; heights are a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
       labelPick());
@@ -1808,6 +1839,10 @@ export default async function match(id, navCtx) {
         return { ...base, isoCam: at && isoTerrain ? { ...iso0, ...panTo(isoTerrain, iso0, w, h, at.x, at.y) } : iso0 };
       };
       const off = el('canvas', { width: Math.round(w * ratio), height: Math.round(h * ratio) });
+      // Shells from tanks outside the picture are left out of a clip, except those the followed tank fired or was hit by.
+      const inView = (x, y, t) => { const v = viewAt(clamp(t, from, to)), [px, py] = (iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at)(x, y); return px > -8 && px < w + 8 && py > -8 && py < h + 8; };
+      const kept = clipShots(shots.filter(s => s.end + TRACER.linger >= from && s.t <= to), name, inView), seen = (p, t) => { const at = pos(p, t); return !!at && inView(at.x, at.y, t); };
+      const only = { shot: s => kept.has(s), from: (src, victim, t) => src.name === name || victim === name || seen(src, t) };
       const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(placedShots.filter(s => !name || s.shooter?.name === name || s.targetTank === name), shotPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
       return { off,
         // The armor model of a new shot has to be loaded before its first frame can be drawn.
@@ -1823,7 +1858,7 @@ export default async function match(id, navCtx) {
         draw: t => {
           const v = viewAt(t), shown = view.labels, you = view.you;
           view.labels = labels; view.you = me?.name ?? YOU;   // for this drawing only: the clip's own choice, and your name, as other people will watch it
-          try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
+          try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, only, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
           if (action && extras && clip.shot) clipActionCam(g, v, t, clip);
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
