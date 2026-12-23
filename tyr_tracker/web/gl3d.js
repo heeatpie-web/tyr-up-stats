@@ -19,6 +19,7 @@ uniform vec3 uTilt;                         // in the air: nose up and right sid
 uniform vec3 uPivot, uLift;                 // turret pivot (metres), extra turret offset (metres)
 uniform vec2 uGun;                          // the barrel: how much thicker than life, pitch (radians); 0 for the tank itself
 uniform vec3 uGunAt;                        // the joint it tips about (metres)
+uniform vec4 uCast;                         // its shadow: how far east and south per unit of height, the ground under it, and 1; else 0
 out vec3 vN; out vec4 vC; flat out float vPart;
 void main() {
   vec3 p = aPos, n = aNrm; vec2 r = uHull;
@@ -39,7 +40,9 @@ void main() {
   }
   p.xy = vec2(p.x * r.x - p.y * r.y, p.x * r.y + p.y * r.x); n.xy = vec2(n.x * r.x - n.y * r.y, n.x * r.y + n.y * r.x);
   p.z += dot(p.xy, uSlope); n = vec3(n.xy - uSlope * n.z, n.z);
-  vec3 s = (p * uSize + uAt) * uCam;        // a row vector times the matrix: the rows given are dotted with the point
+  vec3 q = p * uSize + uAt;
+  if (uCast.w > 0.5) { float up = max(0.0, q.z - uCast.z - dot(p.xy, uSlope) * uSize); q = vec3(q.xy + uCast.xy * up, q.z - up); }
+  vec3 s = q * uCam;        // a row vector times the matrix: the rows given are dotted with the point
   gl_Position = vec4(s.x * uView.x + uView.z, s.y * uView.y + uView.w, -s.z * uDepth, 1.0);
   vN = n; vC = aCol; vPart = aPart;
 }`;
@@ -69,19 +72,24 @@ const GROUND_FS = `#version 300 es
 precision highp float;
 in vec2 vUv; in vec4 vC; uniform sampler2D uTex, uGrain; uniform float uTiles; out vec4 o;
 float grit(vec2 q) { return texture(uGrain, q).r - 0.5; }
+float line(float x, float w) { float d = abs(fract(x - 0.5) - 0.5), f = fwidth(x); return (1.0 - smoothstep(w, w + f * 1.5, d)) * clamp(0.35 / max(f, 1e-4), 0.0, 1.0); }   // fades out where it would only flicker
 void main() {
-  if (vC.a > 0.5) { o = vec4(vC.rgb, 1.0); return; }
-  // The map picture has about a pixel a metre. The closer the camera, the more it is sharpened and the more fine ground is laid over it.
+  if (vC.a > 0.95) { o = vec4(vC.rgb, 1.0); return; }
+  if (vC.a > 0.7) {   // a wall: panels, a lighter edge along the top, dark toward the ground
+    vec3 c = vC.rgb; float up = vUv.y;
+    c *= 1.0 - 0.22 * line(vUv.x / 4.0, 0.03) - 0.16 * line(up / 2.4, 0.04); c *= 0.94 + 0.12 * texture(uGrain, vUv * 0.035).r + 0.06 * step(0.5, fract(floor(vUv.x / 4.0) * 0.37 + floor(up / 2.4) * 0.61));
+    c *= mix(0.55, 1.0, smoothstep(-0.5, 3.2, up)); o = vec4(c, 1.0); return;
+  }
   vec2 across = fwidth(vUv); float texels = max(across.x, across.y) * float(textureSize(uTex, 0).x), near = smoothstep(1.1, 0.25, texels);
+  if (vC.a > 0.1 && vC.a < 0.4) { o = vec4(vC.rgb * (0.8 + 0.4 * texture(uGrain, gl_FragCoord.xy * 0.02).r), 1.0); return; }
+  // The map picture has about a pixel a metre. The closer the camera, the more fine ground is laid over it, lit from one side so it reads as bumps.
   vec3 c = texture(uTex, vUv).rgb;
   if (near > 0.0) {
-    vec3 soft = textureLod(uTex, vUv, 2.2).rgb; c = clamp(c + (c - soft) * 0.75 * near, 0.0, 1.0);
     vec2 q = vUv * uTiles, a = mat2(0.8, 0.6, -0.6, 0.8) * q, b = mat2(0.31, -0.2, 0.2, 0.31) * q + 0.21, sun = vec2(0.010, 0.008);
-    float broad = grit(b), fine = grit(a), lump = (broad - grit(b - sun * 0.6)) * 1.5 + (fine - grit(a - sun)) * 1.1;   // lit from one side, so it reads as bumps and not as noise
-    float lum = dot(c, vec3(0.3, 0.59, 0.11));
-    c *= 1.0 + near * (lump * 0.9 + broad * 0.36 + fine * 0.2);
-    c = mix(c, c * vec3(1.07, 1.02, 0.9), near * clamp(broad * 2.0, 0.0, 1.0)); c = mix(vec3(lum), c, 1.0 + 0.12 * near);
+    float broad = grit(b), fine = grit(a), lump = (broad - grit(b - sun * 0.6)) * 0.8 + (fine - grit(a - sun)) * 0.6;
+    c *= 1.0 + near * (lump * 0.8 + broad * 0.16 + fine * 0.1);
   }
+  if (vC.a > 0.4) c *= vC.r * 2.0;
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 // A standing sheet of smoke: soft ends and top, slow drifting noise, dense enough to read as something you can't see through.
@@ -109,11 +117,14 @@ void main() {
   o = vec4(mix(vec3(0.60, 0.65, 0.71), vec3(0.95, 0.97, 0.99), n * 0.75 + vUv.y * 0.25) * a, a);
 }`;
 
+// Compiling is only started here; asking how it went (finished) is what waits for the graphics driver, so everything is started first.
 function program(gl, vs, fs, attribs) {
   const p = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); }
   attribs.forEach((name, i) => gl.bindAttribLocation(p, i, name));
-  gl.linkProgram(p);
+  gl.linkProgram(p); return p;
+}
+function finished(gl, p) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'shader failed');
   const at = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const u = gl.getActiveUniform(p, i); at[u.name] = gl.getUniformLocation(p, u.name); }
   return { p, at };
@@ -133,12 +144,16 @@ function grainTile(n = 256) {
   return { n, out };
 }
 
-function createRenderer() {
+function startRenderer() {
   const canvas = document.createElement('canvas');
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
   if (!gl) return null;
   const sharp = gl.getExtension('EXT_texture_filter_anisotropic');   // keeps ground seen at a slant from blurring
-  const tank = program(gl, TANK_VS, TANK_FS, ['aPos', 'aNrm', 'aPart', 'aCol']), ground = program(gl, GROUND_VS, GROUND_FS, ['aPos', 'aUv', 'aCol']), smoke = program(gl, SMOKE_VS, SMOKE_FS, ['aUv']);
+  return { canvas, gl, sharp, programs: [program(gl, TANK_VS, TANK_FS, ['aPos', 'aNrm', 'aPart', 'aCol']), program(gl, GROUND_VS, GROUND_FS, ['aPos', 'aUv', 'aCol']), program(gl, SMOKE_VS, SMOKE_FS, ['aUv'])] };
+}
+function createRenderer(started = startRenderer()) {
+  if (!started) return null;
+  const { canvas, gl, sharp, programs } = started, [tank, ground, smoke] = programs.map(p => finished(gl, p));
   const meshes = new WeakMap(), grounds = new WeakMap();
   let lost = false; canvas.addEventListener('webglcontextlost', () => { lost = true; });
 
@@ -190,13 +205,13 @@ function createRenderer() {
       gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     },
     // Ground geometry: `key` is the object it belongs to, build() returns { pos, uv, col, index }, texture a canvas (redrawn when `version` changes).
-    ground({ key, build, texture, version, at, size, tiles = 1, depthOnly = false, bias = 0 }) {
+    ground({ key, build, texture, version, at, size, tiles = 1, depthOnly = false, bias = 0, part = null }) {
       let q = grounds.get(key);
       if (!q) {
         const d = build(), vao = gl.createVertexArray(); gl.bindVertexArray(vao);
         buffer(d.pos); attr(0, 3, gl.FLOAT, false, 0, 0); buffer(d.uv); attr(1, 2, gl.FLOAT, false, 0, 0); buffer(d.col); attr(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
         const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.index, gl.STATIC_DRAW);
-        q = { vao, n: d.index.length, type: d.index.BYTES_PER_ELEMENT === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: gl.createTexture(), version: undefined }; grounds.set(key, q);
+        q = { vao, n: d.index.length, split: d.split ?? d.index.length, type: d.index.BYTES_PER_ELEMENT === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: gl.createTexture(), version: undefined }; grounds.set(key, q);
       }
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, q.tex);
       if (q.version !== version) {
@@ -207,10 +222,10 @@ function createRenderer() {
       gl.useProgram(ground.p); camera(ground.at); gl.uniform3fv(ground.at.uAt, at); gl.uniform3fv(ground.at.uSize, size); gl.uniform1f(ground.at.uBias, bias); gl.uniform1i(ground.at.uTex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, grainTexture()); gl.uniform1i(ground.at.uGrain, 1); gl.uniform1f(ground.at.uTiles, tiles); gl.activeTexture(gl.TEXTURE0);
       if (depthOnly) gl.colorMask(false, false, false, false);
-      gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, q.type, 0); gl.colorMask(true, true, true, true);
+      gl.bindVertexArray(q.vao); { const from = part === 'blocks' ? q.split : 0, to = part === 'land' ? q.split : q.n; gl.drawElements(gl.TRIANGLES, to - from, q.type, from * (q.type === gl.UNSIGNED_INT ? 4 : 2)); } gl.colorMask(true, true, true, true);
     },
     // One tank. colors: a byte RGBA per triangle (armor), or null to use tint/tracks (replay).
-    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0], tilt = [0, 0, 0] }) {
+    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0], tilt = [0, 0, 0], cast = null, ghost = false }) {
       const m = uploadMesh(mesh), u = tank.at, tur = turret ?? hull; gl.useProgram(tank.p); camera(u); gl.bindVertexArray(m.vao);
       if (colors) {
         const v = new Uint8Array(m.n * 4); for (let t = 0; t < mesh.T; t++) for (let k = 0; k < 3; k++) v.set(colors.subarray(t * 4, t * 4 + 4), (t * 3 + k) * 4);
@@ -218,7 +233,7 @@ function createRenderer() {
       } else { gl.disableVertexAttribArray(3); gl.vertexAttrib4f(3, 1, 1, 1, 1); }
       gl.uniform3fv(u.uAt, at); gl.uniform1f(u.uSize, size); gl.uniform2f(u.uHull, Math.cos(hull), Math.sin(hull)); gl.uniform2f(u.uTurret, Math.cos(tur), Math.sin(tur));
       gl.uniform3fv(u.uPivot, pivot); gl.uniform3fv(u.uLift, lift); gl.uniform3fv(u.uLight, light); gl.uniform3fv(u.uEye, cam.eye); gl.uniform4fv(u.uShade, shade);
-      gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform3fv(u.uTracks, tracks); gl.uniform1f(u.uUseTint, colors ? 0 : 1); gl.uniform2f(u.uGun, 0, 0); gl.uniform2fv(u.uSlope, slope); gl.uniform3fv(u.uTilt, tilt);
+      gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform3fv(u.uTracks, tracks); gl.uniform1f(u.uUseTint, colors ? 0 : 1); gl.uniform2f(u.uGun, 0, 0); gl.uniform2fv(u.uSlope, slope); gl.uniform3fv(u.uTilt, tilt); gl.uniform4f(u.uCast, ...(cast ?? [0, 0, 0]), cast ? 1 : 0);
       const paint = () => {
         gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.n);
         if (!gun) return;   // the armor meshes leave the gun out: { shape, at, pitch, fat, color }
@@ -227,6 +242,12 @@ function createRenderer() {
         gl.drawArrays(gl.TRIANGLES, 0, barrel.n);
         gl.uniform2f(u.uGun, 0, 0); gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform1f(u.uUseTint, colors ? 0 : 1);
       };
+      if (cast) {   // drawn before the tanks: where its flattened parts overlap, the shadow gets no darker
+        gl.enable(gl.BLEND); gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); paint(); gl.depthMask(true); gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND); return;
+      }
+      if (ghost) {   // only where something stands in front of it
+        gl.enable(gl.BLEND); gl.depthMask(false); gl.depthFunc(gl.GREATER); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); paint(); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND); return;
+      }
       if (alpha < 1) { gl.colorMask(false, false, false, false); paint(); gl.colorMask(true, true, true, true); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); paint(); gl.disable(gl.BLEND); } else paint();
     },
     // A smoke wall: at its foot, along (the wall's whole length) and up as vectors.
@@ -239,9 +260,14 @@ function createRenderer() {
 }
 
 // One renderer per use: the replay's picture stays one size, the armor models come in many. Made again if the graphics card resets.
-const made = new Map();
+const made = new Map(), starting = new Map();
+// Lets the graphics driver compile in the background, so the first 3D picture doesn't wait for it.
+export function warmRenderer(use) {
+  if (made.has(use) || starting.has(use)) return;
+  try { const s = startRenderer(); if (s) starting.set(use, s); } catch { /* renderer() tries again and says so */ }
+}
 export function renderer(use) {
   let r = made.get(use);
-  if (r === undefined || r?.lost) { try { r = createRenderer(); } catch (err) { console.warn(`3D: using the simple painter (${err.message})`); r = null; } made.set(use, r); }
+  if (r === undefined || r?.lost) { const s = starting.get(use); starting.delete(use); try { r = createRenderer(s?.gl.isContextLost() ? undefined : s); } catch (err) { console.warn(`3D: using the simple painter (${err.message})`); r = null; } made.set(use, r); }
   return r;
 }

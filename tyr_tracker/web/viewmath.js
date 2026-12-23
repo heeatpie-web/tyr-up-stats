@@ -242,7 +242,6 @@ export function flightsOf(wins, rows, above) {
 }
 export const flightNow = (flights, t) => flights?.find(F => t >= F.t0 && t <= F.t1) ?? null;
 // Where a tank drove, [[x, y], ...]: its track without the times it was in the air.
-export const groundTrack = (track, flights) => track.filter(q => !flightNow(flights, q[0])).map(q => [q[1], q[2]]);
 // How far it has turned into the plane, 0 to 1. The game's take-off animation runs 1.87 s and ends as the engines fire; landing takes 0.87 s.
 export const flightForm = (F, t) => Math.min(unit((t - F.tForm + 1.87) / 1.87), 1 - unit((t - F.tEnd) / 0.87));
 // Its height in metres, never a jump: the recorded climb and dive, moved so that it leaves from and comes back to the drawn ground,

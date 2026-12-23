@@ -1,7 +1,7 @@
 // Checks the replay viewer's pure maths: which side of a tank a shell struck (world +Y is south).
 const assert = require('assert'), path = require('path'), { pathToFileURL } = require('url');
 (async () => {
-  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightRows, stands, wallLevels, deployForm, turretJoint, groundTrack } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
+  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightRows, stands, wallLevels, deployForm, turretJoint } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
   // A tank at the origin facing east (hull 0). Screen up is north, which is -Y.
   const at = (hull, fx, fy) => impactZone(hull, 0, 0, fx, fy);
   assert.equal(at(0, 0, -1000).zone, 'Left side', 'shooter to the north of an east-facing tank hits its left');
@@ -111,7 +111,5 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   // A turret turns about its own joint, given the way the renderer's vertices are: forward, right, up. Swapped, Helio's swung around in a circle.
   assert.deepEqual([turretJoint({ pivot: [-2.12, 0, 1.87] }, {}), turretJoint({}, { tx: 0.3, H: 2 })], [[-2.12, 0, 1.87], [0.3, 0, 2]]);
   // A plane over a building did not drive there, so it must not cut a slot through it.
-  assert.deepEqual(groundTrack([[1, 10, 0], [5, 20, 0], [9, 30, 0]], [{ t0: 4, t1: 8 }]), [[10, 0], [30, 0]]);
-  assert.deepEqual(groundTrack([[1, 10, 0]], undefined), [[10, 0]]);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

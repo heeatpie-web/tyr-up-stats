@@ -3,9 +3,10 @@ import { el, get, show, num, clock, day, state, nav, pct, showTip, hideTip, tabl
 import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
+import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, groundTrack, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { coachNotes } from '../coachnotes.js';
 import { placeSounds, soundtrack } from '../sound.js';
@@ -1069,7 +1070,7 @@ export default async function match(id, navCtx) {
   const isoMoved = () => Math.abs(isoCam.yaw - ISO_DEFAULT.yaw) > 0.5 || Math.abs(isoCam.tilt - ISO_DEFAULT.tilt) > 0.5 || Math.abs(isoCam.zoom - 1) > 0.01 || isoCam.panX || isoCam.panY;
   const resetIso = () => { view.follow = null; Object.assign(isoCam, { ...ISO_DEFAULT, zScale: isoCam.zScale }); updateZoomUI(); render(); };
   const zoomIso = f => { isoCam.zoom = clamp(isoCam.zoom * f, 0.7, 14); busyIso(180); updateZoomUI(); render(); };
-  let isoTerrain = null, isoMeshesStarted = false, isoReady = Promise.resolve();   // isoReady: every tank model has loaded
+  let isoTerrain = null, isoMeshesStarted = false, isoReady = Promise.resolve(), landReady = Promise.resolve();   // isoReady: every tank model has loaded
   const isoMeshes = new Map();
   const ensureIsoMeshes = () => {
     if (isoMeshesStarted) return isoMeshes;
@@ -1088,7 +1089,8 @@ export default async function match(id, navCtx) {
     }
     return isoMeshes;
   };
-  const ensureIso = () => { if (!isoTerrain && m.fit) isoTerrain = buildIsoTerrain(elev, m.fit, image, P.flatMap(p => groundTrack(p.track, p.flights)), m.map); ensureIsoMeshes(); return isoTerrain; };
+  if (m.fit) requestIdleCallback(() => { warmRenderer('replay'); setTimeout(() => requestIdleCallback(() => renderer('replay')), 700); }, { timeout: 3000 });
+  const ensureIso = () => { if (!isoTerrain && m.fit) { isoTerrain = buildIsoTerrain(elev, m.fit, image, m.map); landReady = isoTerrain?.ready ?? landReady; landReady.then(() => { if (view.layer === 'iso') render(); }); } ensureIsoMeshes(); return isoTerrain; };
   // The clock on a clip, and who the pictures in it belong to.
   function clipStamp(g, v, t, note) {
     g.textAlign = 'left'; font(g, 14, 600); const label = `${clock(t)}  ${m.map ?? ''}${note ? ` · ${note}` : ''}`, w = g.measureText(label).width + 20, x = (v.w - w) / 2;   // the corners hold the compass, the Action cam, the tips and the credit
@@ -1683,7 +1685,7 @@ export default async function match(id, navCtx) {
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
       spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
-      opt('relief', 'Rocks and buildings', 'Raised where tanks steer around something solid; heights are a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
+      opt('relief', 'Rocks and buildings', 'Found from the map picture; how tall they are is a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
       labelPick());
@@ -1837,7 +1839,7 @@ export default async function match(id, navCtx) {
     frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
       const base = makeView(w, h, ratio), lockedLayer = view.layer, iso = lockedLayer === 'iso', name = camera.follow ?? (camera === 'now' ? view.follow : null);
       const zoomed = camera === 'now' || name, iso0 = zoomed ? { ...isoCam } : { ...ISO_DEFAULT, zScale: isoCam.zScale }, share = V ? base.k / V.k : 1;
-      if (iso) { ensureIso(); await isoReady; }
+      if (iso) { ensureIso(); await Promise.all([isoReady, landReady]); }
       if (iso && V && zoomed) { const part = Math.min(w, h) / Math.min(V.w, V.h); iso0.panX *= part; iso0.panY *= part; }
       const fit = name && near === 'fight'; if (name) iso0.zoom = +near || followZoom(iso0.zoom);
       const still = !zoomed || cam.z <= 1.001 ? base : camView(base, { z: cam.z, ox: cam.ox * share, oy: cam.oy * share }), z = +near || followZoom(cam.z);

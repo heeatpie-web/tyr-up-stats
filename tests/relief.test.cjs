@@ -3,35 +3,46 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 (async () => {
-  const { buildRelief, cutCell, isSteep, light, SIDE: n } = await import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web/relief.js')));
-  // Sand with a big grey rock, a small one, and a green bush that tanks do drive through.
-  const inside = (i, j, x, y, r) => Math.hypot(i - x, j - y) < r, rgba = new Uint8ClampedArray(n * n * 4), size = 80000, at = i => (i + 0.5) / n * size;
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) rgba.set(inside(i, j, 200, 200, 16) || inside(i, j, 300, 300, 3) ? [70, 70, 80, 255] : inside(i, j, 200, 300, 8) ? [40, 110, 40, 255] : [190, 140, 90, 255], (j * n + i) * 4);
-  const points = []; for (let j = 100; j < 400; j += 4) for (let i = 100; i < 400; i += 4) if (!inside(i, j, 200, 200, 19) && !inside(i, j, 300, 300, 6)) points.push([at(i), at(j), 5]);
-  const r = buildRelief(rgba, points, { x0: 0, y0: 0, size }), h = (i, j) => r.h[j * n + i];
-  assert.ok(h(200, 200) > h(300, 300) && h(300, 300) >= 1.4, 'both rocks stand up, the wide one taller');
-  assert.ok(r.h.every(v => v <= 7), 'never taller than the cap');
-  assert.equal(h(200, 300), 0, 'a bush tanks drive through stays flat');
-  assert.equal(h(150, 150), 0, 'open ground stays flat');
-  assert.equal(h(40, 40), 0, 'nothing is raised where nobody drove');
-  for (const p of points) assert.equal(r.at(p[0] / size, p[1] / size), 0, 'driven ground is never raised');
-  // A tank that drives over the rock in this match flattens it there.
-  assert.equal(buildRelief(rgba, [...points, [at(200), at(200)]], { x0: 0, y0: 0, size }).h[200 * n + 200], 0);
-  const lit = light(r.h, r.px, [-0.4, -0.55, 0.73], 2), px = (i, j) => { const o = (j * n + i) * 4; return lit[o] ? lit[o + 3] : 0 - lit[o + 3]; };
-  assert.ok(px(189, 189) > 0 && px(212, 212) < 0, 'the side facing the sun is bright, the far side is in shadow');
-  assert.equal(px(120, 380), 0, 'open ground keeps its own light');
-  // Core and Wind Valley: straight walls with a flat top instead of a rounded rock.
-  assert.deepEqual(['Core', 'Wind Valley', 'Scorch', null].map(isSteep), [true, true, false, false]);
-  const wall = buildRelief(rgba, points, { x0: 0, y0: 0, size, steep: true }), top = wall.h[200 * n + 200];
-  assert.ok(top >= 2.5 && top <= 7 && wall.h[200 * n + 188] === top, 'as high at its edge as in its middle');
-  assert.ok(wall.solid(200.5 / n, 200.5 / n) > 0.9 && wall.solid(150 / n, 150 / n) === 0 && wall.height(200 / n, 170 / n) === 0);
-  assert.equal(wall.height((200 - 18) / n, 200 / n), top, 'just outside, the height of the wall beside it is known');
-  // One square cut by the edge: a flat top, the ground beside it, and the wall between them; nothing overlaps and nothing is missing.
-  const area = p => Math.abs(p.reduce((s, [x, y], k) => { const [u, v] = p[(k + 1) % p.length]; return s + x * v - u * y; }, 0)) / 2, sum = ps => ps.reduce((s, p) => s + area(p), 0);
-  for (const f of [[1, 1, 1, 1], [0, 0, 0, 0], [1, 0, 0, 0], [1, 1, 0, 0], [0, 1, 1, 1], [1, 0, 1, 0], [.9, .2, .1, .6]]) {
-    const c = cutCell(f, [3, 3, 3, 3]); assert.ok(Math.abs(sum(c.top) + sum(c.low) - 1) < 1e-9, `the whole square is covered for ${f}`);
-    assert.equal(c.rim.length, f.every(v => v >= .5) || f.every(v => v < .5) ? 0 : f.join() === '1,0,1,0' ? 2 : 1);
+  const R = await import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web/relief.js')));
+  const n = 512, size = 51200, px = size / 100 / n, at = i => (i + 0.5) * px * 100;   // 1 m a pixel
+  // Dark ground with a pale building (outlined, with a dark slit across its roof), a soft pale patch, a pale bridge tanks use, and a line round open ground.
+  const rgba = new Uint8ClampedArray(n * n * 4), box = (i, j, a, b, c, d) => i >= a && i < c && j >= b && j < d, ground = [40, 50, 55], roof = [120, 150, 165];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    let c = ground; const soft = Math.max(0, 1 - Math.hypot(i - 380, j - 130) / 45);
+    if (soft) c = ground.map((v, k) => v + (roof[k] - v) * soft);
+    if (box(i, j, 120, 120, 180, 160)) c = i >= 150 && i < 152 ? ground : roof;
+    if (box(i, j, 270, 320, 290, 380)) c = roof;
+    if (box(i, j, 400, 400, 440, 440) && !box(i, j, 402, 402, 438, 438)) c = roof;
+    rgba.set([...c, 255], (j * n + i) * 4);
   }
-  const [a, b] = cutCell([1, 1, 0, 0], [3, 4, 0, 0]).rim[0]; assert.deepEqual([a, b].map(p => p[1]), [.5, .5]); assert.deepEqual([a[2], b[2]].sort(), [3, 4], 'each end is as high as the wall it belongs to');
+  const drive = tanks => { const p = []; for (let j = 60; j < 480; j += 5) for (let i = 60; i < 480; i += 5) if (!box(i, j, 117, 117, 183, 163)) p.push([at(i), at(j), 5, tanks]); return p; };
+  const where = { x0: 0, y0: 0, size, map: 'Core' }, blocks = R.findBlocks(rgba, n, drive(9), where);
+  assert.equal(blocks.length, 1, 'only the building: not the soft patch, the bridge or the ring');
+  const [b] = blocks, xs = b.ring.map(p => p[0] * n), ys = b.ring.map(p => p[1] * n);
+  assert.deepEqual([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map((v, k) => Math.abs(v - [120, 120, 180, 160][k]) <= 1.5), [true, true, true, true], 'its walls are where the picture has them');
+  assert.ok(b.ring.length <= 8 && b.built && b.high >= 2.5 && b.high <= 8, 'straight walls in one piece, a modest height');
+  assert.equal(R.findBlocks(rgba, n, [], where).length, 2, 'without any driving known the building still stands (and nothing says the bridge is one)');
+  assert.deepEqual(R.findBlocks(rgba, n, drive(9), { ...where, map: 'A new map' }), [], 'a map nobody has looked at stays flat');
+  assert.deepEqual(['Core', 'Wind Valley'].map(m => R.MAPS[m].steep), [true, true]);
+
+  // Outlines: traced round the outside, few corners, filled without a gap.
+  const L = []; for (let j = 0; j < 20; j++) for (let i = 0; i < 20; i++) if (i < 8 || j < 8) L.push(j * n + i);
+  const ring = R.simplify(R.outline(L, n), 0.5); assert.equal(ring.length, 6, 'an L has six corners'); assert.equal(Math.abs(R.area(ring)), L.length);
+  assert.equal(R.fill(ring).reduce((s, t) => s + Math.abs(R.area(t.map(k => ring[k]))), 0), L.length, 'the triangles cover it exactly');
+  assert.ok(R.inRing(ring, 3, 15) && !R.inRing(ring, 15, 15));
+
+  // The model: a level roof even on a slope, walls that reach into the ground, everything finite.
+  const sun = [-0.4, -0.55, 0.73], slope = (x, y) => x / 5000, land = { sampleZ: slope, x0: 0, y0: 0, size, colorAt: () => [100, 100, 100], sun, first: 7 };
+  const m = R.blockMesh({ blocks: [b] }, land), kind = k => m.col[k * 4 + 3], z = k => m.pos[k * 3 + 2], all = Array.from({ length: m.pos.length / 3 }, (_, k) => k);
+  assert.equal(new Set(all.filter(k => kind(k) === R.TONED).map(z)).size, 1, 'a flat roof');
+  assert.ok(all.filter(k => m.uv[k * 2 + 1] === -2 && kind(k) === R.WALL).every(k => z(k) < slope(m.pos[k * 3])), 'no gap under a wall');
+  assert.ok(m.index.every(k => k >= 7 && k < 7 + all.length), 'corners are numbered on from the ground');
+  const rock = R.blockMesh({ blocks: [{ ...b, built: false, steep: false }], bushes: [[0.5, 0.5, 3]] }, land); assert.ok(rock.pos.every(Number.isFinite) && rock.index.length > m.index.length);
+
+  // The picture without what is only drawn on it.
+  const pic = new Uint8ClampedArray(n * n * 4); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const line = Math.abs(i - 256) < 1 || Math.abs(j - 256) < 1; pic.set(box(i, j, 300, 100, 306, 106) ? [20, 230, 220, 255] : line ? [130, 130, 130, 255] : [90, 60, 40, 255], (j * n + i) * 4); }
+  assert.equal(R.findBushes(pic, n, size).length > 0, true, 'the bush is found first');
+  R.cleanPicture(pic, n); const p = (i, j) => [...pic.subarray((j * n + i) * 4, (j * n + i) * 4 + 3)];
+  assert.deepEqual(p(303, 103), [90, 60, 40], 'the bush mark is gone');
   console.log('relief ok');
 })().catch(e => { console.error(e); process.exit(1); });

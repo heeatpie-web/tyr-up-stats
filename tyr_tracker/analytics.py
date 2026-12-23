@@ -872,7 +872,7 @@ def map_elevation(db, map_name):
         " FROM matches m JOIN match_extra e USING (match_id)"
         " WHERE m.map = ? AND m.status != 'sandbox'", (map_name,)
     ).fetchall()
-    cells, matches = {}, 0
+    cells, matches, users = {}, 0, {}   # users: which tanks were on each square
     for mid, ori_raw, elev_raw in rows:
         used = False
         if ori_raw:
@@ -897,6 +897,7 @@ def map_elevation(db, map_name):
                             continue
                         gx, gy = round(x / cell_cm) * cell_cm, round(y / cell_cm) * cell_cm
                         cells.setdefault((gx, gy), []).append(sample[3])
+                        users.setdefault((gx, gy), set()).add((mid, pname))
                         used = True
         if not used and elev_raw:
             d = json.loads(elev_raw)
@@ -924,7 +925,7 @@ def map_elevation(db, map_name):
                 if k in cells and len(cells[k]) >= 3]
             if len(near) >= 3 and abs(z - statistics.median(near)) > 4.0:
                 continue  # a lone sample off the ground (a jump or a drop off a ledge): real movement, not terrain
-        points.append([int(x), int(y), round(z, 1)])
+        points.append([int(x), int(y), round(z, 1), len(users.get((x, y), ())) or 1])
     if not points:
         return {}
     vals = sorted(p[2] for p in points)

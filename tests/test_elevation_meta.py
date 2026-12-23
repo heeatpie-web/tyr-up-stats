@@ -44,6 +44,13 @@ class ElevationTests(unittest.TestCase):
                    orient={"Ann": [[5.0, 0, 0, 5.0, 0], [0.5, 0, 0, None, 0]]})
         self.assertEqual(analytics.map_elevation(self.s.db, "Scorch"), {})
 
+    def test_each_square_says_how_many_tanks_were_on_it(self):
+        still = [[0, 0, 0], [2, 0, 0]]
+        _add_match(self.s, "m1", players=[("Ann", "Slow"), ("Bob", "Slow")], tracks={"Ann": still, "Bob": still},
+                   orient={"Ann": [[0.5, 0, 0, 5.0, 0], [1.0, 0, 0, 5.0, 0]], "Bob": [[1.0, 0, 0, 5.0, 0]]})
+        _add_match(self.s, "m2", players=[("Ann", "Slow")], tracks={"Ann": still}, orient={"Ann": [[1.0, 0, 0, 5.0, 0]]})
+        self.assertEqual(analytics.map_elevation(self.s.db, "Scorch")["points"], [[0, 0, 5.0, 3]])
+
     def test_ikarus_is_skipped(self):
         _add_match(self.s, "m1", players=[("Jet", "Vtol")], tracks={"Jet": [[0, 0, 0], [2, 0, 0]]},
                    orient={"Jet": [[1.0, 0, 0, 90.0, 0]]})

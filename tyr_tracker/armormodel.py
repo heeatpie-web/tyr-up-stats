@@ -6,6 +6,7 @@ Mesh axes (glTF): x is forward, y is up, z is right. Units are metres.
 Each triangle carries the plate thickness (mm) from armor.json `triangles[t][0]`,
 plus `part` (0 hull, 1 turret, 2 lower/tracks/wheels) and optional `absorb`/`module` flags.
 Triangle winding is verified against the GLB vertex NORMAL attribute so normals face outward."""
+import bisect
 import json
 import math
 import struct
@@ -329,17 +330,20 @@ def _outline(tris, slices=40):
     if not xs or max(xs) - min(xs) < 0.05:
         return []
     x0, step = min(xs), (max(xs) - min(xs)) / slices
-    cuts = []   # two to a slice, so a sudden step in the side isn't cut off at an angle
-    for i in range(slices * 2 + 1):
-        x, lo, hi = x0 + step / 2 * min(slices * 2 - 0.04, max(0.04, i)), math.inf, -math.inf   # just inside both ends
-        for t in tris:
-            if min(p[0] for p in t) > x or max(p[0] for p in t) < x:
+    # Two cuts to a slice, so a sudden step in the side isn't cut off at an angle; just inside both ends.
+    at = [x0 + step / 2 * min(slices * 2 - 0.04, max(0.04, i)) for i in range(slices * 2 + 1)]
+    cuts = [[math.inf, -math.inf] for _ in at]
+    for a, b, c in tris:   # each edge goes only to the cuts it crosses
+        for (xa, za), (xb, zb) in ((a, b), (b, c), (c, a)):
+            if xa == xb:
                 continue
-            for (xa, za), (xb, zb) in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-                if xa != xb and min(xa, xb) <= x <= max(xa, xb):
-                    z = za + (zb - za) * (x - xa) / (xb - xa)
-                    lo, hi = min(lo, z), max(hi, z)
-        cuts.append((lo, hi))
+            first, last = (xa, xb) if xa < xb else (xb, xa)
+            for i in range(bisect.bisect_left(at, first), bisect.bisect_right(at, last)):
+                z, cut = za + (zb - za) * (at[i] - xa) / (xb - xa), cuts[i]
+                if z < cut[0]:
+                    cut[0] = z
+                if z > cut[1]:
+                    cut[1] = z
     rows = []
     for i in range(slices + 1):
         near = [c for c in cuts[max(0, i * 2 - 1):i * 2 + 2] if c[1] >= c[0]]
