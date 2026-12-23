@@ -1434,7 +1434,7 @@ def collect_orientations(decoder, state, pawn_of, step=0.5):
     return out
 
 
-FLIGHT_AFTER = 4.0  # seconds after the last flight cue that the landing is still recorded
+FLIGHT_AFTER = 12.0  # seconds after the last flight cue that the landing is still recorded; one can glide a while
 FLIGHT_MOST = 45.0  # and at most this long after take-off, when no cue ended it
 
 

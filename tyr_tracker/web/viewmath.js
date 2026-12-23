@@ -219,13 +219,14 @@ export function curveAt(rows, k, t, turn = false) {
   const f = (t - a[0]) / h, f2 = f * f, f3 = f2 * f;
   return (2 * f3 - 3 * f2 + 1) * p1 + (f3 - 2 * f2 + f) * h * m1 + (3 * f2 - 2 * f3) * p2 + (f3 - f2) * h * m2;
 }
-// When it was back on the ground: the first row near the ground after which it neither climbs nor falls. above(row): metres over the ground, or null.
+// When it was back on the ground: the first row after which it neither climbs nor falls, either near the ground or hardly moving (it may have
+// landed on a roof). Level flight is neither. above(row): metres over the ground, or null.
 export function landingAt(rows, from, until, above) {
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]; if (r[0] < from) continue; if (r[0] > until) break;
-    const h = above(r); if (h == null || h > 6) continue;
-    let n = 0, still = true; for (let j = i + 1; j < rows.length && rows[j][0] <= r[0] + 0.8; j++) { n++; if (Math.abs(rows[j][3] - r[3]) > 1.2) { still = false; break; } }
-    if (n && still) return r[0];
+    const h = above(r), low = h != null && h <= 6;
+    let n = 0, still = true, moved = 0; for (let j = i + 1; j < rows.length && rows[j][0] <= r[0] + 0.8; j++) { n++; moved = Math.hypot(rows[j][1] - r[1], rows[j][2] - r[2]); if (Math.abs(rows[j][3] - r[3]) > 1.2) { still = false; break; } }
+    if (n && still && (low || moved < 150)) return r[0];
   }
   return null;
 }
@@ -235,19 +236,29 @@ export function flightsOf(wins, rows, above) {
   jets.forEach((w, i) => {
     const next = jets[i + 1]?.t0 ?? Infinity, own = rows.filter(r => r[0] >= w.t0 - 0.6 && r[0] <= Math.min(next, w.t0 + 50));
     if (own.length < 3) return;
-    const land = w.exact ? landingAt(own, w.t1 - 1.5, w.t1 + 3.5, () => 0) ?? w.t1 + 1 : landingAt(own, w.tForm + 1.5, Infinity, above) ?? w.t1;
-    out.push({ t0: w.t0, tForm: w.tForm, tEnd: w.exact ? w.t1 : land, land, t1: Math.min(next, land + 1), rows: own, win: w });
+    const down = landingAt(own, w.exact ? w.t1 - 1.5 : w.tForm + 1.5, Infinity, above), land = down ?? own[own.length - 1][0] + 3, tEnd = w.exact ? w.t1 : land;   // no landing on record: it comes down after the last height we have
+    out.push({ t0: w.t0, tForm: w.tForm, tEnd, land, landed: down != null, t1: Math.min(next, Math.max(land + 1, tEnd + 0.87)), rows: own, win: w });
   });
   return out;
 }
 export const flightNow = (flights, t) => flights?.find(F => t >= F.t0 && t <= F.t1) ?? null;
-// Where a tank drove, [[x, y], ...]: its track without the times it was in the air.
+// How far to go by the flight's own rows rather than the tank's track, 0 to 1: over from one to the other at both ends, so nothing jumps.
+export const flightShare = (F, t) => ease(Math.min((t - F.t0) / 0.6, (F.t1 - t) / 0.6));
+// The exact rows, with the rougher ones where those leave a gap and before and after them.
+export function fillGaps(rows, rough, gap = 0.45) {
+  const out = [], between = (a, b) => { if (b - a > gap) for (const q of rough) if (q[0] > a + 0.15 && q[0] < b - 0.15) out.push(q); };
+  between(-Infinity, rows[0]?.[0] ?? Infinity); rows.forEach((r, i) => { out.push(r); between(r[0], rows[i + 1]?.[0] ?? Infinity); }); return out;
+}
+export const turnedBy = (from, to, f) => from + fold(to - from) * f;   // degrees, the short way round
 // How far it has turned into the plane, 0 to 1. The game's take-off animation runs 1.87 s and ends as the engines fire; landing takes 0.87 s.
 export const flightForm = (F, t) => Math.min(unit((t - F.tForm + 1.87) / 1.87), 1 - unit((t - F.tEnd) / 0.87));
 // Its height in metres, never a jump: the recorded climb and dive, moved so that it leaves from and comes back to the drawn ground,
 // which is a smoothed one. `ground` is the ground right below it, groundAt(x, y) the ground anywhere.
 export function flightHeight(F, t, ground, groundAt) {
-  let m = F.marks; if (m?.groundAt !== groundAt) { const off = at => groundAt(curveAt(F.rows, 1, at), curveAt(F.rows, 2, at)) - curveAt(F.rows, 3, at); const down = off(F.land); m = F.marks = { groundAt, up: F.rows[0][0] <= F.t0 + 1 ? off(F.t0) : down, down }; }   // first seen when already climbing: only the landing tells
+  let m = F.marks; if (m?.groundAt !== groundAt) { const off = at => groundAt(curveAt(F.rows, 1, at), curveAt(F.rows, 2, at)) - curveAt(F.rows, 3, at); 
+    const fit = v => Math.abs(v) <= 8 ? v : 0, seen = F.rows[0][0] <= F.t0 + 1, down = F.landed ? fit(off(F.land)) : seen ? fit(off(F.t0)) : 0;   // further off than that, it stood on something the drawn ground doesn't have
+    m = F.marks = { groundAt, up: seen ? fit(off(F.t0)) : down, down };   // first seen when already climbing: only the landing tells
+  }
   const z = curveAt(F.rows, 3, t) + m.up + (m.down - m.up) * ease((t - F.t0) / Math.max(0.1, F.land - F.t0));
   return ground + Math.max(0, z - ground) * Math.min(ease((t - F.t0) / 0.8), ease((F.t1 - t) / Math.max(0.1, F.t1 - F.land)));
 }

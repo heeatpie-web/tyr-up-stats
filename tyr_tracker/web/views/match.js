@@ -6,7 +6,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, 
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { coachNotes } from '../coachnotes.js';
 import { placeSounds, soundtrack } from '../sound.js';
@@ -71,8 +71,11 @@ export default async function match(id, navCtx) {
   // Where a tank was at t: smooth between samples (Catmull-Rom), straight across short steps,
   // never across a gap. `age` is how old the newest sample is, for fading stale tanks.
   const pos = (p, t) => {
-    const F = p.flightPath && flightNow(p.flightPath, t);   // in the air: several places a second, not one
-    if (F) { const R = F.rows, i = R.findIndex(r => r[0] > t); if (i > 0 && R[i][0] - R[i - 1][0] <= 1) return { x: curveAt(R, 1, t), y: curveAt(R, 2, t), age: 0 }; }
+    const F = p.flightPath && flightNow(p.flightPath, t), at = groundPos(p, t); if (!F) return at;   // in the air: several places a second, not one
+    const R = F.rows, i = R.findIndex(r => r[0] > t); if (i <= 0 || R[i][0] - R[i - 1][0] > 1) return at;
+    const x = curveAt(R, 1, t), y = curveAt(R, 2, t), f = at ? flightShare(F, t) : 1; return { x: at ? at.x + (x - at.x) * f : x, y: at ? at.y + (y - at.y) * f : y, age: 0 };
+  };
+  const groundPos = (p, t) => {
     const T = p.T, n = T.length; if (!n || t < T[0] - 0.5) return null;
     let lo = 0, hi = n - 1;
     if (t >= T[hi]) return t - T[hi] <= GAP ? { x: p.X[hi], y: p.Y[hi], age: t - T[hi] } : null;
@@ -325,7 +328,7 @@ export default async function match(id, navCtx) {
     const above = r => { const i = Math.round(r[1] / c), j = Math.round(r[2] / c); for (let k = 0; k <= 4; k++) for (let a = -k; a <= k; a++) for (let b = -k; b <= k; b++) { const z = Math.max(Math.abs(a), Math.abs(b)) === k ? cells.get(`${i + a}|${j + b}`) : null; if (z != null) return r[3] - z; } return null; };
     for (const p of P) {
       if (p.code !== 'Vtol') continue;
-      const exact = tel.flights?.[p.name]?.map(q => [q[0], q[1], q[2], q[3] / 100, q[4], q[5], q[6]]), found = flightsOf(p.wins, exact ?? flightRows(p.ori, t => pos(p, t)), above);
+      const exact = tel.flights?.[p.name]?.map(q => [q[0], q[1], q[2], q[3] / 100, q[4], q[5], q[6]]), rough = flightRows(p.ori, t => groundPos(p, t)), found = flightsOf(p.wins, exact ? fillGaps(exact, rough) : rough, above);
       for (const F of found) if (!F.win.exact) F.win.t1 = F.land;   // no cue ended it: it is a plane until it is down
       p.flights = found; p.flightPath = exact ? found : null;
     }

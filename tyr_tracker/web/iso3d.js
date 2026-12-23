@@ -6,7 +6,7 @@
 // puts the ground back over a tank that stands behind a hill.
 
 import { FLAT, MAPS, VERSION, blockMesh } from './relief.js';
-import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
+import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { drawBadges, outAt } from './modules.js';
 import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from './effects.js';
@@ -508,9 +508,13 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   const stance = tk => tk.st ??= (() => {
     const { p, here, ori, wreck } = tk, gz = sampleZ(here.x, here.y), F = !wreck && p.code === 'Vtol' ? flightNow(p.flights, t) : null, turn = Math.PI / 180;
     if (p.code === 'CanOpener') return { gz, tz: gz, F: null, form: wreck ? 0 : deployForm(p.wins, t, 'siege', meshes?.get(p.code)?.formSeconds ?? 2.5), air: 0, hull: (ori?.hull ?? 0) * turn, tilt: [0, 0, 0] };   // siege mode
+    if (wreck && p.code === 'Vtol' && t < p.died + 6) {   // shot down: it falls
+      const G = flightNow(p.flights, p.died - 0.05), up = G ? flightHeight(G, p.died - 0.05, gz, sampleZ) - gz - 4.9 * (t - p.died) ** 2 : 0;
+      if (up > 0) return { gz, tz: gz + up, F: null, form: flightForm(G, p.died - 0.05), air: 1, hull: (ori?.hull ?? 0) * turn, tilt: [-Math.min(0.9, (t - p.died) * 0.8), (t - p.died) * 1.4, 1.1] };
+    }
     if (!F) { const w = !wreck && p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null; return { gz, tz: gz, F: null, form: w && t >= w.tForm ? 1 : 0, air: 0, hull: (ori?.hull ?? 0) * turn, tilt: [0, 0, 0] }; }
     const tz = flightHeight(F, t, gz, sampleZ), air = clamp((tz - gz) / 3, 0, 1), nose = Math.atan(Math.tan(clamp(curveAt(F.rows, 5, t), -80, 80) * turn) * zScale);   // steeper with the heights, so it points along its path
-    return { gz, tz, F, form: flightForm(F, t), air, hull: curveAt(F.rows, 4, t, true) * turn, tilt: [nose * air, curveAt(F.rows, 6, t, true) * turn * air, 1.1] };
+    return { gz, tz, F, form: flightForm(F, t), air, hull: turnedBy(ori?.hull ?? curveAt(F.rows, 4, t, true), curveAt(F.rows, 4, t, true), flightShare(F, t)) * turn, tilt: [nose * air, curveAt(F.rows, 6, t, true) * turn * air, 1.1] };
   })();
   // One tank or wreck, in two passes: 'under' (its shadow and rings, before the models) and 'over' (the model when the graphics
   // card isn't drawing it, and its markings). Returns where it sits on screen.

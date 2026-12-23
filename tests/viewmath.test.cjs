@@ -1,7 +1,7 @@
 // Checks the replay viewer's pure maths: which side of a tank a shell struck (world +Y is south).
 const assert = require('assert'), path = require('path'), { pathToFileURL } = require('url');
 (async () => {
-  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightRows, stands, wallLevels, deployForm, turretJoint } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
+  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightShare, fillGaps, turnedBy, flightRows, stands, wallLevels, deployForm, turretJoint } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
   // A tank at the origin facing east (hull 0). Screen up is north, which is -Y.
   const at = (hull, fx, fy) => impactZone(hull, 0, 0, fx, fy);
   assert.equal(at(0, 0, -1000).zone, 'Left side', 'shooter to the north of an east-facing tank hits its left');
@@ -70,7 +70,7 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   // fire, as it did in the game, and never jump: that was the hop.
   const zs = [[34, 1], [36, 1], [37.7, 1], [37.8, 3.4], [38.2, 8.8], [38.7, 12.4], [39.1, 14.4], [39.5, 17.2], [40, 23], [41, 39], [42, 50], [43, 62], [44, 62], [45, 45], [46, 24], [47, 16], [49, 9], [51, 5], [52, 1.4], [52.4, 1.2], [53, 1.1], [54, 1.2], [56, 1]];
   const rows = zs.map(([t, z]) => [t, t * 2500, 0, z, 350 + t, 0, 0]), ground = x => 4 + Math.sin(x / 900) * 0.8;
-  const [F] = flightsOf(abilityWindows([[35.7, 'VTOL.Windup'], [39.1, 'VTOL.Thrust'], [52.2, 'VTOL.Complete']], 600), rows, () => null), high = t => { const g = ground(t * 2500); return flightNow([F], t) ? flightHeight(F, t, g, ground) : g; };
+  const [F] = flightsOf(abilityWindows([[35.7, 'VTOL.Windup'], [39.1, 'VTOL.Thrust'], [52.2, 'VTOL.Complete']], 600), rows, r => r[3] - 1), high = t => { const g = ground(t * 2500); return flightNow([F], t) ? flightHeight(F, t, g, ground) : g; };
   assert.ok(F.land >= 51 && F.land <= 53, `lands at ${F.land}`);
   assert.ok(high(38.7) - ground(38.7 * 2500) > 8, 'off the ground before the engines fire');
   let worst = 0; for (let t = 35; t < 55; t += 1 / 60) worst = Math.max(worst, Math.abs(high(t + 1 / 60) - high(t)));
@@ -79,6 +79,14 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.deepEqual([flightForm(F, 36), flightForm(F, 45), flightForm(F, 53.2)], [0, 1, 0], 'tank, plane, tank');
   // Without a cue for the end, it flies until it is down again, not for a fixed 8 seconds.
   const [G] = flightsOf(abilityWindows([[35.7, 'VTOL.Windup'], [39.1, 'VTOL.Thrust']], 600), rows, r => r[3] - 1); assert.ok(G.land >= 51, 'still in the air until it lands');
+  // Two real flights that were drawn along the ground: one levels off at 20 m after its last cue, one has no cue for the end and stays at 65 m.
+  const fly = (pts, cues) => { const own = pts.map(([t, z]) => [t, t * 3000, 0, z, 0, 0, 0]), [J] = flightsOf(abilityWindows(cues, 600), own, r => r[3]); return { J, up: t => flightHeight(J, t, 0, () => 0) }; };
+  const dive = fly([[127, 1], [131, 11], [134, 45], [137, 45], [139.5, 12], [141, 17], [141.6, 19.5], [142.1, 20], [142.6, 19.8], [143.1, 19], [143.6, 14], [144.1, 7.5], [144.6, 0], [145.1, 0], [145.6, 0], [146.1, 0], [147, 0]], [[127.9, 'VTOL.Windup'], [130.9, 'VTOL.Thrust'], [143.5, 'VTOL.Complete']]);
+  assert.equal(dive.J.land, 144.6, 'level flight is not a landing'); assert.ok(dive.up(140.5) > 12); assert.ok(dive.J.t1 >= 143.5 + 0.87, 'time to turn back into a tank');
+  const lost = fly([[203, 0], [206.5, 14], [208, 40], [210, 56], [211, 65], [212, 65], [213, 58]], [[203.1, 'VTOL.Windup'], [206.5, 'VTOL.Thrust']]); assert.ok(lost.up(211) > 60, 'its landing was never recorded: still up');
+  // Where its flight path and its track on the ground disagree, it moves over from one to the other instead of jumping.
+  assert.deepEqual([0, 0.3, 5, 9.7, 10].map(t => +flightShare({ t0: 0, t1: 10 }, t).toFixed(2)), [0, 0.5, 1, 0.5, 0]);
+  assert.deepEqual(fillGaps([[0], [0.2], [2], [2.2]], [[0.1], [0.3], [1], [1.5], [1.9], [3]]).map(r => r[0]), [0, 0.2, 1, 1.5, 2, 2.2, 3]); assert.equal(turnedBy(350, 10, 0.5), 360);
   assert.equal(curveAt([[0, 1], [1, 1], [2, 9], [3, 9]], 1, 0.5), 1); for (let t = 0; t < 3; t += .1) { const v = curveAt([[0, 1], [1, 1], [2, 9], [3, 9]], 1, t); assert.ok(v >= 1 && v <= 9, 'a curve never swings past its points'); }
   assert.ok(Math.abs(curveAt([[0, 350], [1, 10]], 1, 0.5, true) - 360) < 1e-9, 'angles go the short way round');
   // Old matches: nose up in a climb, left wing down (negative) in a turn to the left, as the replay's own numbers have it.
