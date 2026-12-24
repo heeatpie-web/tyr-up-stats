@@ -65,7 +65,7 @@ def _of(db, me, game):
         main = db.execute("SELECT main_talent FROM match_players WHERE match_id = ? AND steam_id = ?", (game["match_id"], me)).fetchone()
         use = casting.of_player(found, name, game["tank"], main and main["main_talent"])
         if use and game["tank"] == "Slow":
-            use = {**use, "bubbles": casting.bubbles(found, name, use)}
+            use = {**use, "bubbles": casting.bubbles(found, name, use, main and main["main_talent"])}
         return rules(found, shots.classify_match(found), use)
     except Exception as error:  # one odd replay must not cost you the notice
         print(f"next tip({game['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)

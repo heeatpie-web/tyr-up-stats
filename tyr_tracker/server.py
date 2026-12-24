@@ -300,7 +300,7 @@ def my_casting(found, row, fit):
     try:
         out = casting.of_player(found, name, row["tank"], row["main_talent"]) if name and row else None
         if out and row["tank"] == "Slow":
-            out["bubbles"] = casting.bubbles(found, name, out)
+            out["bubbles"] = casting.bubbles(found, name, out, row["main_talent"])
             for c in out["bubbles"]["chances"] if fit else ():
                 c["square"] = analytics.square(c["x"], c["y"], fit)
         return out

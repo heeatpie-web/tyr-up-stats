@@ -105,6 +105,12 @@ class BubbleTest(unittest.TestCase):
         got = self.found(self.scene(bubbles=[(44, 10_500), (50, 0)], casts=[]))
         self.assertEqual((got["cast"], got["caught"]), (2, 1))
 
+    def test_the_bigger_bubble_capstone_catches_35_percent_farther_out(self):
+        m = self.scene(bubbles=[(44, 11_100)])  # 11 m from the enemy
+        use = casting.of_player(m, "Me", "Slow")
+        usual, bigger = (casting.bubbles(m, "Me", use, f"Gameplay.TalentTree.Slow.{t}") for t in ("Talent026", "Talent027"))
+        self.assertEqual([(b["caught"], b["within_m"]) for b in (usual, bigger)], [(0, 9), (1, 12)])
+
 
 class AcrossTest(unittest.TestCase):
     def setUp(self):
