@@ -101,15 +101,19 @@ class BubbleTest(unittest.TestCase):
         waiting["telemetry"]["energy"]["Me"]["pts"] = [[0, 10]]
         self.assertEqual(self.found(waiting)["chances"], [])
 
+    def test_an_enemy_the_bubble_pushed_out_still_counts(self):
+        pushed = lambda t: (10_000, 0) if t < 48 else (10_000, 3_000)  # 5 m from the middle, then 30 m
+        self.assertEqual(self.found(self.scene(foe=pushed, bubbles=[(44, 10_500)]))["caught"], 1)
+
     def test_counts_the_bubbles_that_caught_somebody(self):
         got = self.found(self.scene(bubbles=[(44, 10_500), (50, 0)], casts=[]))
         self.assertEqual((got["cast"], got["caught"]), (2, 1))
 
-    def test_the_bigger_bubble_capstone_catches_35_percent_farther_out(self):
-        m = self.scene(bubbles=[(44, 11_100)])  # 11 m from the enemy
+    def test_the_bigger_bubble_capstone_reaches_35_percent_farther_out(self):
+        m = self.scene(bubbles=[(44, 11_650)])  # 16.5 m from the enemy
         use = casting.of_player(m, "Me", "Slow")
         usual, bigger = (casting.bubbles(m, "Me", use, f"Gameplay.TalentTree.Slow.{t}") for t in ("Talent026", "Talent027"))
-        self.assertEqual([(b["caught"], b["within_m"]) for b in (usual, bigger)], [(0, 9), (1, 12)])
+        self.assertEqual([b["caught"] for b in (usual, bigger)], [0, 1])
 
 
 class AcrossTest(unittest.TestCase):

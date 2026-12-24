@@ -24,9 +24,11 @@ BEFORE = 8       # a cast this long before a fight was for that fight
 SAT = 5          # seconds an ability must sit ready in a fight you never used it in to call it missed
 NEAR = 2         # a shot or hit this close to a fight's ends belongs to it
 # Helio's bubble only pushes, so what counts is who it moves. Neither its reach nor its size is published:
-# over 395 of one player's bubbles 90% landed within 194 m. Over 600 bubbles of everybody's, enemies (not allies) were
-# gone from the middle once one had grown: to about 9 m, and about 12 m with the capstone that makes it 35% bigger.
-REACH, CAUGHT, CLOSE = 19_000, 900, 3_000
+# over 395 of one player's bubbles 90% landed within 194 m. Its size is measured from where enemies are
+# missing around 600 bubbles: it grows about 1.05 m a second until it is 15 s old, 35% more with its capstone. The same
+# numbers draw it (bubbleRadius in web/viewmath.js).
+REACH, CLOSE = 19_000, 3_000
+GROWS, GROWS_FROM, GROWS_TO = 105, 0.5, 15   # cm a second, seconds, seconds
 MAGNIFICATION, BIGGER = "Talent027", 1.35
 HELD, HELD_S, HURT, READY_S = 600, 6, 150, 3   # an enemy within 6 m of one spot for 6 s doing 150 damage, with 3 s of a ready bubble
 
@@ -95,18 +97,20 @@ def of_player(match, name, tank, capstone=None):
 
 
 def bubbles(match, name, use, capstone=None):
-    """What a Helio's bubbles did: {cast, caught, within_m, chances}. `use` is its of_player. A chance is an enemy who
+    """What a Helio's bubbles did: {cast, caught, chances}. `use` is its of_player. A chance is an enemy who
     held one spot and hurt your team while a bubble was ready and in reach. Whether it had cover isn't in a replay."""
     if not use:
         return None
     me = next(p for p in match["players"] if p["name"] == name)
     tracks, alive = review.Tracks([{**p, "track": p.get("track") or []} for p in match["players"]]), review._alive(match["deaths"])
-    size = CAUGHT * (BIGGER if (capstone or "").endswith(MAGNIFICATION) else 1)
+    speed = GROWS * (BIGGER if (capstone or "").endswith(MAGNIFICATION) else 1)
+    # Who was where it would grow to when it was cast: later on the ones it pushed are outside it.
+    grown = lambda b: speed * (min(b["end"] - b["t"], GROWS_TO) - GROWS_FROM)
     foes = [p for p in match["players"] if p["team"] != me["team"]]
     every = [b for b in (match.get("telemetry") or {}).get("abilities") or () if b["kind"] == "bubble" and b.get("x") is not None]
     mine = [b for b in every if b.get("player") == name]
-    near = lambda foe, b, t: alive(foe, t) and (at := tracks.at(foe, t)) and math.dist(at, (b["x"], b["y"])) <= size
-    caught = sum(any(near(p["name"], b, b["t"] + s) for p in foes for s in range(4)) for b in mine)
+    near = lambda foe, b, age: alive(foe, b["t"] + age) and (at := tracks.at(foe, b["t"] + age)) and math.dist(at, (b["x"], b["y"])) <= grown(b)
+    caught = sum(any(near(p["name"], b, age) for p in foes for age in range(4)) for b in mine)
     chances = []
     for p in foes:
         track, i = p.get("track") or [], 0
@@ -127,7 +131,7 @@ def bubbles(match, name, use, capstone=None):
                 continue
             chances.append({"start": start, "end": end, "at": round(free[0], 1), "player": p["name"], "tank": p.get("tank"), "damage": hurt,
                             "range_m": round(math.dist(here, spot) / 100), "x": spot[0], "y": spot[1]})
-    return {"cast": len(mine), "caught": caught, "within_m": round(size / 100), "chances": sorted(chances, key=lambda c: c["start"])}
+    return {"cast": len(mine), "caught": caught, "chances": sorted(chances, key=lambda c: c["start"])}
 
 
 def total(rows):

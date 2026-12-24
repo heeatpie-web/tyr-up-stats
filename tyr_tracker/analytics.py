@@ -531,7 +531,7 @@ def _match(db, me, match_id, row):
         (tags if r["kind"] == "component" else named).setdefault(r["name"], []).append(r["part"])
     built = (extra.get("telemetry") or {}).get("build") or {}
     for p in players:
-        p["points"] = points.solve(codes.get(p["name"]), built.get(p["name"]), tags.get(p["name"], []),
+        p["points"] = points.solve(codes.get(p["name"]), {**(built.get(p["name"]) or {}), **points.seen(codes.get(p["name"]), p["name"], extra.get("telemetry"), row["duration_s"] or 0)}, tags.get(p["name"], []),
                                    named=named.get(p["name"]) if p["name"] != extra.get("recorder") else None)
         shown = len(p["components"])
         p["hidden_slots"] = points.SLOTS - shown if 0 < shown < points.SLOTS and p["name"] != extra.get("recorder") else 0

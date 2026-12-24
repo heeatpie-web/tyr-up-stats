@@ -165,6 +165,7 @@ export const ABILITY_FX = {
   raise: { label: 'Turret raised', short: 'Raised', color: '#f472b6' },
   siege: { label: 'Siege mode', short: 'Siege', color: '#f59e0b' },
   heal: { label: 'Healing shot', short: 'Heal', color: '#4ade80' },
+  drone: { label: 'Drone scanning', short: 'Drone', color: '#38bdf8' },
   ram: { label: 'Ram charge', short: 'Ram', color: '#fb923c' },
   sonar: { label: 'Sonar ping', short: 'Sonar', color: '#60a5fa' },
   wall: { label: 'Wall', short: 'Wall', color: '#d6d3d1' },
@@ -183,21 +184,23 @@ const FAMILIES = [
   { kind: 'jet', start: 'VTOL.Windup', form: 'VTOL.Thrust', end: ['VTOL.Complete', 'VTOL.ErrorOut'], max: 45, dur: 8 },
   { kind: 'cloak', start: 'Stealth.Windup', form: 'Stealth.BodyEffect', end: ['Stealth.End'], max: 15 },
   { kind: 'shell', start: 'TurtleShell.Active', end: [], dur: 16.8 },
-  { kind: 'raise', start: 'TurretRaise.Windup', end: ['TurretRaise.End'], max: 15, dur: 8 },
+  { kind: 'raise', start: 'TurretRaise.Windup', end: ['TurretRaise.End'], max: 23, dur: 8 },
   { kind: 'siege', start: 'SiegeMode.Windup', end: ['SiegeMode.Cancel'], max: 20, dur: 10 },
   { kind: 'heal', start: 'HealingShot.Load', end: [], dur: 6 },
   { kind: 'teleport', start: 'Teleport.Cast', end: ['Teleport.Depart'], max: 8, dur: 6 },
   { kind: 'missile', start: 'Missile.Duration', end: ['Missile.Pop'], max: 12, dur: 8 },
-  { kind: 'ram', start: 'Ram', end: [], dur: 1.8 },
+  { kind: 'ram', start: 'Ram', end: [], dur: 1.8, longer: ['Ram Thrust Duration', 1.5] },
+  { kind: 'drone', start: 'Drone.Arrival', end: [], dur: 10 },
   { kind: 'sonar', start: 'Sonar.Cast', end: [], dur: 3 },
   { kind: 'wall', start: 'Wall.Cast', end: [], dur: 2 },
   { kind: 'mines', start: 'Minefield.Cast', end: [], dur: 2 },
 ];
 // events: [[t, 'Family.Step'], ...] for one player (the part after "CommanderAbilities."), any order.
-// Returns [{ kind, t0, t1, tForm, exact }] sorted by start; `exact` means an end cue closed it.
-export function abilityWindows(events, matchEnd = Infinity) {
+// keystone: that player's, for the ones that make an ability longer. Returns [{ kind, t0, t1, tForm, exact }] sorted by start; `exact` means an end cue closed it.
+export function abilityWindows(events, matchEnd = Infinity, keystone = null) {
   const ev = [...events].sort((a, b) => a[0] - b[0]), out = [];
-  for (const f of FAMILIES) {
+  for (const family of FAMILIES) {
+    const f = family.longer?.[0] === keystone ? { ...family, dur: family.dur * family.longer[1] } : family;
     let lastStart = -Infinity;
     for (const [t, tag] of ev) {
       if (tag !== f.start || t - lastStart < 0.3) continue;
@@ -414,3 +417,6 @@ export function castsHeld(held, max, cost) {
   const now = Math.floor(held * max / cost + 1e-6), most = Math.floor(max / cost + 1e-6);
   return { now, most, step: cost / max, paid: Math.min(1, now * cost / max) };
 }
+// How far a Repulsor bubble reaches at some age, in cm. No source gives it; it is measured from where enemies are missing
+// around 600 bubbles: about a metre a second until it is 15 s old. casting.py uses the same numbers.
+export const bubbleRadius = (age, scale = 1) => 105 * scale * Math.max(0, Math.min(age, 15) - 0.5);

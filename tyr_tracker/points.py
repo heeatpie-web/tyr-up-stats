@@ -49,16 +49,35 @@ TALENTS = (("MaxHealth", r"^Increases Max Health by [\d.]+ \(", "add"),
            ("MaxStrafingSpeed", r"^Increases Max Strafing Speed by ", "add"),
            ("AccelerationTime", r"^Increases Acceleration by ", "times"),
            ("SecondaryShells", r"^Increases Starting Secondary Shells by ", "add"),
-           ("TertiaryShells", r"^Increases Starting Tertiary Shells by ", "add"))
+           ("TertiaryShells", r"^Increases Starting Tertiary Shells by ", "add"),
+           ("MaxAbilityResource", r"^Increases Max Energy by ", "add"),                    # these two come from seen()
+           ("AbilityDuration", r"^Increases the duration of the Repulsor bubble by ", "add"))
 # Components that change one of those stats for the whole match.
 COMPONENTS = {"Bulkheads": [("MaxHealth", "times", 1.085)], "ModuleSurger": [("MaxHealth", "add", 100)], "Duplicator": [("ShellDamage", "add", 5), ("SecondaryShells", "times", 2)],
               "CoreInjector": [("AbilityCost", "times", 0.9)], "RedirectorGear": [("HullTraverseSpeed", "times", 1.12)],
-              "EnergyExpander": [("InitialAbilityResource", "times", 1.3)], "PowerConverter": [("AbilityCooldown", "times", 0.75)],
+              "EnergyExpander": [("InitialAbilityResource", "times", 1.3), ("MaxAbilityResource", "times", 1.3)], "PowerConverter": [("AbilityCooldown", "times", 0.75)],
               "Synchronizer": [("InitialAbilityResource", "add", 7.5), ("SpottingAssistEnergy", "times", 1.5), ("TrackingAssistEnergy", "times", 1.5)],
               "Agitator": [("DispersionReductionSpeed", "times", 1.1), ("BaseDispersionPenalty", "times", 0.9)]}
 # Components that change one while something holds, which it may or may not at the moment you spawn.
 MAYBE = {"SidescrapeGear": [("HullTraverseSpeed", "times", 1.35)], "SensitiveSights": [("ReloadTime", "times", 0.85), ("DispersionReductionSpeed", "times", 1.15)],
          "ShiftCloak": [("CamoPercentage", "add", 6)], "CamoWeb": [("CamoPercentage", "times", 1.25)], "ShellStabilizer": [("ShellDamage", "add", 10)]}
+
+
+def seen(tank, name, telemetry, end, catalog=None):
+    """{stat: [effective, base]} for what a replay shows without sending it as a stat: how much energy the tank can
+    hold, and how long a Helio's bubbles stood (they go up in steps of 1.2 s; one cut short by the match's end says nothing)."""
+    stats = ((catalog or gamedata.catalog())["tanks"].get(tank) or {}).get("stats") or {}
+    most, out = ((telemetry or {}).get("energy") or {}).get(name, {}).get("max"), {}
+    if most and stats.get("MaxAbilityResource"):
+        out["MaxAbilityResource"] = [most, stats["MaxAbilityResource"]]
+    base = stats.get("AbilityDuration")
+    if tank == "Slow" and base:
+        stood = [b["end"] - b["t"] for b in (telemetry or {}).get("abilities") or () if b["kind"] == "bubble" and b.get("player") == name
+                 and b.get("end") is not None and b["end"] < end - 0.5]
+        steps = [round((s - base) / 1.2) for s in stood if s > base - 0.15 and abs((s - base) / 1.2 - round((s - base) / 1.2)) < 0.15]
+        if steps:
+            out["AbilityDuration"] = [round(base + 1.2 * max(steps), 1), base]
+    return out
 
 
 def _talents(tank, catalog):
@@ -87,7 +106,7 @@ def solve(tank, build, components, catalog=None, named=None):
         always = [e[1:] for c in components for e in COMPONENTS.get(c, ()) if e[0] == stat]
         maybe = [e[1:] for c in components for e in MAYBE.get(c, ()) if e[0] == stat]
         # Health is a whole number; an energy gain or a dispersion is so small that only its own size is a fair measure.
-        near = 0.51 if stat == "MaxHealth" else max(0.006, abs(real) * 2e-4) if abs(base) >= 2 or not base else abs(real) * 1.2e-3
+        near = 0.51 if stat == "MaxHealth" else 0.06 if stat == "MaxAbilityResource" else max(0.006, abs(real) * 2e-4) if abs(base) >= 2 or not base else abs(real) * 1.2e-3
         exact = set()
         for points in product(*(range(len(values) + 1) for *_, values in talents)):
             chosen = always + [(how, values[n - 1]) for (_, _, how, values), n in zip(talents, points) if n]

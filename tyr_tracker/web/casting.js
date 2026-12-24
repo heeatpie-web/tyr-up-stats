@@ -8,10 +8,10 @@ const room = r => r.could > r.casts ? `, and energy and cooldown allowed up to $
 // Helio's bubble only pushes: who it reached, and enemies who sat still and hurt your team while one was ready.
 function bubbleRows(b, jump, theirs) {
   if (!b || !(b.cast || b.chances.length)) return null;
-  const caught = b.cast ? `${b.caught} of ${plural(b.cast, 'bubble')} had an enemy within about ${b.within_m} m of the middle.` : 'No bubbles were cast.';
+  const caught = b.cast ? `${b.caught} of ${plural(b.cast, 'bubble')} had an enemy where it was about to grow.` : 'No bubbles were cast.';
   return [el('div', { class: 'eyebrow sub' }, 'Bubbles'), el('p', { class: 'note' }, caught, b.chances.length ? ` ${theirs ? 'A bubble' : 'You'} could have moved these enemies: they held one spot and hurt the team while a bubble was ready.` : ''),
     b.chances.length ? el('div', { class: 'cast-fights' }, b.chances.map(c => el('button', { class: 'act ghost small', type: 'button', title: c.player, onclick: () => jump(c.start) }, `${c.tank}${c.square ? ` in ${c.square}` : ''}, ${clock(c.start)}–${clock(c.end)} · ${num(c.damage)} damage · ${c.range_m} m`))) : null,
-    note(`Judged by distance: a replay doesn't record who a bubble pushed, and the ${b.within_m} m is measured from where enemies stay away${b.within_m > 9 ? ', with the bigger-bubble capstone' : ''}.${b.chances.length ? ' The reach is an estimate: most casts in replays stay within 190 m. Whether a wall was in the way isn\'t known.' : ''}`)];
+    note(`Judged by distance: a replay doesn't record who a bubble pushed, and a bubble's size is measured from where enemies are missing around many of them.${b.chances.length ? ' The reach is an estimate: most casts in replays stay within 190 m. Whether a wall was in the way isn\'t known.' : ''}`)];
 }
 
 // Your row against everybody else's in one tank, in words; null when there is too little to compare.

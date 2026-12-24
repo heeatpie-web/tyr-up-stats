@@ -82,10 +82,13 @@ def _siege_summary(match, cues, classified):
         elif tag == "CommanderAbilities.SiegeMode.Cancel":
             ensure(who)["cancels"] += 1
 
-    for sh in classified:
+    for sh in sorted(classified, key=lambda s: s["end"] or 0):
         if sh["ammo"] != "Siege" or not sh["by"]:
             continue
         e = ensure(sh["by"])
+        # Siege Amplification adds 5 points for every siege shot that went through before this one (seen in the damage too).
+        grows = (pmap.get(sh["by"]) or {}).get("keystone") == "Siege Amplification"
+        bonus = 30 + (5 * e["hits"] if grows else 0)
         e["shots"] += 1
         if sh["dist_m"] is not None:
             e["dists"].append(sh["dist_m"])
@@ -103,7 +106,7 @@ def _siege_summary(match, cues, classified):
             e["misses"] += 1
         e["events"].append({
             "t": sh["end"], "target": sh["target"], "outcome": sh["outcome"],
-            "damage": dmg, "dist_m": sh["dist_m"], "panel": sh.get("panel"),
+            "damage": dmg, "dist_m": sh["dist_m"], "panel": sh.get("panel"), "bonus": bonus,
         })
 
     out = []

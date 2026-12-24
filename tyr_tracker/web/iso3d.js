@@ -6,7 +6,7 @@
 // puts the ground back over a tank that stands behind a hill.
 
 import { FLAT, MAPS, VERSION, blockMesh, floorAt, spansOf } from './relief.js';
-import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
+import { ABILITY_FX, BLAST, bubbleRadius, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { filmLook } from './film.js';
 import { drawBadges, outAt } from './modules.js';
@@ -18,7 +18,6 @@ const TAU = Math.PI * 2;
 const FINE = 128, COARSE = 48; // terrain grid, n x n quads with the minimap mapped onto them: with and without a graphics card
 export const ISO_DEFAULT = { yaw: -38, tilt: 48, zoom: 1, panX: 0, panY: 0, zScale: 2 };
 const LIGHT = (() => { const l = Math.hypot(0.55, 0.75, 1.0); return [-0.55 / l, -0.75 / l, 1.0 / l]; })();   // from the north-west, above
-const BUBBLE_R = 1400;         // cm. The replay and GameData do not say how big a Repulsor bubble is; this is an estimate.
 
 // A cached height grid plus the minimap colours, built once per match.
 // The rocks and buildings are read off the picture in the background: `ready` settles when they are in, and until then the ground is flat.
@@ -803,9 +802,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       if (a.t > t || (a.end != null && t > a.end) || a.x == null) continue;
       const age = t - a.t, zz = a.z != null ? a.z / 100 : sampleZ(a.x, a.y);
       if (a.kind === 'bubble') {
-        // An expanding translucent dome: starts small and grows smoothly over its duration.
-        const span = Math.max(4, Math.min((a.end != null ? a.end - a.t : 12), 12));
-        const grow = clamp(age / span, 0, 1), e = 1 - Math.pow(1 - grow, 2), rCm = BUBBLE_R * (a.scale ?? 1) * (0.12 + 0.88 * e), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
+        // A translucent dome that grows as it ages.
+        const rCm = bubbleRadius(age, a.scale), fade = a.end != null ? clamp((a.end - t) / 1.5, 0, 1) : 1;
         const cp = proj(a.x, a.y, zz), R = Math.max(3.5, rCm * baseScale);
         g.save(); g.globalAlpha = fade;
         const gr = g.createRadialGradient(cp[0] - R * 0.3, cp[1] - R * 0.55, R * 0.08, cp[0], cp[1] - R * 0.25, R * 1.1); gr.addColorStop(0, 'rgba(237,233,254,.30)'); gr.addColorStop(0.7, 'rgba(150,132,250,.17)'); gr.addColorStop(1, 'rgba(124,98,240,.40)');
@@ -813,7 +811,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         g.strokeStyle = 'rgba(184,172,253,.92)'; g.lineWidth = 1.8; g.stroke();
         g.strokeStyle = 'rgba(237,233,254,.55)'; g.lineWidth = 1; g.beginPath(); g.ellipse(cp[0], cp[1] - R * 0.45, R * 0.87, R * 0.87 * sinT, 0, Math.PI, TAU); g.stroke();   // a latitude line
         for (let n = 0; n < 2; n++) { const ph = (age * 0.6 + n / 2) % 1; g.strokeStyle = `rgba(212,204,254,${(0.6 * (1 - ph)).toFixed(2)})`; g.lineWidth = 1.2; g.beginPath(); g.ellipse(cp[0], cp[1], R * (0.35 + 0.65 * ph), R * (0.35 + 0.65 * ph) * sinT, 0, 0, TAU); g.stroke(); }
-        if (a.end != null && grow >= 1) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${a.owner ? (a.owner.me ? 'Your' : a.owner.name) + ' ' : ''}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#ddd6fe'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
+        if (a.end != null && age >= 12) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${a.owner ? (a.owner.me ? 'Your' : a.owner.name) + ' ' : ''}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#ddd6fe'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
         g.restore(); mark({ px: cp[0], py: cp[1] - R * 0.4, ability: a });
       }
     }

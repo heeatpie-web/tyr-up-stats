@@ -6,7 +6,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, 
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { castsHeld, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
@@ -38,7 +38,6 @@ const KIND = { bubble: 'Repulsor bubble', smoke: 'Smoke screen', bush: 'Bush', m
 const parseClock = s => { const m = /^\s*(\d+)(?::(\d{1,2}))?\s*$/.exec(s ?? ''); return m ? (m[2] == null ? +m[1] : +m[1] * 60 + +m[2]) : null; };
 const lerp = (a, b, f) => a + (b - a) * f;
 const hashf = (a, i) => { const x = Math.sin(a * 91.7 + i * 12.9898) * 43758.5453; return x - Math.floor(x); };   // a steady pseudo-random 0..1, so a spark pattern does not flicker
-const BUBBLE_R = 1400;   // cm. Neither the replay nor GameData says how big a Repulsor bubble is, so this is an estimate.
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
@@ -322,7 +321,7 @@ export default async function match(id, navCtx) {
   const cueEvents = new Map();
   { const c = tel.cue_log; if (c?.ev) for (const [at, pi, ti] of c.ev) { const tag = c.tags[ti] ?? ''; if (!tag.startsWith('CommanderAbilities.')) continue; const who = c.players[pi]; if (!cueEvents.has(who)) cueEvents.set(who, []); cueEvents.get(who).push([at, tag.slice(19)]); } }
   for (const p of P) {
-    p.wins = abilityWindows(cueEvents.get(p.name) ?? [], end);
+    p.wins = abilityWindows(cueEvents.get(p.name) ?? [], end, p.keystone);
     const tc = terrapin.get(p.name);
     if (tc) for (const w of p.wins) if (w.kind === 'shell') { const c = tc.find(x => Math.abs(x.t - w.t0) < 1.5); if (c?.end != null && c.end > w.t0 + 2) { w.t1 = c.end; w.exact = true; } }
     for (const a of abilities) if (a.owner === p && (a.kind === 'bubble' || a.kind === 'smoke') && a.end != null) p.wins.push({ kind: a.kind, t0: a.t, t1: a.end, tForm: a.t, exact: a.exactEnd });
@@ -547,14 +546,13 @@ export default async function match(id, navCtx) {
       if (a.t > t) continue;
       const [x, y] = v.at(a.x, a.y), c = a.owner ? color(a.owner) : C.soft, age = t - a.t;
       if (a.kind === 'bubble' && a.end != null && t <= a.end) {
-        // An expanding dome sized in world units (estimate: radius is not in the replay), starting small and growing open over its duration.
-        const span = Math.max(4, Math.min((a.end - a.t) || 12, 12));
-        const grow = Math.min(1, age / span), e = 1 - Math.pow(1 - grow, 2), r0 = Math.max(4, BUBBLE_R * (a.scale ?? 1) * (0.12 + 0.88 * e) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
+        // A dome that grows as it ages, in world units.
+        const r0 = Math.max(4, bubbleRadius(age, a.scale) * v.k), fade = Math.min(1, (a.end - t) / 1.5);
         const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(221,214,254,.10)'); gr.addColorStop(.75, 'rgba(150,132,250,.23)'); gr.addColorStop(1, 'rgba(124,98,240,.5)');
         g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
         ring(g, x, y, r0, '#b8acfd', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
         ring(g, x, y, r0 * (.35 + .65 * ((age * .6) % 1)), '#ddd6fe', 1.3, .6 * (1 - ((age * .6) % 1)) * fade);
-        if (grow >= 1) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
+        if (age >= 12) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
         mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'smoke' && t <= (a.end ?? end)) {
         const left = (a.end ?? end) - t, fade = left < 3 ? Math.max(.25, left / 3) : 1, puff = Math.min(1, age / 1.2);
@@ -1258,7 +1256,7 @@ export default async function match(id, navCtx) {
       a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
       durLine,
       a.keystoneNote,
-      a.kind === 'bubble' ? 'Where and when are exact; the size drawn is an estimate (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'ramp' ? `Where it stands and which way it launches are exact; its size is an estimate` : a.kind === 'wall' ? 'Where it stands and which way it runs are exact; its size is measured from walls placed side by side' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
+      a.kind === 'bubble' ? 'Where and when are exact; the size is measured from where enemies are pushed to (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'ramp' ? `Where it stands and which way it launches are exact; its size is an estimate` : a.kind === 'wall' ? 'Where it stands and which way it runs are exact; its size is measured from walls placed side by side' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
   };
   const describeHit = hit => {
     if (hit.tank) return { kind: 'tank', tank: hit.tank };
@@ -2795,6 +2793,7 @@ function abilityImpactCard(ab, me) {
         { head: 'Target', cell: ev => ev.target ? (me && ev.target === me.name ? YOU : ev.target) : '–' },
         { head: 'Result', cell: ev => ev.outcome === 'deflect' ? 'Bounced' : ev.outcome === 'hit' ? 'Hit' : 'Miss' },
         { head: 'Damage', num: true, cell: ev => ev.damage ? num(ev.damage) : '–' },
+        { head: 'Siege bonus', num: true, cell: ev => `+${ev.bonus}%` },
         { head: 'Range', num: true, cell: ev => ev.dist_m != null ? `${ev.dist_m} m` : '–' },
         { head: 'Panel', cell: ev => ev.panel ?? '–' },
       ], siegeEvents.sort((a, b) => a.t - b.t), 'Each Siege shot') : null,

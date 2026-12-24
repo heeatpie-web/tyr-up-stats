@@ -138,11 +138,19 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.deepEqual([say(4), say(7), say(12), say(25), say(120), say(211)], [['ready', 1], ['taking', 0.2], ['ready', 1], ['taking', 0.5], ['empty', 0.5], ['ready', 1]]);
   assert.deepEqual([say(25, null), say(7, null)], [['taking', 0.5], ['ready', 1]], 'a match read before stays were kept');
   assert.equal(zoneAt({ ...site, x: 9 }, took, stays, 25).state, 'ready', 'another zone');
+  // A raised turret stays up longer than 15 s, a drone scans for 10 s from its arrival, and Maul's capstone makes its ram half as long again.
+  const len = (events, talent) => { const [w] = abilityWindows(events, 600, talent); return [w.kind, +(w.t1 - w.t0).toFixed(2), w.exact]; };
+  assert.deepEqual(len([[10, 'TurretRaise.Windup'], [29.5, 'TurretRaise.End']]), ['raise', 19.5, true]);
+  assert.deepEqual(len([[8, 'Drone.Launch'], [10, 'Drone.Arrival']]), ['drone', 10, false]);
+  assert.deepEqual([len([[10, 'Ram']])[1], len([[10, 'Ram']], 'Ram Thrust Duration')[1]], [1.8, 2.7]);
   // The energy bar in pieces of one cast: 150 energy at 40 a cast is three pieces and a bit.
   const { castsHeld } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
   const bar = (held, max, cost) => { const c = castsHeld(held, max, cost); return [c.now, c.most, +c.step.toFixed(3), +c.paid.toFixed(3)]; };
   assert.deepEqual(bar(0.6, 150, 40), [2, 3, 0.267, 0.533]); assert.deepEqual(bar(1, 100, 50), [2, 2, 0.5, 1]); assert.deepEqual(bar(0.2, 100, 50), [0, 2, 0.5, 0]);
   assert.equal(bar(0.3, 100, 25)[0], 1); assert.equal(bar(0.3, 100, 12.5)[0], 2, 'half the cost, more casts');
   assert.deepEqual([castsHeld(null, 100, 50), castsHeld(.5, 100, 0)], [null, null]);
+  // A Repulsor bubble grows a metre a second for 15 s and then stays; its capstone makes it 35% bigger all along. In cm.
+  const { bubbleRadius } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  assert.deepEqual([0, 5.5, 10.5, 15, 19].map(a => Math.round(bubbleRadius(a))), [0, 525, 1050, 1523, 1523]); assert.equal(Math.round(bubbleRadius(15, 1.35)), 2055);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

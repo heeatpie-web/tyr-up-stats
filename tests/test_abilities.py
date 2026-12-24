@@ -17,6 +17,15 @@ def _cue_log(events):
     return {"players": players, "tags": tags, "ev": ev}
 
 
+class SiegeBonusTest(unittest.TestCase):
+    def test_each_hit_makes_the_next_siege_shot_stronger_with_siege_amplification(self):
+        shot = lambda t, how: {"ammo": "Siege", "by": "Me", "target": "Foe", "outcome": how, "damage": 400, "dist_m": 100.0, "end": t}
+        shots = [shot(10, "hit"), shot(20, "deflect"), shot(30, "hit"), shot(40, "miss")]
+        bonus = lambda keystone: [e["bonus"] for e in abilities._siege_summary({"players": [{"name": "Me", "tank": "Arbalest", "keystone": keystone}]}, [], shots)[0]["events"]]
+        self.assertEqual(bonus("Siege Amplification"), [30, 35, 35, 40])
+        self.assertEqual(bonus("Crippling Impact"), [30, 30, 30, 30])
+
+
 class AbilityImpactTests(unittest.TestCase):
     def test_siege_shot_counts_cues_damage_bounces_and_misses(self):
         match = {

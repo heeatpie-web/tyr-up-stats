@@ -32,6 +32,19 @@ class Points(unittest.TestCase):
         _, more = talent("Blink", "Secondary Shells")
         self.assertEqual(solve("Blink", {"SecondaryShells": [2 * (2 + more[2]), 2]}, ["Duplicator"])["Secondary Shells"], 3)
 
+    def test_max_energy_and_bubble_duration(self):
+        _, more = talent("Slow", "Max Energy")
+        self.assertEqual(self.solve({"MaxAbilityResource": [(100 + more[1]) * 1.3, 100]}, ["EnergyExpander"]), {"Max Energy": 2})
+        self.assertEqual(self.solve({"MaxAbilityResource": [146.2, 100]}, ["EnergyExpander"]), {"Max Energy": 1})   # 146.25, kept to a tenth
+        self.assertEqual(self.solve({"AbilityDuration": [17.4, 15]}), {"Repulsor Duration": 2})
+
+    def test_what_a_match_shows_of_them(self):
+        bubble = lambda t, end: {"kind": "bubble", "player": "Me", "t": t, "end": end}
+        seen = lambda *bubbles: points.seen("Slow", "Me", {"energy": {"Me": {"max": 112.5}}, "abilities": list(bubbles)}, 300)
+        self.assertEqual(seen(bubble(50, 69.8), bubble(290, 300)), {"MaxAbilityResource": [112.5, 100], "AbilityDuration": [19.8, 15]})
+        self.assertNotIn("AbilityDuration", seen(bubble(290, 300)))   # cut short by the end of the match
+        self.assertEqual(points.seen("Slow", "Me", None, 300), {})
+
     def test_the_talents_the_replay_names_settle_a_tie_and_veto_a_contradiction(self):
         both = [k for k, t in gamedata.catalog()["talents"].items() if k.startswith("Sonar.") and t["name"] == "Max Health"]
         small, large = sorted(both, key=lambda k: gamedata.catalog()["talents"][k]["point_values"][0])
