@@ -37,7 +37,7 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   outlined from the map picture in a worker and kept in localStorage. Heights are guesses, and the page says so
 - `tyr_tracker/web/penrule.js`: the armor rule: green goes through, yellow is 50-50, red bounces.
   Where yellow ends (`EVEN_UP_TO`) was measured from recorded shells, not published
-- `tyr_tracker/web/film.js`: the film look, for exported clips only (too slow to play live)
+- `tyr_tracker/web/film.js`: the film look, for exported clips only (extra work for every frame)
 - `tyr_tracker/web/changelog.js`: what each version brought, shown once after an update. Write an
   entry for players whenever the version goes up; `tests/changelog.test.cjs` fails without one
 - `server.HOME_PORT`: the page's settings live in localStorage, which belongs to its port

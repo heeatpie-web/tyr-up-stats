@@ -25,7 +25,10 @@ export const CHANGELOG = [
       'Sound for shots, hits, bounces and explosions. The app makes these; they aren\'t the game\'s own.',
       'Shells from tanks outside the picture are left out.',
     ]],
-    ['Faster', ['Matches and the 3D view open in much less time.']],
+    ['Good to know', [
+      'Matches and the 3D view open faster.',
+      'Burned ground, burned bushes, stuck missiles, Terrapin\'s blocks and whole Ikarus flights show in matches read from now on. Older matches keep what was read before.',
+    ]],
   ] },
   { version: '0.5.9', title: 'Better clips and following a tank', groups: [['New', [
     'Export video at up to 4K and 60 frames a second, with a camera that follows a tank or its whole fight.',
@@ -42,5 +45,5 @@ export const CHANGELOG = [
   ]]] },
 ];
 const parts = v => String(v).split('.').map(Number), newer = (a, b) => { const x = parts(a), y = parts(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
-// The entries to show somebody who last saw `seen`: everything since, or just the newest when that isn't known.
-export const newsSince = (seen, list = CHANGELOG) => seen ? list.filter(e => newer(e.version, seen)) : list.slice(0, 1);
+// The entries to show somebody who last saw `seen`: everything since, or all of it when that isn't known (0.5.7 to 0.5.9 were never released).
+export const newsSince = (seen, list = CHANGELOG) => list.filter(e => !seen || newer(e.version, seen));

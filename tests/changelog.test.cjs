@@ -7,6 +7,6 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
   assert.match(fs.readFileSync(path.join(ROOT, 'tyr_tracker/__init__.py'), 'utf8'), new RegExp(`"${version.replaceAll('.', '\\.')}"`), 'both version numbers agree');
   assert.ok(CHANGELOG.every(e => e.title && e.groups.length && e.groups.every(([head, items]) => head && items.length)));
   const list = ['0.10.0', '0.9.1', '0.9.0'].map(version => ({ version })), seen = v => newsSince(v, list).map(e => e.version);
-  assert.deepEqual([seen('0.9.0'), seen('0.10.0'), seen(''), seen('0.8.7')], [['0.10.0', '0.9.1'], [], ['0.10.0'], ['0.10.0', '0.9.1', '0.9.0']]);
+  assert.deepEqual([seen('0.9.0'), seen('0.10.0'), seen(''), seen('0.8.7')], [['0.10.0', '0.9.1'], [], ['0.10.0', '0.9.1', '0.9.0'], ['0.10.0', '0.9.1', '0.9.0']]);
   console.log('changelog ok');
 })().catch(e => { console.error(e); process.exit(1); });

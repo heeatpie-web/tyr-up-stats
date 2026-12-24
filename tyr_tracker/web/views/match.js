@@ -1126,7 +1126,7 @@ export default async function match(id, navCtx) {
       if (view.abilities) drawAbilities(g, v, t);
       if (view.shots) drawShots(g, v, t, only);
       if (view.crits && critList.length) drawCrits(g, v, t);
-      if (film) filmLook(g);
+      if (film) filmLook(g, true);
       drawTanks(g, v, t);
       if (view.abilities) drawGloms(g, v, t);
       for (const b of blasts) if (t >= b.t && t <= b.t + BLAST.seconds) { const [x, y] = v.at(b.x, b.y); drawBlast(g, x, y, Math.max(b.kind === 'death' ? 24 : 14, b.r * v.k), t - b.t, { seed: b.t }); }

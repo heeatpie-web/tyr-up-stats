@@ -210,7 +210,15 @@ async function main() {
   assert.equal(await page.getAttribute('html', 'data-theme'), 'paper');
   step('closing keeps it running, opening again brings it back with the saved theme');
 
+  await page.evaluate(() => localStorage.setItem('e2e', 'kept'));
+  const home0 = new URL(page.url()).port;
+  await app.close(); app = await launch(); page = await app.firstWindow(); watch(); await page.waitForSelector('main section');
   const port = new URL(page.url()).port;
+  if (home0 === '47853') {   // another copy of the app may hold the usual address
+    assert.equal(port, home0, 'the page moved to another address');
+    assert.equal(await page.evaluate(() => localStorage.getItem('e2e')), 'kept');
+    step('what the page remembers survives a restart');
+  } else console.log('skipped: another copy of the app has the usual address');
   await app.close();
   await new Promise(done => setTimeout(done, 1500));
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
