@@ -6,7 +6,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, 
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { coachNotes } from '../coachnotes.js';
 import { placeSounds, soundtrack } from '../sound.js';
@@ -216,7 +216,7 @@ export default async function match(id, navCtx) {
   const hits = r.hits.map(h => {
     const v = PB.get(h.victim), at = v && pos(v, h.t);
     const near = at && shots.filter(s => {
-      if (s.outcome === 'hit' || !s.shooter || s.shooter.team === v.team || Math.abs(s.end - h.t) > 0.6) return false;
+      if (s.outcome === 'hit' || s.blocked || !s.shooter || s.shooter.team === v.team || Math.abs(s.end - h.t) > 0.6) return false;
       const { d, is3d } = dist3(s, v, at, h.t);
       return d <= (is3d ? 1800 : 1500);
     });
@@ -229,6 +229,7 @@ export default async function match(id, navCtx) {
   });
   // How we know who did it, in a word or two before the name.
   const byWord = h => h.how === 'ram' ? 'rammed by' : h.exact ? 'killed by' : h.sure ? 'hit by' : h.shot ? 'traced shell from' : 'likely from';
+  const besideM = (s, foe) => { const at = pos(foe, s.end), o = orientAt(foe, s.end); return at ? offTankM(silhouettes?.[foe.code], o?.hull, at.x, at.y, o?.z != null ? o.z * 100 : null, s.x1, s.y1, s.z1) : null; };
   for (const s of shots) {
     if (s.outcome === 'hit') continue;
     const foes = P.filter(p => (p.died == null || p.died >= s.end - 0.2) && (!s.shooter || p.team !== s.shooter.team));
@@ -245,6 +246,8 @@ export default async function match(id, navCtx) {
       s.outcomeNote = best && bestD <= 3000 ? `bounced off ${nm(best.name)} (exact shell blocked)` : 'blocked/bounced (exact shell RPC)';
     } else if (best && bestD <= (best3d ? 2000 : 1800) && hpDroppedNear(best, s.end)) {
       s.outcome = 'hit'; s.targetTank = best.name; s.outcomeNote = `connected near ${nm(best.name)} (${best3d ? '3D' : '2D'} est.)`;
+    } else if (best && besideM(s, best) > 1) {
+      s.outcome = 'miss'; s.outcomeNote = `stopped ${besideM(s, best).toFixed(1)} m short of or beside ${nm(best.name)}`;
     } else if (rpcBlocked) {
       s.outcome = 'deflect'; if (best && bestD <= 3000) s.targetTank = best.name;
       s.outcomeNote = best && bestD <= 2500 ? `bounced off ${nm(best.name)} (blocked RPC)` : 'blocked/bounced (blocked RPC)';
@@ -266,23 +269,23 @@ export default async function match(id, navCtx) {
     }
     return tel?.cues?.track_hits ?? [];
   })();
-  const impactOn = (target, t, fromX, fromY, shooter, impactZ = null) => {
+  const impactOn = (target, t, fromX, fromY, shooter, impactZ = null, end1 = null) => {
     if (!target || fromX == null || fromY == null) return null;
     const ori = orientAt(target, t); if (!ori) return null;
     const at = pos(target, t); if (!at) return null;
     const relH = impactZ != null && ori.z != null ? +(impactZ / 100 - ori.z).toFixed(2) : null;
-    const { part, panel, zone, rel, abs, plateAngle, usedTurret } = impactPanel(relH, target.tclass, ori.hull, ori.turret, at.x, at.y, fromX, fromY);
+    const { part, panel, zone, rel, abs, plateAngle, usedTurret } = impactPanel(relH, target.tclass, ori.hull, ori.turret, at.x, at.y, fromX, fromY, turretCut(silhouettes?.[target.code], target.tclass));
     const trackHit = trackHits.some(([ct, cn]) => cn === target.name && Math.abs(ct - t) <= 0.45);
     const sOri = shooter ? orientAt(shooter, t) : null;
     const dz = sOri?.z != null && ori.z != null ? +(sOri.z - ori.z).toFixed(1) : null;
     const vert = dz != null && dz >= 6 ? 'from above' : dz != null && dz <= -6 ? 'from below' : null;
     const angleWord = plateAngle >= 32 ? 'steep angle' : plateAngle >= 18 ? 'angled' : 'straight on';
     const label = trackHit ? `Tracks (${zone.toLowerCase()})` : panel;
-    return { part: trackHit ? 'lower' : part, panel: trackHit ? 'Tracks' : panel, zone, label, rel, abs, plateAngle, angleWord, trackHit, relH, usedTurret, dz, vert, exactHull: !!ori.exact };
+    return { part: trackHit ? 'lower' : part, panel: trackHit ? 'Tracks' : panel, zone, label, rel, abs, plateAngle, angleWord, trackHit, relH, spot: end1 && spotOn(end1[0] - at.x, end1[1] - at.y, ori.hull, usedTurret ? ori.turret : null, silhouettes?.[target.code]?.tx ?? 0), usedTurret, dz, vert, exactHull: !!ori.exact };
   };
   for (const s of shots) {
     if ((s.outcome === 'hit' || s.outcome === 'deflect') && s.targetTank) {
-      s.impact = impactOn(PB.get(s.targetTank), s.end, s.x0, s.y0, s.shooter, s.z1 ?? null);
+      s.impact = impactOn(PB.get(s.targetTank), s.end, s.x0, s.y0, s.shooter, s.z1 ?? null, [s.x1, s.y1]);
     }
   }
   // Also tag damage hits with the side struck when hull angle and shooter position are known.
@@ -357,11 +360,11 @@ export default async function match(id, navCtx) {
   const saved = prefs();
   const view = { hidden: new Set(), layer: 'replay', who: 'all', shots: saved.shots ?? true, abilities: saved.abilities ?? true, zones: saved.zones ?? true, spotting: saved.spotting ?? false, spotLines: saved.spotLines ?? true,
     depth: saved.depth ?? false, aimLines: saved.aimLines ?? false, crits: saved.crits ?? true, relief: saved.relief ?? true, trueSize: saved.trueSize ?? false, marks: saved.marks ?? true,
-    actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false,
+    actionCam: saved.actionCam ?? true, replayTips: saved.replayTips ?? false, skipOpening: saved.skipOpening ?? false,
     labels: saved.labels ?? 'tank', speed: saved.speed ?? 2, focus: null, follow: null, you: YOU };   // follow: the player the camera is locked on
   const cam = { z: 1, ox: 0, oy: 0 };
   let pinned = null;  // clicked item popup: { kind, data, wx, wy }
-  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, relief: view.relief, trueSize: view.trueSize, marks: view.marks, actionCam: view.actionCam, replayTips: view.replayTips, labels: view.labels, speed: view.speed });
+  const remember = () => savePrefs({ shots: view.shots, abilities: view.abilities, zones: view.zones, spotting: view.spotting, spotLines: view.spotLines, depth: view.depth, aimLines: view.aimLines, crits: view.crits, relief: view.relief, trueSize: view.trueSize, marks: view.marks, actionCam: view.actionCam, replayTips: view.replayTips, skipOpening: view.skipOpening, labels: view.labels, speed: view.speed });
   const image = m.fit && await loadImage(m.fit.image);
   const canvas = el('canvas', { role: 'img', 'aria-label': 'The match on the map', tabindex: 0 }), time = el('span', { class: 'num clock' });
   const slider = el('input', { type: 'range', min: 0, max: end, step: 0.1, value: 0, 'aria-label': 'Match time' });
@@ -1133,7 +1136,7 @@ export default async function match(id, navCtx) {
     if (!V) rebuild(); if (!V) return;
     aimFollow(now); clampCam();
     const t = now, zv = camView(V);
-    time.textContent = `${clock(t)} / ${clock(end)}`; time.title = matchLeft(t) != null ? `The in-game timer reads ${clock(matchLeft(t))} left` : 'Time into the replay'; slider.value = t; updateSide(t);
+    time.textContent = `${clock(t)} / ${clock(end)}`; time.title = matchLeft(t) != null ? `The in-game timer reads ${clock(matchLeft(t))} left` : 'Time into the replay'; slider.value = t; updateFights(t); updateSide(t);
     updateActionCam(t); updateReplayTip(t); updateHistory(t);
     if (view.layer !== 'replay' && view.layer !== 'iso' && view.layer !== 'history') { const key = `${view.layer}|${view.who}|${view.shots}|${settling(t) ? t.toFixed(2) : Math.floor(t * (view.layer === 'contact' ? 4 : 1))}|${V.w}|${cam.z.toFixed(2)}|${Math.round(cam.ox)}|${Math.round(cam.oy)}`; if (key === heatKey) { if (pinned) positionPopup(zv); return; } heatKey = key; }
     spots = []; const t0 = performance.now(); drawFrame(ctx, zv, t, { hover: true }); collecting = false;
@@ -1218,7 +1221,7 @@ export default async function match(id, navCtx) {
     const imp = shot.impact, outcome = shot.outcome;
     if (!imp) return null;
     const c = shotModel(shot, { width: 190, height: 150 });
-    c.style.flex = 'none'; c.style.width = '190px'; c.title = `${imp.label} (${outcome === 'deflect' ? 'bounced' : 'penetrated'}) against ${penWords(shot)}. Red goes through, amber could, green holds. Drag to turn.`;
+    c.style.flex = 'none'; c.style.width = '190px'; c.title = `${imp.label} (${outcome === 'deflect' ? 'bounced' : 'penetrated'}) against ${penWords(shot)}. Green goes through, yellow is 50-50, red bounces. Drag to turn.`;
     return c;
   };
   const hitZoneSvg = (imp, outcome) => {
@@ -1404,7 +1407,7 @@ export default async function match(id, navCtx) {
   const shotModel = (s, opts) => {
     const imp = s.impact, tank = PB.get(s.targetTank)?.tank ?? null, rad = (imp.rel ?? 0) * Math.PI / 180, pen = s.shooter && catalog ? shellPen(catalog, s.shooter.code ?? s.shooter.tank, s.ammo ?? 'Standard') : {};
     return armorTank3d({ tank, compact: true, numbers: false, showLegend: false, allowFullscreen: false, label: tank ?? 'target', mode: 'plate',
-      hilite: { part: imp.trackHit ? 'lower' : (imp.part || 'hull'), zone: imp.zone, outcome: s.outcome }, shotFrom: [Math.sin(rad), Math.cos(rad), imp.dz != null && s.dist_m ? clamp(imp.dz / s.dist_m, -0.6, 0.8) : 0.04], struckUp: imp.relH,
+      hilite: { part: imp.trackHit ? 'lower' : (imp.part || 'hull'), zone: imp.zone, outcome: s.outcome }, shotFrom: [Math.sin(rad), Math.cos(rad), imp.dz != null && s.dist_m ? clamp(imp.dz / s.dist_m, -0.6, 0.8) : 0.04], struckUp: imp.relH, struckAt: imp.spot,
       yaw: shotCamYaw(imp), pitch: clamp(imp.dz != null ? 18 + imp.dz * 0.9 : 22, 8, 52), pen: pen.pen ?? null, penLabel: pen.penLabel ?? '', ...opts });
   };
   const penWords = s => { const p = s.shooter && catalog ? shellPen(catalog, s.shooter.code ?? s.shooter.tank, s.ammo ?? 'Standard') : {}; return p.pen ? `${p.isHe ? 'HE, ' : ''}${p.pen} mm pen` : (s.ammo ?? 'Standard'); };
@@ -1413,9 +1416,9 @@ export default async function match(id, navCtx) {
   const armorLine = (info, outcome) => {
     if (!info) return null;
     if (info.th <= 0) return 'Struck a part with no armor value';
-    const odd = (info.verdict === 'holds' || info.th >= 255) && outcome === 'hit' ? '. It went through, so it likely found a thinner spot nearby' : info.verdict === 'penetrates' && outcome === 'deflect' ? '. It bounced, so it likely met a steeper or thicker spot nearby' : '';
+    const odd = (info.verdict === 'blocked' || info.th >= 255) && outcome === 'hit' ? '. It went through, so it likely found a thinner spot nearby' : info.verdict === 'penetrates' && outcome === 'deflect' ? '. It bounced, so it likely met a steeper or thicker spot nearby' : '';
     if (info.th >= 255) return `Aimed at a plate nothing goes through${odd}`;
-    const says = ({ holds: 'should hold', marginal: 'could go either way', penetrates: 'should go through' })[info.verdict];
+    const says = ({ blocked: 'red, bounces', '50-50': 'yellow, 50-50', penetrates: 'green, goes through' })[info.verdict];
     return `${info.th} mm plate at ${info.angle}° = ${info.mm} mm${says ? ` · ${says}` : ''}${odd}`;
   };
   // Shells that land on the same tank close together share one card: { target, shots, end, last }.
@@ -1425,7 +1428,7 @@ export default async function match(id, navCtx) {
     const tank = PB.get(b.target)?.tank ?? null, dirs = b.shots.map(s => { const imp = s.impact, rad = (imp.rel ?? 0) * Math.PI / 180; return { imp, x: Math.sin(rad), y: Math.cos(rad), s }; });
     const mean = Math.atan2(dirs.reduce((q, d) => q + d.x, 0), dirs.reduce((q, d) => q + d.y, 0) || 1e-6) * 180 / Math.PI;   // seen from the side most of them came from
     return armorTank3d({ tank, compact: true, numbers: false, showLegend: false, allowFullscreen: false, label: tank ?? 'target', mode: 'plate', yaw: shotCamYaw({ rel: mean }), pitch: 34,
-      volley: dirs.map(({ imp, x, y, s }) => ({ hilite: { part: imp.trackHit ? 'lower' : (imp.part || 'hull'), zone: imp.zone, outcome: s.outcome }, shotFrom: [x, y, imp.dz != null && s.dist_m ? clamp(imp.dz / s.dist_m, -0.6, 0.8) : 0.04], struckUp: imp.relH })), ...opts });
+      volley: dirs.map(({ imp, x, y, s }) => ({ hilite: { part: imp.trackHit ? 'lower' : (imp.part || 'hull'), zone: imp.zone, outcome: s.outcome }, shotFrom: [x, y, imp.dz != null && s.dist_m ? clamp(imp.dz / s.dist_m, -0.6, 0.8) : 0.04], struckUp: imp.relH, struckAt: imp.spot })), ...opts });
   };
   const burstTracer = (b, t) => b.shots.length === 1 ? tracerAt(b.shots[0], t) : { volley: b.shots.map(s => t < s.end - 0.18 ? null : tracerAt(s, t).progress) };
   const tracerKey = q => q.volley ? q.volley.map(p => p ?? -1).join() : String(q.progress);
@@ -1633,9 +1636,25 @@ export default async function match(id, navCtx) {
   };
   play.addEventListener('click', () => {
     if (raf) return stop(); if (now >= end) now = 0;
+    if (view.skipOpening && now < 0.5 && opening) now = opening;
     play.textContent = 'Pause'; play.setAttribute('aria-pressed', 'true'); lastFrame = performance.now(); raf = requestAnimationFrame(tick);
   });
   slider.addEventListener('input', () => seek(+slider.value));
+  // ---------- Fights on the timeline ----------
+  const opening = openingEnds([...shots.map(s => s.t), ...r.hits.map(h => h.t), ...r.fights.map(f => f.start)]);
+  const skipBtn = el('button', { class: 'act ghost small mv-skip', type: 'button', hidden: !opening, title: opening ? `Nothing happens before ${clock(opening)}. To always skip it, turn on "Skip the opening" under Layers.` : '', onclick: () => seek(opening) }, 'Skip opening');
+  const lanes = fightLanes(r.fights.map(f => ({ ...f, end: Math.min(f.end, end) }))), lasts = f => f.end - f.start >= 60 ? clock(f.end - f.start) : `${Math.round(f.end - f.start)} s`, laneCount = Math.max(1, ...lanes.map(f => f.lane + 1));
+  const ahead = f => f.killed > f.lost ? 'good' : f.lost > f.killed ? 'bad' : 'even';
+  const fightWords = f => `${f.square ? `${f.square} · ` : ''}${clock(f.start)}–${clock(f.end)} (${lasts(f)}) · killed ${f.killed}, lost ${f.lost}`;
+  const fightBar = el('div', { class: 'mv-fight-bar', style: `--lanes:${laneCount}`, hidden: !lanes.length }, lanes.map(f => el('button', { type: 'button', class: `mv-fight ${ahead(f)}`, style: `left:${(f.start / end * 100).toFixed(2)}%;width:${((f.end - f.start) / end * 100).toFixed(2)}%;--lane:${f.lane}`,
+    title: `Fight ${f.n} · ${fightWords(f)}`, 'aria-label': `Go to fight ${f.n}, ${fightWords(f)}`, onclick: () => seek(Math.max(0, f.start - 2)) })));
+  const fightLine = el('p', { class: 'mv-fight-line', hidden: !lanes.length }); let fightShown = null;
+  const updateFights = t => {
+    skipBtn.hidden = !opening || t >= opening - 1; if (!lanes.length) return;
+    const on = lanes.filter(f => t >= f.start && t <= f.end), next = lanes.find(f => f.start > t), key = `${on.map(f => f.n)}|${on.length ? '' : next?.n}`; if (key === fightShown) return; fightShown = key;
+    fightLine.textContent = on.length ? on.map(f => `Fight ${f.n} of ${lanes.length} · ${fightWords(f)}`).join('  |  ') : next ? `Next: fight ${next.n} of ${lanes.length} at ${clock(next.start)}, ${lasts(next)} long` : 'No more fights';
+    fightLine.title = fightLine.textContent; fightLine.classList.toggle('is-on', on.length > 0); [...fightBar.children].forEach((b, i) => b.classList.toggle('is-on', on.includes(lanes[i])));
+  };
   canvas.addEventListener('keydown', e => {
     if (e.key === ' ') { e.preventDefault(); play.click(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); seek(now + 5); }
@@ -1680,18 +1699,19 @@ export default async function match(id, navCtx) {
   const layersWrap = el('div', { class: 'mv-layers' }, layersBtn, layersPop);
   const opt = (key, text, help, onTurn) => el('label', { class: 'mv-opt' }, el('input', { type: 'checkbox', checked: view[key], onchange: e => { view[key] = e.target.checked; remember(); heatKey = null; onTurn?.(); render(); keys.replaceChildren(keyFor()); } }), el('span', {}, el('b', {}, text), el('small', {}, help)));
   const labelPick = () => el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Labels'), segmented('Labels', [['tank', 'Tank'], ['player', 'Name'], ['none', 'None']], view.labels, v => { set('labels')(v); fillLayers(); }, { small: true }));
+  const skipOpt = () => opening ? opt('skipOpening', 'Skip the opening', `Play starts at ${clock(opening)}, just before the first shot`) : null;
   const fillLayers = () => {
     const l = view.layer, kids = [];
     if (l === 'replay') kids.push(opt('shots', 'Shots and hits', 'Shell paths: red hit, amber bounced, grey missed'), opt('abilities', 'Abilities', 'Bubbles, smoke, bushes, mines, missiles, and each tank\'s ability'),
       critList.length ? opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones'),
       elev?.points?.length ? opt('depth', 'Depth map', 'Ground height from where tanks drove: blue low, amber high') : null,
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
-      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), labelPick());
+      spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), skipOpt(), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
       opt('relief', 'Rocks and buildings', 'Found from the map picture; how tall they are is a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
-      labelPick());
+      skipOpt(), labelPick());
     else if (l === 'damage') kids.push(el('div', { class: 'mv-opt-row' }, el('span', { class: 'mv-opt-lbl' }, 'Whose damage'), segmented('Whose damage', whose, view.who, v => { set('who')(v); fillLayers(); }, { small: true })), opt('shots', 'Lines to the shooter', 'Solid lines are killing blows the replay names exactly'));
     layersPop.replaceChildren(...kids.filter(Boolean));
   };
@@ -1967,7 +1987,7 @@ export default async function match(id, navCtx) {
     controls,
     el('div', { class: 'mv-body' },
       el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup, actionCamEl, tipToastEl, followChip),
-        el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, slider, momentBar), time)), histBox),
+        el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, fightBar, slider, momentBar), time), el('div', { class: 'mv-fight-row', hidden: !lanes.length && !opening }, fightLine, skipBtn)), histBox),
       sidebar),
     el('div', { class: 'mv-foot' }, keys, help));
 
@@ -2473,9 +2493,9 @@ function verticalCard(P, hits, elev, me, orientAt, jump) {
 function armorCard(shots, me, P, catalog) {
   if (!shots.some(s => s.impact)) return card({ eyebrow: 'Armor', title: 'Where shots landed', cls: 'mv-wide' }, el('p', { class: 'few' }, 'No shells with a placed impact in this match.'));
   return card({ eyebrow: 'Armor · real GLB plates', title: 'Where shots landed', cls: 'mv-wide',
-    summary: 'The real armor model of the tank that was shot, shaded by plate thickness (mm) or vs. shooter penetration (HE = 50 mm). Click any shot in the list to inspect its exact incoming angle.' }, matchArmor3d(shots, me, P, catalog));
+    summary: 'The real armor model of the tank that was shot, shaded by plate thickness (mm) or vs. shooter penetration (HE = 45 mm). Click any shot in the list to inspect its exact incoming angle.' }, matchArmor3d(shots, me, P, catalog));
 }
-// 3D armor model for this match: true mm colors by default, shell penetration check (HE = 50 mm), and clickable shot inspector.
+// 3D armor model for this match: true mm colors by default, shell penetration check (HE = 45 mm), and clickable shot inspector.
 function matchArmor3d(shots, me, P, catalog) {
   const byName = new Map(P.map(p => [p.name, p]));
   const tankOf = name => byName.get(name)?.tank ?? null;
@@ -2514,7 +2534,7 @@ function matchArmor3d(shots, me, P, catalog) {
       yaw: selImp ? (180 + (selImp.rel ?? 0) + ((selImp.rel ?? 0) >= 0 ? -20 : 20)) : 145,
       pitch: selImp ? clamp(18 + (selImp.dz ?? 0) * 0.9, 8, 52) : 24,
       pen: penInfo.pen ?? null, penLabel: penInfo.penLabel ?? '',
-      shotFrom: selImp ? [Math.sin(selRelRad), Math.cos(selRelRad), selImp.dz != null && selectedShot.dist_m ? clamp(selImp.dz / selectedShot.dist_m, -0.6, 0.8) : 0.04] : null, struckUp: selImp?.relH ?? null,
+      shotFrom: selImp ? [Math.sin(selRelRad), Math.cos(selRelRad), selImp.dz != null && selectedShot.dist_m ? clamp(selImp.dz / selectedShot.dist_m, -0.6, 0.8) : 0.04] : null, struckUp: selImp?.relH ?? null, struckAt: selImp?.spot ?? null,
       tracer: selImp ? { outcome: selectedShot.outcome, progress: 1 } : null,
     }) : null;
     const shotRows = mine.slice().sort((a, b) => a.end - b.end);
@@ -2528,7 +2548,7 @@ function matchArmor3d(shots, me, P, catalog) {
             el('option', { value: '' }, 'Check pen: off'),
             shooterChoices.map(([code, t]) => el('option', { value: code, selected: code === shooterCode }, `${t.name} · ${t.stats.ShellPenetration} mm`))),
           shooterCode ? el('select', { 'aria-label': 'Shell', onchange: e => { shellName = e.target.value; draw(); } },
-            shellChoices.map(n => el('option', { value: n, selected: n === shellName }, /high\s*explosive/i.test(n) ? `${n} (50 mm pen)` : n))) : null) : null),
+            shellChoices.map(n => el('option', { value: n, selected: n === shellName }, /high\s*explosive/i.test(n) ? `${n} (45 mm pen)` : n))) : null) : null),
       mine.length ? el('div', { class: 'mv-armor-grid' },
         el('div', { class: 'mv-armor3d' },
           viewer3d,

@@ -12,13 +12,14 @@ import threading
 from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta
 
-from . import gamedata, tanks
+from . import armormodel, gamedata, tanks
 from .store import REAL_MATCH
 
 GAP = 3.0            # seconds between track/orientation points before treating as a gap
 HIT_3D_CM = 1800.0   # 18 m sphere for matching a shell end point to a damage hit
 HIT_2D_CM = 1500.0   # legacy 2D distance threshold when z is unavailable
 HP_DROP_3D_CM = 2000.0
+BESIDE_M = 1.0   # a shell nothing says was blocked and that ended further than this outside the tank missed it
 DEFLECT_3D_CM = 1500.0
 BLOCKED_NEAR_CM = 3000.0
 NEAR_ALLY_M = 120.0  # matches insights.NEAR_M / review.NEAR_ALLY
@@ -54,7 +55,26 @@ def _tank_class(tank_name):
     return "Medium"
 
 
-def classify_panel(rel_h_m, tank_class, hull_deg, turret_deg, tx, ty, fx, fy, module_cue=None):
+def turret_cut(tank):
+    """How far above a tank's origin its turret starts (m): the top of its own hull, where the model says so.
+    A little over it named the right part most often on recorded shells. Never above the turret itself."""
+    s = armormodel.silhouettes().get(armormodel._resolve(tank)) or {}
+    by_class = TURRET_CUT.get(_tank_class(tank), 2.1)
+    return s["H"] + 0.15 if s.get("H") and s["H"] + 0.15 < (s.get("th") or 0) else by_class
+
+
+def off_tank_m(tank, hull_deg, tx, ty, tz, x, y, z):
+    """How far outside a tank's box a point is (m), all else in cm. None when its shape or a height isn't known."""
+    s = armormodel.silhouettes().get(armormodel._resolve(tank))
+    if not s or None in (hull_deg, tz, z):
+        return None
+    h, dx, dy = math.radians(hull_deg), (x - tx) / 100, (y - ty) / 100
+    ahead, side, up = dx * math.cos(h) + dy * math.sin(h), abs(dy * math.cos(h) - dx * math.sin(h)), (z - tz) / 100
+    top = max(s.get("th") or 0, s.get("H") or 0)
+    return math.hypot(max(s["L0"] - ahead, 0, ahead - s["L1"]), max(side - s["W"], 0), max(-up, 0, up - top))
+
+
+def classify_panel(rel_h_m, tank_class, hull_deg, turret_deg, tx, ty, fx, fy, module_cue=None, cut=None):
     """Estimate the armor panel struck: (part_key, panel_label, zone, plate_angle, angle_band, exact_panel, used_turret_yaw).
     Uses turret yaw for turret hits and hull yaw for hull/lower hits. Returns part=None when 3D height
     is unavailable (older v12 replays), never guessing turret vs. hull."""
@@ -64,7 +84,7 @@ def classify_panel(rel_h_m, tank_class, hull_deg, turret_deg, tx, ty, fx, fy, mo
         part, exact_label = MODULE_CUE_MAP[module_cue]
         exact_panel = True
     elif rel_h_m is not None:
-        cut = TURRET_CUT.get(tank_class, 2.1)
+        cut = cut or TURRET_CUT.get(tank_class, 2.1)
         if rel_h_m < LOWER_CUT:
             part = "lower"
         elif rel_h_m < cut:
@@ -316,7 +336,7 @@ def classify_match(match):
         tz = oz[1] * 100.0 if (oz and oz[1] is not None) else None
         best = None
         for idx, sh in enumerate(shots):
-            if idx in used_shots or not sh["by"]:
+            if idx in used_shots or not sh["by"] or sh["blocked_exact"]:   # a blocked shell did no damage
                 continue
             sp = pmap.get(sh["by"])
             if not sp or sp.get("team") == vp.get("team"):
@@ -343,7 +363,7 @@ def classify_match(match):
         if sh["outcome"] == "hit":
             continue
         shooter_team = pmap.get(sh["by"], {}).get("team") if sh["by"] else None
-        best_foe = best_d = best_3d = best_dz = None
+        best_foe = best_d = best_3d = best_dz = off = None
         for p in players:
             if deaths.get(p["name"], math.inf) < sh["end"] - 0.2:
                 continue
@@ -357,6 +377,7 @@ def classify_match(match):
             if best_d is None or d < best_d:
                 best_d, best_foe, best_3d = d, p["name"], is_3d
                 best_dz = round((sh["z1"] - tz) / 100.0, 1) if (sh["z1"] is not None and tz is not None) else None
+                off = off_tank_m(p.get("tank"), oz[0] if oz else None, tx, ty, tz, sh["x1"], sh["y1"], sh["z1"])
         if best_d is not None:
             sh["nearest_m"] = round(best_d / 100.0, 1)
             sh["used_3d"] = bool(best_3d)
@@ -375,6 +396,8 @@ def classify_match(match):
         elif best_foe and best_d <= hit_lim and hp_dropped(best_foe, sh["end"]):
             sh["outcome"] = "hit"
             sh["target"] = best_foe
+        elif off is not None and off > BESIDE_M:
+            sh["outcome"] = "miss"   # it stopped beside the tank, on the ground or a wall
         elif blocked_rpc:
             sh["outcome"] = "deflect"
             if best_foe and best_d <= BLOCKED_NEAR_CM:
@@ -398,7 +421,8 @@ def classify_match(match):
                 mod = next((tag for ct, tag in module_cues.get(sh["target"], ()) if abs(ct - sh["end"]) <= 0.45), None)
                 tclass = _tank_class((pmap.get(sh["target"]) or {}).get("tank"))
                 part, panel, zone, plate, aband, exact_p, used_tur = classify_panel(
-                    rel_h, tclass, hull_deg, turret_deg, tx, ty, sh["x0"], sh["y0"], module_cue=mod
+                    rel_h, tclass, hull_deg, turret_deg, tx, ty, sh["x0"], sh["y0"], module_cue=mod,
+                    cut=turret_cut((pmap.get(sh["target"]) or {}).get("tank")),
                 )
                 sh["part"], sh["panel"], sh["zone"] = part, panel, zone
                 sh["plate_angle"], sh["angle_band"] = plate, aband

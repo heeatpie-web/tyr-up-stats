@@ -117,7 +117,7 @@ function tankSvg(entry, mode, who) {
   return g;
 }
 
-// Which plates hold against a shooter's shell: armour is in mm, HE is fixed at 50 mm pen.
+// Which plates hold against a shooter's shell: armour is in mm, HE is fixed at 45 mm pen.
 function penOf() {
   if (!CAT || !sel.shooter) return {};
   return shellPen(CAT, sel.shooter, sel.shell);
@@ -129,7 +129,7 @@ function penPick(redraw) {
   return el('span', { class: 'armor-pen' },
     el('select', { 'aria-label': 'Shooter tank', onchange: e => { sel.shooter = e.target.value; redraw(); } }, el('option', { value: '' }, 'Check against: no shooter'),
       tanks.map(([code, t]) => el('option', { value: code, selected: code === sel.shooter }, `${t.name} · ${t.stats.ShellPenetration} mm`))),
-    sel.shooter ? el('select', { 'aria-label': 'Shell', onchange: e => { sel.shell = e.target.value; redraw(); } }, shells.map(n => el('option', { value: n, selected: n === sel.shell }, /high\s*explosive/i.test(n) ? `${n} (50 mm pen)` : n))) : null);
+    sel.shooter ? el('select', { 'aria-label': 'Shell', onchange: e => { sel.shell = e.target.value; redraw(); } }, shells.map(n => el('option', { value: n, selected: n === sel.shell }, /high\s*explosive/i.test(n) ? `${n} (45 mm pen)` : n))) : null);
 }
 
 // ---- Impact map card ------------------------------------------------------------------------
@@ -166,6 +166,8 @@ function mapCard(data, redraw) {
       el('div', { class: 'armor-figure' }, sel.model === '3d' ? armorTank3d({ tank: sel.tank, ...penOf(), cells: entry.cells, mode: sel.shade, label: sel.tank, width: 460, height: 350 }) : tankSvg(entry, sel.shade === 'plate' ? 'imp' : sel.shade, sel.tank),
         sel.model === '3d' && sel.shade === 'plate' && !sel.shooter
           ? el('div', { class: 'armor-key' }, el('span', {}, 'Thin', el('i', { class: 'armor-ramp' }), 'Thick (mm)'), el('span', { class: 'dim' }, 'Hover any plate for exact mm · purple = impervious'))
+          : sel.model === '3d' && sel.shade === 'plate'
+          ? el('div', { class: 'armor-key' }, el('span', { class: 'dim' }, 'Green goes through · yellow is 50-50 · red bounces · purple = impervious. Slanted plates count as thicker.'))
           : el('div', { class: 'armor-key' }, el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 14%, var(--surface))` }), 'few'),
             el('span', {}, el('i', { style: `background: color-mix(in srgb, var(${SHADE_VAR[sel.shade]}) 84%, var(--surface))` }), 'most'),
             el('span', { class: 'dim' }, sel.shade === 'imp' ? 'Number = shells in that zone' : `Number = ${sel.shade === 'hit' ? 'penetrations' : 'bounces'}`))),

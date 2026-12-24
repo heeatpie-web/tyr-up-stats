@@ -1,11 +1,13 @@
 // 3D armor model on a canvas (no dependencies). Draws the tank's real armor mesh from GameData
-// (via /api/armor-model) with true plating thickness colors, penetration checking (including HE = 50 mm),
+// (via /api/armor-model) with true plating thickness colors, penetration checking (including HE = 45 mm),
 // hover tooltips, mouse-wheel zoom, and an animated incoming-shell tracer for the match Action Cam.
 // The graphics card draws the model once per view; the tracer is drawn over that picture, so an animation never redraws it.
 
 import { get } from './core.js';
 import { renderer } from './gl3d.js';
+import { effectiveMm, penRgb, penVerdict } from './penrule.js';
 import { facesOpen, sightFrom } from './armorsight.js';
+export { shellPen } from './penrule.js';
 
 const models = new Map();   // tank -> Promise of the prepared mesh, or null
 const ZONES = ['Front', 'Right side', 'Rear', 'Left side'];
@@ -13,28 +15,6 @@ const PARTS = ['hull', 'turret', 'lower'];
 const PART_LABEL = { hull: 'Hull', turret: 'Turret', lower: 'Tracks / lower' };
 const SCALE = { Light: 0.88, Medium: 1, Heavy: 1.12 };
 const OUT = { hit: '#f87171', deflect: '#fbbf24' };
-
-// Fixed penetration overrides: High Explosive (HE) is 50 mm regardless of the tank's AP stat.
-export const HE_PEN_MM = 50;
-export function isHeShell(name) {
-  return /\bhigh[\s_-]?explosive\b|^he$/i.test(String(name ?? '').trim());
-}
-export function shellPen(catalog, shooterCodeOrName, shellName = 'Standard') {
-  if (!catalog?.tanks) return {};
-  const entries = Object.entries(catalog.tanks);
-  const found = catalog.tanks[shooterCodeOrName]
-    ? [shooterCodeOrName, catalog.tanks[shooterCodeOrName]]
-    : entries.find(([, t]) => (t.name ?? '').toLowerCase() === String(shooterCodeOrName ?? '').toLowerCase());
-  const tankName = found?.[1]?.name ?? shooterCodeOrName ?? 'Shell';
-  if (isHeShell(shellName)) {
-    return { pen: HE_PEN_MM, penLabel: `${tankName} HE`, isHe: true };
-  }
-  const base = found?.[1]?.stats?.ShellPenetration;
-  if (!base) return {};
-  const shell = Object.values(catalog.ammo ?? {}).find(a => a.name === shellName || a.tag?.endsWith(`.${shellName}`));
-  const mod = shell?.modifiers?.penetration ?? 1;
-  return { pen: Math.round(base * mod), penLabel: `${tankName} ${shell?.name ?? shellName}`, isHe: false };
-}
 
 // Crisp armor plating color ramp (matches classic tank armor inspectors):
 // 0 / spaced -> slate, thin -> cyan/teal, light -> green, medium -> yellow, heavy -> orange, max -> red, 255 -> violet.
@@ -61,21 +41,6 @@ export function plateRgb(th, maxT, absorb = 0) {
     }
   }
   return stops[stops.length - 1][1];
-}
-
-// How much armor a shell meets: a plate struck at a slant is thicker along the shell's path. `cos` is the cosine of the angle
-// between the shell and the plate's normal. The game's own ricochet rules aren't in its data, so this is plain geometry.
-export const effectiveMm = (th, cos) => th >= 255 || th <= 0 ? th : Math.round(th / Math.max(0.17, Math.abs(cos)));
-export const penVerdict = (mm, pen) => mm >= 255 ? 'impervious' : mm >= pen * 1.12 ? 'holds' : mm >= pen * 0.88 ? 'marginal' : 'penetrates';
-
-// Color a plate against an incoming shell's penetration (mm).
-function penRgb(th, pen, absorb = 0) {
-  if (th === 255) return [139, 92, 246];      // impervious
-  if (th <= 0) return [64, 76, 92];
-  if (absorb === 1) return [71, 85, 105];     // spaced armor
-  if (th >= pen * 1.12) return [34, 197, 94]; // green: holds reliably
-  if (th >= pen * 0.88) return [245, 158, 11];// amber: marginal (angle decides)
-  return [239, 68, 68];                       // red: penetrates
 }
 
 // Generic box fallback (used only if a tank mesh fails to load).
@@ -202,17 +167,17 @@ export function firstPlate(M, from, aim, part = null) {
  * armorTank3d({ tank, cells, dots, mode, tankClass, width, height, label, hilite, numbers, pen, penLabel, yaw, pitch, zoom, tracer, interactive, compact })
  *  mode: 'plate' (true mm colors) | 'imp' | 'hit' | 'bounce' (shade plates by shell counts)
  *    'crit' (the parts that can be knocked out, each in its own colour)
- *  pen: optional shell penetration in mm (overrides plate shading to red/amber/green pen check)
+ *  pen: optional shell penetration in mm (overrides plate shading to the green/yellow/red pen check)
  *  shotFrom: optional [right, forward, up] toward the shooter: with `pen`, plates are checked at the angle that shell meets them,
  *    plates it can't reach are grey, and the plate it struck is marked
- *  volley: several shells on this tank at once, [{ hilite, shotFrom, struckUp }, ...], drawn numbered; tracer is then { volley: [progress or null, ...] }
+ *  volley: several shells on this tank at once, [{ hilite, shotFrom, struckUp, struckAt }, ...], drawn numbered; tracer is then { volley: [progress or null, ...] }
  *  tracer: optional { fromX, fromY, fromZ, outcome, progress } unit vector in local tank coords (X right, Y fwd, Z up)
  */
 export function armorTank3d({
   tank = null, cells = [], dots = [], mode = 'plate', tankClass = 'Medium',
   width = 380, height = 300, label = 'tank', hilite = null, numbers = true,
   pen = null, penLabel = '', yaw = 145, pitch = 24, zoom = 1,
-  shotFrom = null, struckUp = null, tracer = null, volley = null, compact = false, showLegend = true, allowFullscreen = true,
+  shotFrom = null, struckUp = null, struckAt = null, tracer = null, volley = null, compact = false, showLegend = true, allowFullscreen = true,
 } = {}) {
   const canvas = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -282,16 +247,16 @@ export function armorTank3d({
   // The plate the shell struck: aimed at the height it hit when the replay has it, else the middle of that part.
   let struck = null, all = [];
   const findStruck = () => {
-    all = mesh && volley ? volley.map(v => ({ ...v, struck: strike(v.hilite, v.shotFrom, v.struckUp) })) : [];
-    struck = volley ? null : strike(hilite, shotFrom, struckUp);
+    all = mesh && volley ? volley.map(v => ({ ...v, struck: strike(v.hilite, v.shotFrom, v.struckUp, v.struckAt) })) : [];
+    struck = volley ? null : strike(hilite, shotFrom, struckUp, struckAt);
   };
-  const strike = (hilite, shotFrom, struckUp) => {
+  const strike = (hilite, shotFrom, struckUp, struckAt) => {
     let struck = null; const M = mesh; if (!M || !hilite) return null;
     const part = PARTS.indexOf(hilite.part), ids = M.groups.get(`${hilite.part}|${hilite.zone}`) ?? [];
     const mean = k => ids.reduce((a, t) => a + M.C[t * 3 + k], 0) / ids.length;
     if (shotFrom) {
       const up = struckUp != null ? clamp(struckUp, M.lo[2] + 0.2, M.hi[2] - 0.15) : ids.length ? mean(2) : M.mid[2];
-      const aims = [[M.mid[0], M.mid[1], up], ids.length ? [mean(0), mean(1), mean(2)] : null, [M.mid[0], M.mid[1], M.mid[2]]].filter(Boolean);
+      const aims = [struckAt && struckUp != null ? [clamp(struckAt[0], M.lo[0] + 0.05, M.hi[0] - 0.05), clamp(struckAt[1], M.lo[1] + 0.05, M.hi[1] - 0.05), up] : null, [M.mid[0], M.mid[1], up], ids.length ? [mean(0), mean(1), mean(2)] : null, [M.mid[0], M.mid[1], M.mid[2]]].filter(Boolean);
       for (const p of [part, null]) for (const aim of aims) { struck ??= firstPlate(M, shotFrom, aim, p); }
     }
     if (!struck && ids.length) { const t = ids.reduce((a, q) => M.C[q * 3] ** 2 + M.C[q * 3 + 1] ** 2 > M.C[a * 3] ** 2 + M.C[a * 3 + 1] ** 2 ? q : a, ids[0]); struck = { t, at: [M.C[t * 3], M.C[t * 3 + 1], M.C[t * 3 + 2]], cos: 1 }; }
@@ -450,9 +415,9 @@ export function armorTank3d({
     // Legend bar matching the active shading mode.
     const barW = 128, bx = width - barW - 10, by = height - 20; g.font = '600 10px system-ui, sans-serif';
     if (pencheck) {
-      [['rgb(239,68,68)', 0, 0.34], ['rgb(245,158,11)', 0.34, 0.32], ['rgb(34,197,94)', 0.66, 0.34]].forEach(([c, a, w]) => { g.fillStyle = c; g.fillRect(bx + barW * a, by, barW * w, 7); });
-      g.fillStyle = ink; g.globalAlpha = 0.85; g.textAlign = 'left'; g.fillText(`Pen <${Math.round(pen * 0.88)}`, bx, by - 4);
-      g.textAlign = 'right'; g.fillText(`Holds ≥${Math.round(pen * 1.12)} mm`, bx + barW, by - 4);
+      [['rgb(52,199,89)', 0, 0.34], ['rgb(250,204,21)', 0.34, 0.32], ['rgb(220,58,58)', 0.66, 0.34]].forEach(([c, a, w]) => { g.fillStyle = c; g.fillRect(bx + barW * a, by, barW * w, 7); });
+      g.fillStyle = ink; g.globalAlpha = 0.85; g.textAlign = 'left'; g.fillText('Pens', bx, by - 4);
+      g.textAlign = 'center'; g.fillText('50-50', bx + barW / 2, by - 4); g.textAlign = 'right'; g.fillText('Bounces', bx + barW, by - 4);
       g.textAlign = 'left'; g.fillText(`vs ${penLabel} (${pen} mm pen)${shotFrom ? ', at the angle it came in' : ', hit straight on'}`, 8, height - 22); g.globalAlpha = 1;
     } else {
       const lg = g.createLinearGradient(bx, 0, bx + barW, 0); for (const f of [0, 0.22, 0.42, 0.62, 0.82, 1]) lg.addColorStop(f, `rgb(${plateRgb(f * 100 || 0.01, 100).map(Math.round)})`);

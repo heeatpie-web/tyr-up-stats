@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 
-from tyr_tracker import coaching, detail, narrative, shots, store
+from tyr_tracker import armormodel, coaching, detail, narrative, shots, store
 
 
 class FakeDecoder3D:
@@ -41,7 +41,7 @@ class Flights(unittest.TestCase):
         state = SimpleNamespace(event_rpcs={detail.CUE_RPCS[0]: [cue(10.0, 1), cue(20.0, 2)]}, raw_prop_samples={("BP_Vtol_C", "ReplicatedMovement"): rows})
         with mock.patch.object(detail, "_cue_tag", lambda dec, payload, bits, table: table[payload]):
             out = detail.collect_flights(FakeDecoder3D, state, tags, {}, {5: "Me"})["Me"]
-        self.assertEqual((out[0][0], out[-1][0] <= 24.0, out[-1][0] >= 23.7), (9.5, True, True))
+        self.assertEqual((out[0][0], out[-1][0] <= 32.0, out[-1][0] >= 31.7), (9.5, True, True))
         self.assertLessEqual(max(b[0] - a[0] for a, b in zip(out, out[1:])), 0.31)
         self.assertEqual(out[0][1:], [95, -95, 300, 270.0, -10.0, -179.0])
 
@@ -135,6 +135,33 @@ class HolisticShotAnalytics(unittest.TestCase):
         self.assertEqual(classified[1]["panel"], "Tracks / lower hull")
         self.assertTrue(classified[1]["spotted_firing"])
         self.assertTrue(classified[1]["ally_near"])
+
+    def _one(self, x1, z1=600, blocked=False, blocked_events=(), hits=(), health=None, y1=0):
+        m = self._match()
+        m["telemetry"]["shots"] = [{"t": 45.0, "end": 45.2, "x0": 0, "y0": 0, "z0": 1500, "x1": x1, "y1": y1, "z1": z1,
+                                    "ammo": "Standard", "by": "Me", "exact": True, "blocked": blocked}]
+        m["telemetry"]["blocked_events"], m["review"]["hits"] = list(blocked_events), list(hits)
+        if health:
+            m["players"][2]["health"] = health
+        return shots.classify_match(m)[0]
+
+    def test_a_shell_that_stops_beside_a_tank_is_a_miss_not_a_bounce(self):
+        front = 10000 - 100 * armormodel.silhouettes()["Stealth"]["L1"]   # Foe faces the shooter
+        self.assertEqual(self._one(front - 150)["outcome"], "miss")
+        self.assertEqual(self._one(front - 50)["outcome"], "deflect")
+        self.assertEqual(self._one(front - 150, blocked_events=[45.2])["outcome"], "miss", "somebody else's bounce at the same moment")
+        self.assertEqual(self._one(front - 150, blocked=True)["outcome"], "deflect", "the game said this shell was blocked")
+
+    def test_a_blocked_shell_does_not_take_the_credit_for_another_ones_damage(self):
+        hit = {"victim": "Foe", "t": 45.2, "amount": 300, "source": "Me"}
+        shot = self._one(9800, blocked=True, hits=[hit], health=[[0, 1000], [45.2, 700]])
+        self.assertEqual((shot["outcome"], shot["damage"]), ("deflect", 0))
+
+    def test_the_turret_starts_at_each_tanks_own_hull_top(self):
+        self.assertEqual(shots.turret_cut("Slow"), shots.turret_cut("Helio"))
+        self.assertAlmostEqual(shots.turret_cut("Helio"), 2.02, places=2)   # its hull is 1.87 m high; other heavies are taller
+        self.assertEqual(shots.classify_panel(2.2, "Heavy", 0, 0, 0, 0, 0, 1000, cut=shots.turret_cut("Helio"))[0], "turret")
+        self.assertEqual(shots.turret_cut(None), 2.1)
 
     def test_classify_panel_separates_turret_hull_and_tracks_with_turret_yaw(self):
         # Tank facing east (hull=0), turret turned south (turret=90). Shooter is due south (0, 1000).

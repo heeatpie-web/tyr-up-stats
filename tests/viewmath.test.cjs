@@ -1,7 +1,7 @@
 // Checks the replay viewer's pure maths: which side of a tank a shell struck (world +Y is south).
 const assert = require('assert'), path = require('path'), { pathToFileURL } = require('url');
 (async () => {
-  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, flightHeight, flightShare, fillGaps, turnedBy, flightRows, stands, wallLevels, deployForm, turretJoint } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
+  const { impactZone, impactPanel, depthColor, depthRaster, layoutLabels, abilityWindows, windowAt, groupCamera, shotQueue, curveAt, flightsOf, flightNow, flightForm, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightShare, fillGaps, turnedBy, flightRows, stands, wallLevels, deployForm, turretJoint } = await import(pathToFileURL(path.join(__dirname, '..', 'tyr_tracker', 'web', 'viewmath.js')).href);
   // A tank at the origin facing east (hull 0). Screen up is north, which is -Y.
   const at = (hull, fx, fy) => impactZone(hull, 0, 0, fx, fy);
   assert.equal(at(0, 0, -1000).zone, 'Left side', 'shooter to the north of an east-facing tank hits its left');
@@ -119,5 +119,17 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   // A turret turns about its own joint, given the way the renderer's vertices are: forward, right, up. Swapped, Helio's swung around in a circle.
   assert.deepEqual([turretJoint({ pivot: [-2.12, 0, 1.87] }, {}), turretJoint({}, { tx: 0.3, H: 2 })], [[-2.12, 0, 1.87], [0.3, 0, 2]]);
   // A plane over a building did not drive there, so it must not cut a slot through it.
+  // How far outside a tank's box a shell ended, in metres (hull facing north-east etc. is turned back first). No height or shape: unknown.
+  const box = { L0: -4, L1: 3, W: 2, H: 1.8, th: 3, tx: -1 };
+  assert.deepEqual([[300, 0, 100], [450, 0, 100], [0, 350, 100], [0, 0, 500], [-400, 200, 0]].map(([x, y, z]) => +offTankM(box, 0, 0, 0, 0, x, y, z).toFixed(2)), [0, 1.5, 1.5, 2, 0]);
+  assert.equal(+offTankM(box, 90, 0, 0, 0, 0, 450, 100).toFixed(2), 1.5, 'turned with the hull'); assert.deepEqual([offTankM(null, 0, 0, 0, 0, 1, 1, 1), offTankM(box, 0, 0, 0, null, 1, 1, 1)], [null, null]);
+  // Where on the tank it struck: [right, forward] in metres. A turret is turned back about its own joint.
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6); assert.ok(near(spotOn(200, 100, 0), [1, 2])); assert.ok(near(spotOn(-100, 200, 0, 90, -1), [0, 1]));
+  assert.deepEqual([turretCut({ H: 1.87, th: 3.04 }, 'Heavy'), turretCut({ H: 2.82, th: 2.35 }, 'Heavy'), turretCut(null, 'Light')].map(v => +v.toFixed(2)), [2.02, 2.4, 1.8]);
+  assert.equal(impactPanel(2.2, 'Heavy', 0, 0, 0, 0, 0, 1000, 2.02).part, 'turret');
+  // Fights on the timeline: ones that overlap get a line each.
+  assert.deepEqual(fightLanes([{ start: 50, end: 60 }, { start: 10, end: 30 }, { start: 20, end: 40 }, { start: 30, end: 35 }]).map(f => [f.start, f.lane, f.n]), [[10, 0, 1], [20, 1, 2], [30, 0, 3], [50, 0, 4]]);
+  // The opening ends a little before the first thing that happens; a match that starts fast has none.
+  assert.equal(openingEnds([70, 52.4, 90]), 44.4); assert.deepEqual([openingEnds([18]), openingEnds([]), openingEnds([undefined, null])], [null, null, null]);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

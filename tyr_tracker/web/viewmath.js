@@ -17,10 +17,23 @@ export function impactZone(hullDeg, atX, atY, fromX, fromY) {
 // and turret yaw (for turret panels) vs. hull yaw (for hull/lower panels).
 // Returns { part: 'turret'|'hull'|'lower'|null, panel, zone, rel, abs, plateAngle, usedTurret }.
 const TURRET_CUT = { Light: 1.8, Medium: 2.1, Heavy: 2.4 };
-export function impactPanel(relHeightM, tankClass, hullDeg, turretDeg, atX, atY, fromX, fromY) {
+// Where a tank's turret starts: the top of its own hull, else by its class (shots.py turret_cut).
+export const turretCut = (sil, cls) => sil?.H && sil.H + 0.15 < (sil.th ?? 0) ? sil.H + 0.15 : TURRET_CUT[cls] ?? 2.1;
+// How far outside a tank's box a point is, in metres (the rest in cm); null when its shape or a height isn't known (shots.py off_tank_m).
+export function offTankM(sil, hullDeg, tx, ty, tz, x, y, z) {
+  if (!sil || hullDeg == null || tz == null || z == null) return null;
+  const [side, ahead] = spotOn(x - tx, y - ty, hullDeg), up = (z - tz) / 100;
+  return Math.hypot(Math.max(sil.L0 - ahead, 0, ahead - sil.L1), Math.max(Math.abs(side) - sil.W, 0), Math.max(-up, 0, up - Math.max(sil.th ?? 0, sil.H ?? 0)));
+}
+// A place (cm from the tank) on its model: [right, forward] in metres. For a turret, turned back about its joint, `joint` metres forward.
+export function spotOn(dx, dy, hullDeg, turretDeg = null, joint = 0) {
+  const turn = (f, r, d) => { const c = Math.cos(d * Math.PI / 180), s = Math.sin(d * Math.PI / 180); return [f * c + r * s, r * c - f * s]; };
+  let [f, r] = turn(dx / 100, dy / 100, hullDeg); if (turretDeg != null) { [f, r] = turn(f - joint, r, turretDeg - hullDeg); f += joint; }
+  return [r, f];
+}
+export function impactPanel(relHeightM, tankClass, hullDeg, turretDeg, atX, atY, fromX, fromY, cut = TURRET_CUT[tankClass] ?? 2.1) {
   let part = null;
   if (relHeightM != null && isFinite(relHeightM)) {
-    const cut = TURRET_CUT[tankClass] ?? 2.1;
     if (relHeightM < 0.85) part = 'lower';
     else if (relHeightM < cut) part = 'hull';
     else if (relHeightM <= 5.0) part = 'turret';
@@ -368,4 +381,13 @@ export const clipShots = (shots, hero, inView) => new Set(shots.filter(s => (her
 export function blocksLeft(steps, t) {
   let left = null; for (const [at, n] of steps ?? []) { if (at > t) break; left = n; }
   return left > 0 ? left : null;
+}
+
+// Fights in time order, numbered, each on the first line that is free, so overlapping ones don't cover each other.
+export function fightLanes(fights) {
+  const free = []; return [...fights].sort((a, b) => a.start - b.start).map((f, i) => { let lane = free.findIndex(end => end <= f.start); if (lane < 0) lane = free.length; free[lane] = f.end; return { ...f, lane, n: i + 1 }; });
+}
+// When the drive out of the base is over: 8 seconds before the first shot, hit or fight. null when that is too soon to be worth skipping.
+export function openingEnds(times, lead = 8, least = 15) {
+  const first = Math.min(...times.filter(t => t != null)) - lead; return isFinite(first) && first >= least ? +first.toFixed(1) : null;
 }

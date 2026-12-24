@@ -278,6 +278,16 @@ main[data-view="match"] .mv-step { padding: 4px 7px; font-size: 14px; line-heigh
 main[data-view="match"] .mv-scrubber-wrap { display: grid; gap: 2px; }
 main[data-view="match"] .mv-slider-box { position: relative; flex: 1 1 140px; min-width: 100px; display: flex; align-items: center; }
 main[data-view="match"] .mv-slider-box input[type=range] { width: 100%; margin: 0; }
+main[data-view="match"] .mv-fight-bar { position: absolute; left: 6px; right: 6px; bottom: calc(50% + 9px); height: calc(var(--lanes) * 7px); }
+main[data-view="match"] .mv-fight-bar[hidden], main[data-view="match"] .mv-fight-line[hidden] { display: none; }
+main[data-view="match"] .mv-fight { position: absolute; bottom: calc(var(--lane) * 7px); height: 6px; min-width: 6px; padding: 0; border: 0; border-radius: 3px; background: #94a3b8; opacity: .7; cursor: pointer; }
+main[data-view="match"] .mv-fight::after { content: ''; position: absolute; inset: -4px 0 0; }
+main[data-view="match"] .mv-fight.good { background: #4ade80; }
+main[data-view="match"] .mv-fight.bad { background: #f87171; }
+main[data-view="match"] .mv-fight:hover, main[data-view="match"] .mv-fight:focus-visible, main[data-view="match"] .mv-fight.is-on { opacity: 1; box-shadow: 0 0 0 1.5px var(--ink); }
+main[data-view="match"] .mv-fight-row { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+main[data-view="match"] .mv-fight-line { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t1); color: var(--dim); font-variant-numeric: tabular-nums; }
+main[data-view="match"] .mv-fight-line.is-on { color: var(--ink); }
 main[data-view="match"] .mv-moment-bar { position: absolute; left: 6px; right: 6px; bottom: -5px; height: 6px; pointer-events: none; }
 main[data-view="match"] .mv-moment-bar[hidden] { display: none; }
 main[data-view="match"] .mv-mtick { position: absolute; top: 0; width: 5px; height: 5px; border-radius: 50%; border: 0; padding: 0; transform: translateX(-50%); cursor: pointer; pointer-events: auto; background: #38bdf8; }
