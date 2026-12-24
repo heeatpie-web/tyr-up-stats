@@ -104,7 +104,7 @@ path of a packaged exe to test that. `tests/update.cjs` explains how to test upd
 
 Tyr, its map pictures, icons and tank models belong to Stoke Games, Inc. They come from
 [Stoke Games' GameData](https://github.com/StokeGames/GameData), unmodified (the loading-screen pictures as smaller copies; the sharper maps
-mix them with larger renders shared by a community member), under the
+mix them with larger renders shared by Dissy, a community member), under the
 [Stoke Games Data and Assets License](https://github.com/StokeGames/GameData/blob/main/LICENSE).
 This is a fan project. Stoke Games doesn't make, sponsor or endorse it.
 

@@ -6,7 +6,7 @@ Made by tests/notices.cjs. What the app is built from, and the terms each part c
 Game data, map pictures, icons and tank models: Stoke Games
 ==============================================================================
 
-From https://github.com/StokeGames/GameData, unmodified files, under the licence below. The loading-screen pictures are smaller copies (WebP, 1600 px), otherwise unchanged. The sharper maps (web/maps) are changed: Stoke Games' map pictures mixed with larger renders of the same maps shared by a community member.
+From https://github.com/StokeGames/GameData, unmodified files, under the licence below. The loading-screen pictures are smaller copies (WebP, 1600 px), otherwise unchanged. The sharper maps (web/maps) are changed: Stoke Games' map pictures mixed with larger renders of the same maps shared by Dissy, a community member.
 Tyr and Stoke Games are names of Stoke Games, Inc., used here only to say what this app is for.
 Tyr Up Stats is a fan project. Stoke Games doesn't make, sponsor or endorse it.
 
