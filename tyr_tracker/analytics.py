@@ -2,8 +2,10 @@
 import copy
 import json
 import math
+import pickle
 import re
 import threading
+import zlib
 from collections import OrderedDict
 from datetime import datetime, timedelta
 
@@ -423,9 +425,11 @@ def positions(db, me, map_name, tank, fit, limit=80, least=60):
             "dealt": dealt_at[:3000], "taken": taken_at[:3000]}
 
 
-_reviews = OrderedDict()  # LRU (db, match_id, me, replay, winner, extractor, extra_len) -> match with review
+# A match with its review takes about 2 MB unpacked and 0.15 MB packed. Unpacking takes a few ms, working it out again several times that.
+_reviews = OrderedDict()  # LRU (db, match_id, me, replay, winner, extractor, extra_len) -> match with review, packed
+_open = OrderedDict()     # the same for the last few, unpacked
 _reviews_lock = threading.Lock()
-_MAX_REVIEWS = 300
+_MAX_REVIEWS, _MAX_OPEN = 300, 6
 
 
 def match(db, me, match_id, shared=False):
@@ -442,18 +446,20 @@ def match(db, me, match_id, shared=False):
     key = (db_file or id(db), match_id, me, row["replay_sha256"], row["winning_team"],
            row["extractor_version"], row["extra_len"])
     with _reviews_lock:
-        if key in _reviews:
-            _reviews.move_to_end(key)
-            cached = _reviews[key]
-        else:
-            cached = None
+        cached, packed = _open.get(key), _reviews.get(key)
     if cached is None:
-        cached = _match(db, me, match_id, row)
-        with _reviews_lock:
-            _reviews[key] = cached
-            _reviews.move_to_end(key)
-            while len(_reviews) > _MAX_REVIEWS:
-                _reviews.popitem(last=False)
+        if packed is None:
+            cached = _match(db, me, match_id, row)
+            packed = zlib.compress(pickle.dumps(cached, pickle.HIGHEST_PROTOCOL), 1)
+        else:
+            cached = pickle.loads(zlib.decompress(packed))   # only ever what was packed here, in memory
+    with _reviews_lock:
+        for kept, value, most in ((_reviews, packed, _MAX_REVIEWS), (_open, cached, _MAX_OPEN)):
+            if value is not None:
+                kept[key] = value
+                kept.move_to_end(key)
+            while len(kept) > most:
+                kept.popitem(last=False)
     if shared:
         return cached
     # Saved builds change while the replay doesn't, so this is never cached.

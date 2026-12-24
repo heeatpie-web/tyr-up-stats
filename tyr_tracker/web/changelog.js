@@ -1,6 +1,9 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.2', title: 'Less memory', groups: [['Better', [
+    'The app uses much less memory while it is open. With about 200 matches, the part that works out your stats went from 560 MB to 230 MB, and it no longer grows by 2 MB with every match.',
+  ]]] },
   { version: '0.7.1', title: 'Clean terrain lines, and energy on the map', groups: [['Better', [
     'The terrain lines on Divide, Expanse, Fields, Ravine and Scorch are drawn again as smooth, unbroken lines. They were blurry and full of gaps.',
     'Health bars on the map are bigger, with an energy bar under them like in the list beside the map: one piece per cast, and the casts a tank can pay for light up.',
