@@ -1,6 +1,12 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.6.2', title: 'Bubbles at their real size, and talents that were missing', groups: [['Better', [
+    'Helio\'s bubbles grow on the map at the pace they were measured at in replays, and the count of bubbles with an enemy in their way uses the same size.',
+    'Arbalest: each siege shot shows its bonus, which grows with every hit if you have Siege Amplification.',
+    'Kestrel\'s drone shows as active while it scans, Parallax\'s raised turret is followed for as long as it is up, and Maul\'s longer ram counts.',
+    'Loadouts show the points spent on Max Energy, and on how long a Helio\'s bubble lasts.',
+  ]]] },
   { version: '0.6.1', title: 'How you use your ability, and what to fix next', groups: [['New', [
     'Right after a match is read, one line says what to do differently in the next one, and takes you to the moment. With the window closed it comes with the match notice.',
     'Energy bars are cut into one piece per cast, like in the game, and the casts you can pay for light up.',
