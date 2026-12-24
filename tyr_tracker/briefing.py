@@ -3,7 +3,7 @@ read-out of one match after it. Every line says how much it rests on."""
 import sys
 from datetime import date, datetime, timedelta
 
-from . import analytics, builds, gamedata, tanks, tips
+from . import analytics, builds, casting, gamedata, tanks, tips
 from .analytics import REAL_MATCH, square, summarise, time_spent
 
 ENOUGH = 3  # games before a tank or square is worth naming
@@ -305,6 +305,29 @@ def session_pens(db, me, session, fits):
                          "Shells that missed you are not counted."}
 
 
+def session_casting(db, me, session):
+    """Your ability over one sitting: casts against what your energy and cooldown allowed, and the fights
+    it sat ready in without being used. None when no match can tell."""
+    rows, missed = [], []
+    for game in session:
+        if not game["detail"]:
+            continue
+        try:
+            found = analytics.match(db, me, game["match_id"], shared=True)
+            name = next((p["name"] for p in found["players"] if p["me"]), None) if found else None
+            one = casting.of_player(found, name, game["tank"]) if name else None
+        except Exception as error:  # one odd replay must not hide the rest of the day
+            print(f"session casting({game['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            continue
+        if one:
+            rows.append(one)
+            missed += [{"match_id": game["match_id"], "map": game["map"], "tank_name": game["tank_name"], "start": f["start"], "end": f["end"], "ready_s": f["ready_s"]}
+                       for f in one["fights"] if f["missed"]]
+    if not rows:
+        return None
+    return {**casting.total(rows), "fights": sum(len(r["fights"]) for r in rows), "missed": sorted(missed, key=lambda f: -f["ready_s"])}
+
+
 def session_takeaways(out, when="this session"):
     """Two to four plain lines about the sitting, each with the count it rests on."""
     lines, pens = [], out["pens"]
@@ -329,6 +352,9 @@ def session_takeaways(out, when="this session"):
         share = pens["bounced"] / shells
         lines.append({"text": (f"Your armour stopped {_ratio_text(pens['bounced'], shells)} shells that hit you." if share >= 0.5
                                else f"Only {_ratio_text(pens['bounced'], shells)} shells that hit you bounced; most went through."), "n": shells})
+    used = out.get("casting")
+    if used and used["could"] >= 8 and used["share"] <= 0.6:
+        lines.append({"text": f"You cast your ability {used['casts']} times; your energy and cooldown allowed up to {used['could']}.", "n": used["games"]})
     deaths = out["deaths"]
     if len(deaths["list"]) >= 3 and deaths["squares"] and deaths["squares"][0]["n"] / len(deaths["list"]) >= 0.5 and deaths["squares"][0]["n"] >= 2:
         top = deaths["squares"][0]
@@ -411,6 +437,6 @@ def day_sessions(db, me, fits, day=None, number=None, today=None):
         "with_replay": sum(g["detail"] for g in games), "matches": rows, "tanks": tank_rows, "damage": damage,
         "deaths": {"list": death_list, "killers": killers,
                    "squares": sorted(({"map": m, "name": q, "n": n} for (m, q), n in squares.items()), key=lambda s: (-s["n"], s["name"]))},
-        "pens": session_pens(db, me, games, fits)}
+        "pens": session_pens(db, me, games, fits), "casting": session_casting(db, me, games)}
     out["session"]["takeaways"] = session_takeaways(out["session"], "this session" if number else "that day")
     return out

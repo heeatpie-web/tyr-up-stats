@@ -870,3 +870,24 @@ body.dropping::after { content: "Drop a .replay file to watch it"; position: fix
 #session-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 16px 32px 0; padding: 12px 16px; border-radius: 10px; background: color-mix(in srgb, var(--ally), var(--surface) 86%); border: 1px solid color-mix(in srgb, var(--ally), transparent 55%); }
 #session-ready[hidden] { display: none; }
 #session-ready span { flex: 1; min-width: 200px; }
+
+/* How you used your ability */
+.cast-strip { position: relative; height: 26px; margin-top: 14px; border-radius: 7px; overflow: hidden; background: color-mix(in srgb, var(--raise), transparent 30%); }
+.cast-strip i { position: absolute; top: 0; bottom: 0; }
+.cast-strip .fight { background: color-mix(in srgb, #f87171, transparent 72%); }
+.cast-strip .ready { top: 9px; bottom: 9px; border-radius: 3px; background: #60a5fa; }
+.cast-strip .cast { width: 3px; margin-left: -1px; background: var(--ink); }
+.cast-key { display: flex; gap: 14px; margin-top: 5px; font-size: 12px; color: var(--dim); }
+.cast-key span:first-child { margin-right: auto; }
+.cast-key span:last-child { margin-left: auto; }
+.cast-key .ready::before, .cast-key .cast::before, .cast-key .fight::before { content: ''; display: inline-block; width: 10px; height: 8px; margin-right: 5px; border-radius: 2px; background: #60a5fa; }
+.cast-key .cast::before { width: 3px; background: var(--ink); }
+.cast-key .fight::before { background: color-mix(in srgb, #f87171, transparent 60%); }
+.cast-fights { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.cast-tanks { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px 32px; margin: 10px 0; }
+.cast-tanks h3 { margin: 0 0 6px; }
+.cast-row { display: grid; grid-template-columns: 48px minmax(50px, 130px) 1fr; align-items: center; gap: 10px; font-size: 13px; padding: 2px 0; }
+.cast-row small, .cast-tanks h3 small { color: var(--dim); }
+.cast-bar { height: 9px; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--raise), transparent 20%); }
+.cast-bar i { display: block; height: 100%; border-radius: 5px; background: var(--dim); }
+.cast-bar .you { background: #60a5fa; }

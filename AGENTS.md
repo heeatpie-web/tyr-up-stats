@@ -34,6 +34,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   `data/guest/` with their own database and never touch your stats
 - `tyr_tracker/highlights.py`, `web/reel.js`, `web/views/summary.js`: your best moments of a sitting, the reel made
   from them, and the one-page summary offered once a sitting is over
+- `tyr_tracker/casting.py`, `web/casting.js`: casts against what energy and cooldown allowed. Only the tanks in
+  `CLEAR`, whose inferred casts matched the game's own cooldown tags; always show others in the same tank beside it
 - `tyr_tracker/web/webm.js`: video export (WebCodecs, exact frame times)
 - `tyr_tracker/web/relief.js`, `relief-worker.js`: buildings, rocks and bushes in the 3D view,
   outlined from the map picture in a worker and kept in localStorage. Heights are guesses, and the page says so

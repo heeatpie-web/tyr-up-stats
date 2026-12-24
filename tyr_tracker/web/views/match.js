@@ -10,6 +10,7 @@ import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWi
 import { videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
+import { castingCard } from '../casting.js';
 import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
@@ -2017,7 +2018,7 @@ export default async function match(id, navCtx) {
   builders.heat = () => [cardGrid(matchHeatmapsCard(m, P, r, hits, image, C, teamSide, me))];
   builders.summary = () => [notes?.notes?.length ? card({ eyebrow: 'For you', title: 'Coach\'s notes on this match', cls: 'coach', summary: 'Written by AI when you asked. Every number comes from this match or your own record; what it means is an opinion.' }, coachNotes(notes.notes)) : null,
     narrativeCard(m.narrative, m, me, jump),
-    cardGrid(adviceCard(r.advice), theirs || m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
+    cardGrid(adviceCard(r.advice), castingCard(m.casting, me?.tank, jump, { theirs, who: YOU }), theirs || m.narrative?.sections?.length ? null : r.lessons.length ? card({ eyebrow: 'Review', title: 'What happened' }, el('ul', { class: 'lessons' }, r.lessons.map(text => el('li', {}, text)))) : null,
       m.tips?.length ? card({ eyebrow: 'Tips', title: `Playing ${me?.tank ?? 'your tank'}`, cls: 'mv-wide mv-tips' }, el('ul', { class: 'lessons' }, m.tips.map(t => el('li', {}, t))), note(m.tips_source)) : null,
       damageChart ? card({ eyebrow: 'Damage', title: 'Damage taken over time' }, legend([['ally', OURS, 'line'], ['enemy', 'Enemy team', 'line']]), damageChart) : null,
       healthChart ? card({ eyebrow: 'Health', title: theirs ? `${YOU}'s health` : 'Your health', summary: last[1] <= 0 ? `${YOU} died at ${clock(died)}.` : stopped ? `Alive when the replay stopped at ${clock(end)}.` : `${YOU} made it to the end.` }, healthChart,

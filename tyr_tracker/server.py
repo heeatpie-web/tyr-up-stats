@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import coach, history
-from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, guest, highlights, importer, insights, narrative, shots, tanks, tips
+from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, casting, coaching, cockpit, community, deepdive, gamedata, guest, highlights, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -134,6 +134,7 @@ def answer(store, path, query, saved=None):
         except Exception as error:
             print(f"abilities({found['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             out["ability_impact"] = None
+        out["casting"] = my_casting(out, codename)
         if found.get("review"):
             found["review"]["thirds_scaled"] = bool(exact)
             found["review"]["advice"] = coaching.advice(store.db, me, out, fit)
@@ -223,6 +224,8 @@ def answer(store, path, query, saved=None):
         return (coach.for_match(me, data_dir_of(store), first("id")) if me else None) or {"notes": []}
     if path == "/api/coach":  # notes written from your own numbers, when you asked for some
         return coach.latest(store.db, me, data_dir_of(store)) if me else None
+    if path == "/api/casting":
+        return casting.across(store.db, me)
     if path == "/api/ability-impact":
         return abilities.cross_summary(store.db, me)
     if path == "/api/map-elevation":
@@ -274,6 +277,8 @@ def guest_match(store, me, match_id):
                 item["square"] = analytics.square(item["x"], item["y"], fit) if item["x"] is not None else None
         out = {**found, "fit": fit, "breakdown": None, "tips": [], "tips_source": None, "narrative": None,
                "guest": {"player": name, "you": bool(me) and steam_id == me}}
+        row = theirs.db.execute("SELECT tank FROM match_players WHERE match_id = ? AND steam_id = ?", (match_id, steam_id)).fetchone()
+        out["casting"] = my_casting(out, row["tank"] if row else None)
         out["review"]["advice"] = []
         for key, work in (("shot_analysis", shots.summarize_match), ("ability_impact", abilities.summarize_match)):
             try:
@@ -284,6 +289,16 @@ def guest_match(store, me, match_id):
         return out
     finally:
         theirs.close()
+
+
+def my_casting(found, codename):
+    """casting.of_player for the player the match is shown for; an extra, so it never breaks the page."""
+    name = next((p["name"] for p in found["players"] if p["me"]), None)
+    try:
+        return casting.of_player(found, name, codename) if name else None
+    except Exception as error:
+        print(f"casting({found['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        return None
 
 
 def _clean_ocr_lines(lines):

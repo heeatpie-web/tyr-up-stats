@@ -1,6 +1,12 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.6.1', title: 'How you use your ability', groups: [['New', [
+    'A match\'s Summary shows when your ability was ready, when you cast it, and the fights it sat out. Click one to watch it.',
+    'The session summary adds up your casts against what your energy and cooldown allowed.',
+    'Insights compares you with others driving the same tank.',
+    'Not available for Phantom, Kestrel, Ikarus, Terrapin, Fuse, Deadeye and Atlas: replays don\'t say clearly when their cooldown starts.',
+  ]]] },
   { version: '0.6.0', title: 'A new 3D map, and armor that follows the game\'s rule', groups: [
     ['3D replay', [
       'All seven maps have real-looking buildings, rocks, bushes and shadows. How tall they are is still a guess.',

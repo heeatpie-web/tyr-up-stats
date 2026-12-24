@@ -22,13 +22,13 @@ from pathlib import Path
 CACHED = frozenset({
     "/api/overview", "/api/cockpit", "/api/my-builds", "/api/replay-builds", "/api/build-bests", "/api/builds",
     "/api/briefing", "/api/tips", "/api/session", "/api/highlights", "/api/insights", "/api/cross", "/api/activations",
-    "/api/shots-analytics", "/api/armor", "/api/damage", "/api/ability-impact", "/api/heat-maps", "/api/death-summary",
+    "/api/shots-analytics", "/api/armor", "/api/damage", "/api/ability-impact", "/api/casting", "/api/heat-maps", "/api/death-summary",
     "/api/heat-results", "/api/deaths", "/api/positions", "/api/team-map", "/api/match-compare", "/api/map-elevation",
 })
 # What to work out ahead, in the order pages are most often opened, so the first visit after a
 # new match is fast too. Each is a path with no query: the page's own first request.
 WARM = ("/api/overview", "/api/cockpit", "/api/my-builds", "/api/replay-builds", "/api/build-bests",
-        "/api/insights", "/api/session", "/api/cross", "/api/activations", "/api/shots-analytics", "/api/armor", "/api/damage", "/api/ability-impact")
+        "/api/insights", "/api/session", "/api/cross", "/api/activations", "/api/shots-analytics", "/api/armor", "/api/damage", "/api/ability-impact", "/api/casting")
 MOST = 96  # answers kept; the oldest is dropped first
 
 _SIGNATURE = (

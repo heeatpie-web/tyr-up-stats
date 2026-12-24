@@ -2,6 +2,7 @@
 import { el, get, show, nav, num, plural, rateText, clock } from '../core.js';
 import { card, tile, empty, note, resultChip } from '../ui.js';
 import { makeReel, momentText } from '../reel.js';
+import { sittingCard } from '../casting.js';
 
 const hour = s => new Date(s).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const long = day => new Date(day + 'T12:00').toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
@@ -30,7 +31,7 @@ export default async function summary({ day, session } = {}) {
       tile('Taken a match', num(d.taken), against(d.taken, d.usual_taken), { tone: tone(d.taken, d.usual_taken, true) }),
       tile('Kills', num(played.reduce((n, m) => n + (m.kills ?? 0), 0)), `${plural(s.deaths.list.length, 'death')} in ${plural(s.with_replay, 'replay')}`)),
     best ? el('div', { class: 'sum-pair' }, matchBox(best, 'Best match'), matchBox(worst, 'Toughest match')) : null),
-  reel,
+  reel, sittingCard(s.casting),
   card({ eyebrow: 'Next time', title: 'Worth a look' }, s.takeaways.length ? el('ol', { class: 'sum-list' }, s.takeaways.slice(0, 3).map(t => el('li', {}, t.text, ' ', el('small', {}, `n=${t.n}`))))
     : note('No clear pattern in this session. One needs at least 5 shells that hurt you.'))];
 }

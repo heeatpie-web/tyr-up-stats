@@ -1,4 +1,5 @@
 // Patterns across matches: when you play best, how sessions and losses change you, how you fight.
+import { castingTable } from '../casting.js';
 import { el, get, show, state, getCommunity, table, few, honest, rateText, shortRate, pct, num, day, date, games, plural, points, pointsText, sampleText } from '../core.js';
 import { card, empty, tile, note, rateTip } from '../ui.js';
 import { rangeRows, hbars, columns, streakChart, heatGrid, heatKey, legend, tableView, rangeDot } from '../charts.js';
@@ -19,11 +20,11 @@ function coachCard(c) {
 }
 
 export default async function insights() {
-  const [o, c, community, cross, acts, comps, shotStats, abilityStats, notes] = await Promise.all([
+  const [o, c, community, cross, acts, comps, shotStats, abilityStats, notes, casts] = await Promise.all([
     get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
     get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
     get('/api/compositions').catch(() => null), get('/api/shots-analytics').catch(() => null),
-    get('/api/ability-impact').catch(() => null), get('/api/coach').catch(() => null),
+    get('/api/ability-impact').catch(() => null), get('/api/coach').catch(() => null), get('/api/casting').catch(() => null),
   ]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
@@ -98,7 +99,7 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, coachCard(notes), findings, armorLinkCard(shotStats), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, coachCard(notes), findings, armorLinkCard(shotStats), castingTable(casts), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function abilityImpactCard(ab) {
