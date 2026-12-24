@@ -21,7 +21,7 @@ function coachCard(c) {
 
 export default async function insights() {
   const [o, c, community, cross, acts, comps, shotStats, abilityStats, notes, casts] = await Promise.all([
-    get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
+    state.data?.every === 0 ? null : get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
     get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
     get('/api/compositions').catch(() => null), get('/api/shots-analytics').catch(() => null),
     get('/api/ability-impact').catch(() => null), get('/api/coach').catch(() => null), get('/api/casting').catch(() => null),

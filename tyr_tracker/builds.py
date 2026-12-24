@@ -95,7 +95,7 @@ def _now():
 def use(store, me, build_id):
     row = store.db.execute("SELECT tank FROM builds WHERE id=?", (build_id,)).fetchone()
     if not row or not me:
-        raise buildcode.BadCode("That build no longer exists." if not row else "Choose the active player first.")
+        raise buildcode.BadCode("That build no longer exists." if not row else "The app doesn't know which player is you yet. That comes with your first match; the build is saved until then.")
     with store.db:
         store.db.execute("INSERT INTO build_use (steam_id, tank, build_id, since) VALUES (?,?,?,?)",
                          (me, row["tank"], build_id, _now()))

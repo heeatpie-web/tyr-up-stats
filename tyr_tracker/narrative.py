@@ -311,8 +311,13 @@ def build(match, tips_list=()):
     if blocked_evs:
         tempo_bits.append(f"{len(blocked_evs)} bounced or blocked shot{'s' if len(blocked_evs) != 1 else ''} {'was' if len(blocked_evs) == 1 else 'were'} recorded across the lobby.")
     if captures:
-        max_pts = max(z["max_points"] for z in captures)
-        tempo_bits.append(f"A base capture reached {max_pts} capture point{'s' if max_pts != 1 else ''}.")
+        # A zone's points are the other team's progress on that base; one without a team is team 0's.
+        ours = max((z["max_points"] for z in captures if (z.get("team") or 0) != my_team), default=0)
+        theirs = max((z["max_points"] for z in captures if (z.get("team") or 0) == my_team), default=0)
+        got = [f"your team got the enemy base to {min(ours, 100)}%"] if ours else []
+        got += [f"the enemy team got yours to {min(theirs, 100)}%"] if theirs else []
+        text = " and ".join(got)
+        tempo_bits.append(f"{text[0].upper()}{text[1:]}" + (", which ended the match." if max(ours, theirs) >= 100 else " (100% ends the match)."))
     if dcs:
         dc_names = ", ".join(_who(d.get("player"), me_name, pmap) for d in dcs[:4])
         tempo_bits.append(f"The replay logged {len(dcs)} player{'s' if len(dcs) != 1 else ''} dropping off while still alive mid-match ({dc_names}).")

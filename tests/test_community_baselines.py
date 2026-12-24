@@ -128,6 +128,8 @@ class Refresh(NoNetwork):
         self.assertEqual(summary["tyrstats"], "skipped")
         summary = community.refresh(self.dir, now=1000 + community.MIN_GAP, fetch=fetch, force=True)
         self.assertNotIn("limited", summary)
+        self.assertEqual(fetch.tyrstats(), [])   # TyrStats is left alone for longer
+        community.refresh(self.dir, now=1000 + community.TYRSTATS_GAP, fetch=fetch, force=True)
         self.assertEqual(fetch.tyrstats()[:2], [community.VEHICLES, NEWEST])
         self.assertLessEqual(len(fetch.tyrstats()), 6)
 

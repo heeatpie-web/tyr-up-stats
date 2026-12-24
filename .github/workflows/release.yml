@@ -53,6 +53,7 @@ jobs:
           node tests/viewmath.test.cjs
           node tests/armorsight.test.cjs
           node tests/webm.test.cjs
+          node tests/sound.test.cjs
           node tests/relief.test.cjs
           node tests/history.test.cjs
           node tests/changelog.test.cjs

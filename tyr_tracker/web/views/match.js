@@ -2,11 +2,11 @@
 import { el, get, show, num, clock, day, state, nav, pct, showTip, hideTip, table, picture, getCatalog, svg } from '../core.js';
 import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
-import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
+import { SHARP, artBehind, loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { renderer, warmRenderer } from '../gl3d.js';
-import { buildIsoTerrain, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
+import { buildIsoTerrain, warmOutlines, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, clipBursts, captureLines, captureAt, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
@@ -14,7 +14,8 @@ import { castingCard } from '../casting.js';
 import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
-import { MODULES, drawBadges, moduleIcon, outAt } from '../modules.js';
+import { replayHint } from '../welcome.js';
+import { MODULES, drawBadges, drawEye, moduleIcon, outAt } from '../modules.js';
 import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from '../effects.js';
 
 // What the page calls the player it follows: you, or whoever recorded somebody else's replay.
@@ -196,14 +197,15 @@ export default async function match(id, navCtx) {
     if (!spotByTarget.has(s.target)) spotByTarget.set(s.target, []);
     spotByTarget.get(s.target).push(s);
   }
-  const nm = n => n === me?.name ? 'you' : n;
+  const nm = n => n === me?.name ? 'you' : n, named = nm, tankOf = n => PB.get(n)?.tank ?? 'a tank';
   const spotAt = (name, t) => spotByTarget.get(name)?.find(s => s.t <= t && t <= (s.end ?? end)) ?? null;
   const spotWho = (p, t) => { const s = spotAt(p.name, t); return s ? { by: s.spotters ?? [], likely: s.likely ?? null, dist: s.dist_m ?? null } : null; };
-  const spotText = (p, t) => { const w = spotWho(p, t); return !w ? null : w.by.length ? `Spotted by ${w.by.map(nm).join(', ')} (estimated)` : w.likely ? `Likely ${nm(w.likely)}${w.dist != null ? `, ${Math.round(w.dist)} m` : ''} (estimated)` : 'Spotted, spotter not identified'; };
+  const spotText = (p, t, nm = named) => { const w = spotWho(p, t); return !w ? null : w.by.length ? `Spotted by ${w.by.map(nm).join(', ')} (estimated)` : w.likely ? `Likely ${nm(w.likely)}${w.dist != null ? `, ${Math.round(w.dist)} m` : ''} (estimated)` : 'Spotted, spotter not identified'; };
 
   // Shells the replay followed; classify each as hit, deflect (blocked/bounced), or miss.
   const blockedTimes = tel.blocked_events ?? [];
   const hpDroppedNear = (p, t) => {
+    if ((tel.gloms ?? []).some(g => g.popped && g.on === p.name && Math.abs(g.end - t) <= .75)) return false;   // a missile stuck to it went off then: the loss says nothing about a shell
     const before = hpAt(p, t - 0.15), after = hpAt(p, t + 0.6);
     return before != null && after != null && after < before;
   };
@@ -217,7 +219,7 @@ export default async function match(id, navCtx) {
   const shots = (tel.shots ?? []).filter(s => s.x1 != null).map(s => ({ ...s, shooter: s.by ? PB.get(s.by) : null, outcome: 'miss', outcomeNote: null, hit: null, nearestM: null, targetTank: null }));
   const hits = r.hits.map(h => {
     const v = PB.get(h.victim), at = v && pos(v, h.t);
-    const near = at && shots.filter(s => {
+    const near = (h.how !== 'missile' && at || null) && shots.filter(s => {
       if (s.outcome === 'hit' || s.blocked || !s.shooter || s.shooter.team === v.team || Math.abs(s.end - h.t) > 0.6) return false;
       const { d, is3d } = dist3(s, v, at, h.t);
       return d <= (is3d ? 1800 : 1500);
@@ -230,7 +232,7 @@ export default async function match(id, navCtx) {
     return { ...h, shot: sure && shot && shot.by !== h.source ? null : shot, sure: h.exact || h.proof === 'total' || h.proof === 'kill', src: sure ? h.source : shot ? shot.by : h.source, fromXY: Array.isArray(h.from) ? h.from : null };
   });
   // How we know who did it, in a word or two before the name.
-  const byWord = h => h.how === 'ram' ? 'rammed by' : h.exact ? 'killed by' : h.sure ? 'hit by' : h.shot ? 'traced shell from' : 'likely from';
+  const byWord = h => h.how === 'ram' ? 'rammed by' : h.how === 'missile' ? 'stuck missile from' : h.exact ? 'killed by' : h.sure ? 'hit by' : h.shot ? 'traced shell from' : 'likely from';
   const besideM = (s, foe) => { const at = pos(foe, s.end), o = orientAt(foe, s.end); return at ? offTankM(silhouettes?.[foe.code], o?.hull, at.x, at.y, o?.z != null ? o.z * 100 : null, s.x1, s.y1, s.z1) : null; };
   for (const s of shots) {
     if (s.outcome === 'hit') continue;
@@ -457,12 +459,16 @@ export default async function match(id, navCtx) {
   const makeView = (w, h, ratio) => {
     const base = el('canvas'), v = plot(base, allPoints, m.fit, image, { w, h, ratio: Math.max(ratio, Math.min(4, 1600 / Math.min(w, h))) });   // kept big enough that zooming in shows the picture's own detail
     drawRoutes(v, routes); if (v.pictured) drawSquares(v, m.fit, Math.max(10, Math.min(13, w / 70)));
-    return { ...v, base, ratio };
+    // Close up the finer picture itself is drawn, and over it what else is on the base: its squares and routes.
+    let over = null; if (v.pictured && image.sharp) { over = el('canvas'); const o = plot(over, allPoints, m.fit, image, { w, h, ratio: Math.max(ratio, Math.min(2, 1600 / Math.min(w, h))), bare: true }); drawSquares(o, m.fit, Math.max(10, Math.min(13, w / 70))); }
+    return { ...v, base, over, ratio };
   };
   const rebuild = () => {
     const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return;
     V = makeView(w, h, ratio); canvas.width = w * ratio; canvas.height = h * ratio; heatKey = null;
   };
+
+  image?.finer?.then(sharp => { if (sharp && V) { rebuild(); render(); } });   // the page is up with the plain picture; the sharper one takes its place when it is unpacked
 
   const family = getComputedStyle(document.body).fontFamily;   // read once: asking on every frame makes the browser lay the page out again
   const font = (g, px, weight = 500) => { g.font = `${weight} ${px}px ${family}`; };
@@ -739,7 +745,7 @@ export default async function match(id, navCtx) {
         const from = v.at(at.x, at.y);
         line(g, from, to, SPOT, guess ? 1.0 : 1.4, guess ? .38 : .58, guess ? [5, 5] : [6, 3]);
       }
-      const text = (few || p.name === view.focus) && spotText(p, t);
+      const text = (few || p.name === view.focus) && spotText(p, t, view.labels === 'player' ? nm : tankOf);
       if (text) { const x = to[0] + 10, y = to[1] + 22; g.lineWidth = 2.5; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(text, x, y); g.fillStyle = 'rgba(250,204,21,.9)'; g.fillText(text, x, y); }
     }
   }
@@ -753,6 +759,10 @@ export default async function match(id, navCtx) {
       const mpx = tankPx(perM);
       const mx = (vx, vz) => [vx * mpx, vz * mpx];
       g.save(); g.translate(x, y); g.rotate(hr);
+      if (!wreck) {   // a dark line round every tank, and a white one round yours
+        const edge = new Path2D(); for (const part of [sil.hull, ...(sil.tracks ?? [])]) { part.forEach(([vx, vz], i) => { const [px, py] = mx(vx, vz); i ? edge.lineTo(px, py) : edge.moveTo(px, py); }); edge.closePath(); }
+        g.lineJoin = 'round'; for (const [ink, wide] of p.me ? [['rgba(8,12,14,.8)', 7.5], ['#fff', 5]] : [['rgba(8,12,14,.8)', 3.6]]) { g.strokeStyle = ink; g.lineWidth = wide; g.stroke(edge); }
+      }
       g.fillStyle = 'rgba(0,0,0,.68)';   // the tracks, where they show past the hull
       for (const side of sil.tracks ?? []) { g.beginPath(); side.forEach(([vx, vz], i) => { const [px, py] = mx(vx, vz); i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.closePath(); g.fill(); }
       // Real hull silhouette
@@ -928,7 +938,7 @@ export default async function match(id, navCtx) {
         g.globalAlpha = 1; cross(g, x, y, (p.me ? 6 : 4.5) * sk, c);
         const since = t - p.died;   // the elimination: two expanding rings and a tag for a few seconds, so a kill can't be missed
         if (since >= 0 && since < 3.2) {
-          const k = since / 3.2, killer = p.death?.killer ? (PB.get(p.death.killer)?.tank ?? p.death.killer) : null;
+          const k = since / 3.2, killer = p.death?.killer ? PB.get(p.death.killer)?.tank ?? null : null;
           ring(g, x, y, 8 + k * 46, '#f87171', 2.4, (1 - k) * .9); ring(g, x, y, 5 + k * 26, '#fff', 1.6, (1 - k) * .8);
           font(g, Math.max(10.5, labelFont), 800); g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fecaca'; g.globalAlpha = Math.min(1, (1 - k) * 2);
           const tag = `ELIMINATED${killer ? ` · ${killer}` : ''}`; g.strokeText(tag, x, y - size - 12 - k * 8); g.fillText(tag, x, y - size - 12 - k * 8); g.globalAlpha = 1; g.textAlign = 'left';
@@ -942,8 +952,8 @@ export default async function match(id, navCtx) {
       const jetWin = p.code === 'Vtol' ? windowAt(p.wins, t, 'jet') : null, jet = !!jetWin && t >= jetWin.tForm;
       const cloak = windowAt(p.wins, t, 'cloak', .6);
       g.globalAlpha = here.age > 1.5 ? .45 : cloak ? (t <= cloak.t1 ? .42 : .8) : 1;
-      // A calm dashed amber ring marks a tank the other team can see right now (nothing pulses, so a paused frame stays still).
-      if (inWindow(p.line?.spotted, t)) ring(g, x, y, size + 4.5, SPOT, 1.4, .76, [3.5, 2.5]);
+      // An amber eye above a tank the other team can see right now (nothing pulses, so a paused frame stays still).
+      if (inWindow(p.line?.spotted, t)) drawEye(g, x, y - size - 9, 7, SPOT);
       for (const at of p.line?.abilities ?? []) if (at <= t && t - at < 1.8) ring(g, x, y, size + 5 + (t - at) * 8, '#bfdbfe', 2, (1 - (t - at) / 1.8) * .8);
       if (view.abilities) for (const w of p.wins ?? []) {
         if (t < w.t0 || t > w.t1 + .3 || w.kind === 'bubble' || w.kind === 'smoke') continue;
@@ -959,7 +969,7 @@ export default async function match(id, navCtx) {
         }
         else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['raise'].includes(w.kind) ? [4, 3] : undefined);
       }
-      if (p.me) { ring(g, x, y, size + 6.5, color(p), 2.0, .92); ring(g, x, y, size + 9.5, '#fff', 1.1, .55); }
+      if (p.me && (jet || !(shape?.hull?.length >= 3))) ring(g, x, y, size + 6.5, '#fff', 2, .92);   // no outline to draw a line round
       if (p.name === view.focus && !p.me) ring(g, x, y, size + 7, C.ink, 1.6, .88);
       if (view.abilities) for (const cg of p.comps ?? []) {   // a small tag over your tank when one of your components fires
         const age = t - cg.t; if (age < 0 || age > 2.2) continue;
@@ -1098,9 +1108,25 @@ export default async function match(id, navCtx) {
     }
     return isoMeshes;
   };
-  if (m.fit) requestIdleCallback(() => { warmRenderer('replay'); setTimeout(() => requestIdleCallback(() => renderer('replay')), 700); }, { timeout: 3000 });
+  if (m.fit) requestIdleCallback(() => { warmOutlines(); warmRenderer('replay'); setTimeout(() => requestIdleCallback(() => renderer('replay')), 700); }, { timeout: 3000 });
   const ensureIso = () => { if (!isoTerrain && m.fit) { isoTerrain = buildIsoTerrain(elev, m.fit, image, m.map); landReady = isoTerrain?.ready ?? landReady; landReady.then(() => { if (view.layer === 'iso') render(); }); } ensureIsoMeshes(); return isoTerrain; };
   // The clock on a clip, and who the pictures in it belong to.
+  // Both teams' progress on the other's base, top middle, while there is any. 100% ends the match.
+  const capture = captureLines(tel, P.find(p => p.side !== 'enemy')?.team);
+  function drawCapture(g, v, t, stamp) {   // between the Action cam's two places in a clip, beside the compass on the page
+    if (!capture) return;
+    const sides = [[OURS, captureAt(capture.ours, t), C.ally, capture.ours], ['Enemy team', captureAt(capture.theirs, t), C.enemy, capture.theirs]]; if (!sides.some(q => q[1] > 0)) return;
+    const W = Math.min(330, stamp ? v.w - 2 * (236 * clamp(v.w / 760, .62, 1.4) + 16) : v.w - 66), x = stamp ? (v.w - W) / 2 : 56, y = stamp ? 38 : 8, half = W / 2 - 14; g.save(); g.globalAlpha = 1;
+    g.fillStyle = 'rgba(8,12,15,.82)'; g.beginPath(); g.roundRect(x, y, W, 33, 7); g.fill();
+    sides.forEach(([label, share, c, line], i) => {
+      const l = x + 9 + i * (half + 10), up = share > captureAt(line, t - 2.5), text = `${share}%`; font(g, 12, 800); const wide = g.measureText(text).width;
+      g.textAlign = 'right'; g.fillStyle = share ? '#fff' : 'rgba(255,255,255,.45)'; g.fillText(text, l + half, y + 15);
+      g.textAlign = 'left'; font(g, 10.5, 600); g.fillStyle = share ? '#dbe4e2' : 'rgba(255,255,255,.45)'; let name = share >= 100 ? 'Base captured' : label; while (name.length > 3 && g.measureText(name).width > half - wide - 6) name = `${name.slice(0, -2)}…`; g.fillText(name, l, y + 15);
+      g.fillStyle = 'rgba(255,255,255,.16)'; g.beginPath(); g.roundRect(l, y + 21, half, 5, 2.5); g.fill();
+      if (share) { g.fillStyle = c; g.globalAlpha = up ? .8 + .2 * Math.sin(t * 6) : .85; g.beginPath(); g.roundRect(l, y + 21, Math.max(5, half * share / 100), 5, 2.5); g.fill(); g.globalAlpha = 1; }
+    });
+    g.textAlign = 'left'; g.restore();
+  }
   function clipStamp(g, v, t, note) {
     g.textAlign = 'left'; font(g, 14, 600); const label = `${clock(t)}  ${m.map ?? ''}${note ? ` · ${note}` : ''}`, w = g.measureText(label).width + 20, x = (v.w - w) / 2;   // the corners hold the compass, the Action cam, the tips and the credit
     g.fillStyle = 'rgba(8,12,15,.78)'; g.beginPath(); g.roundRect(x, 8, w, 25, 7); g.fill(); g.fillStyle = '#fff'; g.fillText(label, x + 10, 25.5);
@@ -1112,12 +1138,18 @@ export default async function match(id, navCtx) {
     collecting = hover;
     if (layer === 'iso') {
       drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, zones: view.zones ? (tel.zone_sites ?? []).map(z => ({ ...z, color: ZONE[z.kind]?.[0] ?? '#fff', now: zoneAt(z, zoneUses, tel.zone_captures, t) })) : [], only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
+      g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); drawCapture(g, v, t, stamp);
       if (stamp) { clipStamp(g, v, t, note); }
       return;
     }
     const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
     g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h); if (stamp) { g.fillStyle = '#0b1114'; g.fillRect(0, 0, v.w, v.h); }
-    g.imageSmoothingQuality = 'high'; g.drawImage(v.base, v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z);
+    const whole = [v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z]; g.imageSmoothingQuality = 'high';
+    if (z > 1.2 && v.over && image.sharp) {
+      const f = m.fit, [x, y] = v.at(-f.x * f.size, -f.y * f.size), side = f.size * v.k, q = image.sharp.width / side, l = Math.max(0, x), u = Math.max(0, y), r = Math.min(v.w, x + side), b = Math.min(v.h, y + side);
+      if (r > l && b > u) { g.globalAlpha = SHARP; g.drawImage(image.sharp, (l - x) * q, (u - y) * q, (r - l) * q, (b - u) * q, l, u, r - l, b - u); g.globalAlpha = 1; }
+      g.drawImage(v.over, ...whole);
+    } else g.drawImage(v.base, ...whole);
     if (layer === 'replay') {
       if (view.depth) drawDepthMap(g, v);
       if (view.zones) drawZones(g, v, t);
@@ -1135,6 +1167,7 @@ export default async function match(id, navCtx) {
       for (const b of blasts) if (t >= b.t && t <= b.t + BLAST.seconds) { const [x, y] = v.at(b.x, b.y); drawBlast(g, x, y, Math.max(b.kind === 'death' ? 24 : 14, b.r * v.k), t - b.t, { seed: b.t }); }
     } else if (layer === 'history') drawHistory(g, v, t);
     else drawStatic(g, v, t);
+    if (layer === 'replay') drawCapture(g, v, t, stamp);
     if (stamp) { clipStamp(g, v, t, note); }
   }
   const render = () => {
@@ -1393,7 +1426,7 @@ export default async function match(id, navCtx) {
   // Replay tips show timestamped coaching popups for successes and failures during playback.
   const shotPrio = s => (me && s.targetTank === me.name ? 3 : me && s.by === me.name ? 2 : view.focus && (s.targetTank === view.focus || s.by === view.focus) ? 1.5 : 1);
   // Build a unified impact list: placed shells when present, plus damage-hit fallback for older matches without shell trajectories.
-  const hitFallbackShots = (!shots.some(s => s.impact) ? hits.filter(h => h.impact).map(h => ({
+  const hitFallbackShots = (!shots.some(s => s.impact) ? hits.filter(h => h.impact && h.how !== 'missile').map(h => ({
     t: h.t - 0.15, end: h.t, outcome: 'hit', targetTank: h.victim, by: h.src ?? null,
     shooter: h.src ? PB.get(h.src) : null, ammo: 'Standard', dist_m: h.range ? Math.round(h.range / 100) : null,
     hit: h, impact: h.impact,
@@ -1440,7 +1473,7 @@ export default async function match(id, navCtx) {
   const outcomeWord = s => s.outcome === 'deflect' ? 'Bounced' : 'Went through';
   const ROWS = 6;   // as many shells as a card lists
   // Who else is being hit while this card is up, so it is clear the card isn't about them.
-  const alsoHit = b => { const n = new Map(); for (const q of bursts) if (q !== b && q.target !== b.target && q.end <= b.last + 0.6 && q.last >= b.end - 0.6) n.set(q.target, (n.get(q.target) ?? 0) + q.shots.length); return n.size ? `Also under fire: ${[...n].map(([name, k]) => `${PB.get(name)?.tank ?? name}${k > 1 ? ` ×${k}` : ''}`).join(', ')}` : null; };
+  const alsoHit = (b, among = bursts) => { const n = new Map(); for (const q of among) if (q !== b && q.target !== b.target && q.end <= b.last + 0.6 && q.last >= b.end - 0.6) n.set(q.target, (n.get(q.target) ?? 0) + q.shots.length); return n.size ? `Also under fire: ${[...n].map(([name, k]) => `${PB.get(name)?.tank ?? 'a tank'}${k > 1 ? ` ×${k}` : ''}`).join(', ')}` : null; };
   // Which burst to show at t. The one on screen stays at least 1.1 s, unless a more important one (on you) lands, so the card doesn't flicker.
   const pickShot = (t, cam, skip = null) => {
     let best = null, top = -1;
@@ -1681,7 +1714,7 @@ export default async function match(id, navCtx) {
   const swatches = (list, text) => el('span', { class: 'mv-key' }, list.map(([c, shape]) => el('i', { class: `mv-sw ${shape ?? 'line'}`, style: `--c:${c}` })), text);
   // A contextual legend: always the three team colours, then only what is switched on, at most seven entries.
   const keyFor = () => {
-    const team = [swatch(C.me, YOU), swatch(C.ally, OURS), swatch(C.enemy, 'Enemy')];
+    const team = [swatch(C.me, `${YOU} (white line)`), swatch(C.ally, OURS), swatch(C.enemy, 'Enemy')];
     if (view.layer === 'damage') return el('div', { class: 'legend mv-legend' }, ...team, swatch('#fff', 'Destroyed', 'x'), el('span', { class: 'mv-key dim' }, 'Bigger dot, bigger hit. A line runs to the shooter when known.'));
     if (view.layer === 'contact') return el('div', { class: 'legend mv-legend' }, el('span', { class: 'mv-key dim' }, 'Bright areas: tanks of both teams within 150 m of each other, counting only enemies the game showed you.'));
     if (view.layer === 'history') return el('div', { class: 'legend mv-legend' }, swatch(WON, 'Your tanks stood here more in wins'), swatch(LOST, 'More in losses'), swatch(C.ink, 'About the same in both', 'ring'), el('span', { class: 'mv-key dim' }, 'A ring shows what each teammate\'s spot is like right now. No ring: fewer than 3 games had a tank there.'));
@@ -1690,7 +1723,7 @@ export default async function match(id, navCtx) {
     const iso = view.layer === 'iso';
     if (!iso && view.depth && elev) extra.push(el('span', { class: 'mv-key' }, `${Math.round(elev.z_min)} m`, el('i', { class: 'mv-ramp', style: `background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(depthCss).join(',')})` }), `${Math.round(elev.z_max)} m`));
     if (view.shots && shots.length) extra.push(swatches([['#f87171'], ['#fbbf24'], [C.soft]], 'Shell: hit, bounced, missed'));
-    if (P.some(p => p.line?.spotted?.length)) extra.push(swatch(SPOT, 'Seen by the enemy', 'ring'));
+    if (P.some(p => p.line?.spotted?.length)) extra.push(el('span', { class: 'mv-key', style: `color:${SPOT}` }, eyeIcon(), el('span', { style: 'color:var(--soft)' }, 'Seen by the enemy')));
     if (view.zones) extra.push(swatches(Object.values(ZONE).map(([c]) => [c, 'sq']), 'Heal, ammo, energy zones'));
     if (!iso && view.spotLines && spotting) extra.push(swatch(SPOT, 'Spotter line (dashed: guessed)', 'line'));
     if (!iso && view.aimLines) extra.push(swatch(C.ink, 'Gun aim', 'line'));
@@ -1847,9 +1880,10 @@ export default async function match(id, navCtx) {
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);
       s.row.title = `${s.p.name} · ${s.p.tank}${dead ? ' · destroyed' : ''}${dead ? '' : (spotText(s.p, t) ?? (seen ? ' · spotted by the other team' : '')).replace(/^(?=\S)/, ' · ')}`;
     }
+    if (capText) for (const [i, line] of [capture.ours, capture.theirs].entries()) { const n = captureAt(line, t), text = n >= 100 ? 'base captured' : `base ${n}%`; if (capText[i].textContent !== text) { capText[i].textContent = text; capText[i].classList.toggle('on', n > 0); } }
     spotCursor.style.left = `${end ? t / end * 100 : 0}%`;
     const recent = [];
-    for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? YOU : h.victim} −${num(h.amount)}`, h.src ? `${byWord(h).replace('traced ', '').replace(' from', '')} ${h.src === me?.name ? 'you' : PB.get(h.src)?.tank ?? '?'}${h.unseen ? ', out of sight' : ''}` : 'unseen', PB.get(h.victim)]);
+    for (const h of hits) if (h.t <= t && t - h.t <= 12) recent.push([h.t, `${h.victim === me?.name ? YOU : h.victim} −${num(h.amount)}`, h.src ? `${h.how === 'missile' ? byWord(h) : byWord(h).replace('traced ', '').replace(' from', '')} ${h.src === me?.name ? 'you' : PB.get(h.src)?.tank ?? '?'}${h.unseen ? ', out of sight' : ''}` : 'unseen', PB.get(h.victim)]);
     for (const a of abilities) if (a.t <= t && t - a.t <= 12 && a.kind !== 'bush') recent.push([a.t, `${KIND[a.kind]}`, a.owner ? `${a.likely ? 'likely ' : ''}${a.owner.me ? 'you' : a.owner.tank}` : '', a.owner]);
     for (const d of m.deaths) if (d.t <= t && t - d.t <= 12) recent.push([d.t, `${d.victim === me?.name ? YOU : PB.get(d.victim)?.tank ?? d.victim} destroyed`, d.killer ? `by ${d.killer === me?.name ? 'you' : PB.get(d.killer)?.tank ?? '?'}` : '', PB.get(d.victim)]);
     if (view.crits) for (const c of critList) if (c.t <= t && t - c.t <= 12) recent.push([c.t, `${CRIT[c.kind]} knocked out`, c.p.me ? 'you' : c.p.tank, c.p]);
@@ -1857,22 +1891,24 @@ export default async function match(id, navCtx) {
     feed.replaceChildren(...recent.slice(0, 7).map(([at, what, why, who]) => { const li = el('li', {}, el('span', { class: 'num' }, clock(at)), el('i', { class: 'mv-sw dot', style: `--c:${who ? color(who) : C.soft}` })); const b = el('b'); b.textContent = what; li.append(b, el('small', {}, why)); return li; }),
       ...(recent.length ? [] : [el('li', { class: 'none' }, 'Nothing in the last 12 s')]));
   }
+  const capText = capture && [el('span', { class: 'mv-cap', title: `${OURS} on the enemy base. 100% ends the match` }), el('span', { class: 'mv-cap', title: 'The enemy team on your base. 100% ends the match' })];
   const sidebar = el('aside', { class: 'mv-side', 'aria-label': 'Tanks: health and damage taken' },
     el('div', { class: 'mv-teams' },
-      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, OURS), sideRows.filter(s => s.p.side !== 'enemy').map(s => s.row)),
-      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, 'Enemy team'), sideRows.filter(s => s.p.side === 'enemy').map(s => s.row))),
+      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, OURS, capText?.[0]), sideRows.filter(s => s.p.side !== 'enemy').map(s => s.row)),
+      el('div', { class: 'mv-team' }, el('div', { class: 'eyebrow' }, 'Enemy team', capText?.[1]), sideRows.filter(s => s.p.side === 'enemy').map(s => s.row))),
     el('div', { class: 'mv-feedbox' }, el('div', { class: 'eyebrow' }, 'Last 12 seconds'), feed));
 
   // ---------- Export a clip: WebM through WebCodecs (webm.js), or a small GIF ----------
   const clipTools = { end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getFollow: () => view.follow, players: P.filter(p => p.track.length).sort((a, b) => !!b.me - !!a.me || (a.side === 'enemy') - (b.side === 'enemy')).map(p => [p.name, `${p.me ? YOU : p.name} (${p.tank}${p.side === 'enemy' ? ', enemy' : ''})`]), start: job => { exporting = job; }, done: () => { exporting = null; },
     // camera: 'full' (the whole map), 'now' (what's on screen), or { follow: a player's name }.
     frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, film = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
+      await image?.finer;
       const base = makeView(w, h, ratio), lockedLayer = view.layer, iso = lockedLayer === 'iso', name = camera.follow ?? (camera === 'now' ? view.follow : null);
       const zoomed = camera === 'now' || name, iso0 = zoomed ? { ...isoCam } : { ...ISO_DEFAULT, zScale: isoCam.zScale }, share = V ? base.k / V.k : 1;
       if (iso) { ensureIso(); await Promise.all([isoReady, landReady]); }
       else if (film && ensureIso()) {   // the shadows of buildings and rocks, on the flat map too
         await landReady; const g = base.base.getContext('2d'), c = el('canvas'), side = c.width = c.height = 2048, [x0, y0] = base.at(isoTerrain.x0, isoTerrain.y0), [x1, y1] = base.at(isoTerrain.x0 + isoTerrain.size, isoTerrain.y0 + isoTerrain.size);
-        if (isoTerrain.relief) { paintShadows(c.getContext('2d'), side, isoTerrain, 2); g.save(); g.setTransform(base.base.width / w, 0, 0, base.base.height / h, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, x0, y0, x1 - x0, y1 - y0); g.restore(); }
+        if (isoTerrain.relief) { paintShadows(c.getContext('2d'), side, isoTerrain, 2); for (const at of [g, base.over?.getContext('2d')]) if (at) { at.save(); at.setTransform(at.canvas.width / w, 0, 0, at.canvas.height / h, 0, 0); at.imageSmoothingQuality = 'high'; at.drawImage(c, x0, y0, x1 - x0, y1 - y0); at.restore(); } }
       }
       if (iso && V && zoomed) { const part = Math.min(w, h) / Math.min(V.w, V.h); iso0.panX *= part; iso0.panY *= part; }
       const fit = name && near === 'fight'; if (name) iso0.zoom = +near || followZoom(iso0.zoom);
@@ -1902,12 +1938,61 @@ export default async function match(id, navCtx) {
       const kept = clipShots(shots.filter(s => s.end + TRACER.linger >= from && s.t <= to), name, inView), seen = (p, t) => { const at = pos(p, t); return !!at && inView(at.x, at.y, t); };
       // What is heard: the shells the clip shows, everything that blows up and the fires. Louder in the picture and for the tank it follows, and from its side.
       const soundOf = (kind, t, x, y, loud, mine) => { const v = viewAt(clamp(t, from, to)), [px, py] = (iso && isoTerrain ? placeOn(isoTerrain, v.isoCam, w, h) : v.at)(x, y), off = Math.max(0, -px / w, px / w - 1, -py / h, py / h - 1); return { t, kind, gain: loud * (mine ? 1 : .6) / (1 + off * 5), pan: clamp((px / w - .5) * 1.3, -.8, .8) }; };
+      // How big a gun sounds, 0 to 1: the damage of its shell, from Ikarus (85) to Arbalest (400). The replay's own figure first, then GameData's.
+      const heft = (p, ammo = null) => clamp(((p?.bld?.ShellDamage?.[0] ?? p?.stats?.ShellDamage ?? 240) * (catalog?.ammo?.[ammo]?.modifiers?.damage ?? 1) - 85) / 315, 0, 1);
+      const heard = (kind, who, x, y, t, loud, weight = .5) => (!!name && who === name) || inView(x, y, t) ? [{ ...soundOf(kind, t, x, y, loud, !!name && who === name), weight, src: who ?? null }] : [];
+      const byTank = (kind, p, t, loud, weight) => { const at = p && pos(p, t); return at ? heard(kind, p.name, at.x, at.y, t, loud, weight) : []; };
+      // Guns the replay heard fire but whose shell it never followed (about 4 in 10). The cue comes about 0.1 s after the shell is first seen, at most 0.65 s.
+      const lostFires = () => {
+        const used = new Set(), all = [...shots, ...muzzles], out = [], cues = (tel.cues?.fires ?? []).filter(q => q[1]), left = [];
+        const take = (t, fits) => { const s = all.filter(q => !used.has(q) && q.t - t > -.65 && q.t - t < .25 && fits(q)).sort((a, b) => Math.abs(a.t - t + .1) - Math.abs(b.t - t + .1))[0]; if (s) used.add(s); return s; };
+        for (const [t, who] of cues) if (!take(t, s => s.by === who)) left.push([t, who]);
+        for (const [t, who] of left) {
+          const p = PB.get(who), at = p && pos(p, t); if (!at) continue;
+          const behind = s => { if (s.by || s.x1 == null) return false; const dx = s.x0 - s.x1, dy = s.y0 - s.y1, l = Math.hypot(dx, dy) || 1, vx = at.x - s.x0, vy = at.y - s.y0, along = (vx * dx + vy * dy) / l; return along > -500 && along < 40000 && Math.abs(vx * dy - vy * dx) / l < Math.max(800, .04 * along); };
+          if (!take(t, behind)) out.push({ t: t - .1, p });
+        }
+        // Shells of one burst can arrive in one message with one time: put them a reload within the clip apart.
+        const next = new Map(); for (let i = out.length - 1; i >= 0; i--) { const q = out[i], after = next.get(q.p), gap = q.p.bld?.IntraClipReloadTime?.[0] ?? q.p.stats?.IntraClipReloadTime ?? 0; if (after != null && after - q.t < .05 && gap > 0 && gap < .5) q.t = after - gap; next.set(q.p, q.t); }
+        return out;
+      };
+      const mineHits = (m.ability_impact?.mines ?? []).flatMap(e => e.events ?? []);   // estimated from the damage and the path driven
+      // Damage no sound explains yet: rams, and shells the replay never followed. Left out: what a shell or a missile already plays, burning, and losses only the running totals show (up to 1.8 s late).
+      const lostHits = () => {
+        const claimed = new Set(shots.map(s => s.hit).filter(Boolean)), spare = new Set(shots.filter(s => s.outcome === 'hit' && !s.hit)), out = [];
+        for (const h of hits) {
+          if (h.shot || claimed.has(h) || h.unseen || mineHits.some(q => q.target === h.victim && Math.abs(q.t - h.t) <= .15)) continue;
+          const v = PB.get(h.victim), at = v && (pos(v, h.t) ?? (h.x != null ? h : null)); if (!at) continue;
+          if (h.how === 'ram') { out.push({ kind: 'ram', h, at }); continue; }
+          const s = [...spare].find(q => q.targetTank === h.victim && Math.abs(q.end - h.t) <= .6); if (s) { spare.delete(s); continue; }
+          if (blasts.some(b => b.kind === 'glom' && Math.abs(b.t - h.t) <= .6 && Math.hypot(b.x - at.x, b.y - at.y) < 2500)) continue;
+          if (h.amount <= 40 && critList.some(c => c.kind === 'fire' && c.p === v && h.t - c.t > -.3 && h.t - c.t < 15)) continue;
+          out.push({ kind: 'hit', h, at });
+        }
+        return out;
+      };
+      const PLACED = { bubble: ['bubble', .6], smoke: ['smoke', .6], ramp: ['ramp', .6], wall: ['wall', .6], spot_pulse: ['pulse', .5] };
+      const CUES = { 'Blink': ['blink', .6], 'Bush': ['smoke', .3], 'BurnDrone.Launch': ['mortar', .6], 'SiegeMode.Windup': ['siege', .6], 'SiegeMode.Cancel': ['siege', .35], 'Drone.Launch': ['jet', .35], 'Drone.Arrival': ['pulse', .35], 'HealingShot.Load': ['heal', .5], 'Minefield.Cast': ['stick', .5], 'Ram': ['jet', .6],
+        'Stealth.Windup': ['cloak', .6], 'Stealth.End': ['cloak', .35], 'Teleport.Cast': ['cloak', .4], 'Teleport.Depart': ['blink', .6], 'Teleport.Redirect.Cast': ['blink', .4], 'TurretRaise.Windup': ['raise', .6], 'TurretRaise.Lower': ['raise', .4], 'TurtleShell.Active': ['shell', .6], 'Sonar.Cast': ['pulse', .6], 'VTOL.Windup': ['raise', .4], 'VTOL.Thrust': ['jet', .7] };
       const sounds = () => [
-        ...[...kept].flatMap(s => { const mine = !!name && (s.shooter?.name === name || s.targetTank === name); return [soundOf('shot', s.t, s.x0, s.y0, .55, mine), ...(s.x1 == null ? [] : [soundOf({ hit: 'hit', deflect: 'bounce' }[s.outcome] ?? 'miss', s.end, s.x1, s.y1, s.outcome === 'hit' ? .8 : s.outcome === 'deflect' ? .6 : .25, mine)])]; }),
-        ...muzzles.map(s => soundOf('shot', s.t, s.x0, s.y0, .55, s.by === name)), ...blasts.map(b => soundOf(b.kind, b.t, b.x, b.y, 1, true)), ...burns.map(b => soundOf('fire', b.t, b.x, b.y, .5, false)),
+        ...[...kept].flatMap((s, i) => { const mine = !!name && (s.shooter?.name === name || s.targetTank === name), weight = heft(s.shooter, s.ammo), src = s.by ?? `unseen ${i}`, end = s.ammo === 'Heal' && s.outcome === 'miss' ? 'heal' : { hit: 'hit', deflect: 'bounce' }[s.outcome] ?? 'miss';
+          return [{ ...soundOf('shot', s.t, s.x0, s.y0, .55, mine), weight, src }, { ...soundOf(end, s.end, s.x1, s.y1, end === 'hit' ? .8 : end === 'miss' ? .35 : .6, mine), weight, src }]; }),
+        ...muzzles.flatMap(s => heard('shot', s.by, s.x0, s.y0, s.t, .55, heft(s.shooter, s.ammo))),
+        ...blasts.map(b => soundOf(b.kind, b.t, b.x, b.y, 1, true)), ...burns.map(b => soundOf('fire', b.t, b.x, b.y, .5, false)),
+        ...lostFires().flatMap(q => byTank('shot', q.p, q.t, .55, heft(q.p))),
+        ...lostHits().flatMap(({ kind, h, at }) => heard(kind, name && h.src === name ? name : h.victim, at.x, at.y, h.t, .8, kind === 'ram' ? .9 : heft(PB.get(h.src)))),
+        ...mineHits.flatMap(q => byTank('mine', PB.get(q.target), q.t, .8)),
+        ...missiles.flatMap(q => heard('missile', q.owner, q.x0, q.y0, q.t, .8)),
+        ...gloms.flatMap(q => { const at = (q.on && PB.get(q.on) && pos(PB.get(q.on), q.t)) || q; return heard('stick', name && q.on === name ? name : q.owner, at.x, at.y, q.t, .8); }),
+        ...abilities.filter(a => PLACED[a.kind] && a.x != null).flatMap(a => heard(PLACED[a.kind][0], a.owner?.name, a.x, a.y, a.t, PLACED[a.kind][1])),
+        ...abilities.filter(a => a.kind === 'bush' && a.end != null).flatMap(a => heard('burn', a.owner?.name, a.x, a.y, a.end, .4)),
+        ...[...cueEvents].flatMap(([who, list]) => list.filter(([, tag]) => CUES[tag]).flatMap(([t, tag]) => byTank(CUES[tag][0], PB.get(who), t, CUES[tag][1]))),
+        ...P.filter(p => p.code === 'Seeker').flatMap(p => (p.en?.casts ?? p.line?.abilities ?? []).flatMap(t => byTank('missile', p, t, .4, .2))),   // the snitch has no cue of its own, only the cast
+        ...critList.filter(c => c.kind === 'fire').flatMap(c => byTank('burn', c.p, c.t, .6)),
+        ...zoneUses.flatMap(u => heard(u.kind === 'heal' ? 'heal' : 'capture', null, u.x, u.y, u.t, .5)),
       ].filter(e => e.t >= from && e.t <= to && e.gain > .03);
       const only = { shot: s => kept.has(s), from: (src, victim, t) => src.name === name || victim === name || seen(src, t) };
-      const clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null }, nextShot = shotQueue(bursts.filter(b => !name || b.target === name || b.shots.some(s => s.shooter?.name === name)), burstPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
+      const shown = clipBursts(bursts, name, (who, t) => seen(PB.get(who), t)), clip = { shot: null, age: 0, frames: 0, left: false, model: null, info: null, bursts: shown }, nextShot = shotQueue(shown, burstPrio), g = off.getContext('2d', { willReadFrequently: !!gif, alpha: false }), extras = lockedLayer === 'replay' || lockedLayer === 'iso';
       return { off, sounds,
         // The armor model of a new shot has to be loaded before its first frame can be drawn.
         prepare: async t => {
@@ -1923,11 +2008,11 @@ export default async function match(id, navCtx) {
           const v = viewAt(t), shown = view.labels, you = view.you;
           view.labels = labels; view.you = me?.name ?? YOU;   // for this drawing only: the clip's own choice, and your name, as other people will watch it
           try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, only, film, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
-          if (action && extras && clip.shot) clipActionCam(g, v, t, clip);
+          if (action && extras && clip.shot) clipActionCam(g, v, t, clip, labels);
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
     },
-    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] }, exportBox = exportPanel(clipTools);
+    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] }, { button: exportBox, panel: exportSide } = exportPanel(clipTools);
   // The Action Cam and the tips as they look on the page, painted into a clip's frame.
   function panelBox(g, x, y, w, h, edge) { g.globalAlpha = .93; g.fillStyle = '#0d1418'; g.beginPath(); g.roundRect(x, y, w, h, 9); g.fill(); g.globalAlpha = 1; g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1; g.stroke(); if (edge) { g.fillStyle = edge; g.beginPath(); g.roundRect(x, y, 4, h, [9, 0, 0, 9]); g.fill(); } }
   function wrapText(g, text, width, most) {
@@ -1936,11 +2021,12 @@ export default async function match(id, navCtx) {
     return lines;
   }
   const clipTracer = clip => burstTracer(clip.shot, clip.shot.end - .18 + clip.age);
-  function clipActionCam(g, v, t, clip) {
-    const burst = clip.shot, many = burst.shots.length > 1, s = burst.shots[0], imp = s.impact, target = PB.get(burst.target), at = burst.end - .18 + clip.age, also = alsoHit(burst), k = clamp(v.w / 760, 0.62, 1.4), W = 236 * k, x = clip.left ? 10 : v.w - W - 10, y = clip.left ? 66 : 10, pad = 9 * k, ih = 152 * k, col = !many && s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
+  function clipActionCam(g, v, t, clip, labels) {   // names only when the clip shows names
+    const who = p => !p ? '?' : labels === 'player' ? `${p.name} · ${p.tank}` : p.tank, by = p => labels === 'player' && p.me ? p.name : p.tank;
+    const burst = clip.shot, many = burst.shots.length > 1, s = burst.shots[0], imp = s.impact, target = PB.get(burst.target), at = burst.end - .18 + clip.age, also = alsoHit(burst, clip.bursts), k = clamp(v.w / 760, 0.62, 1.4), W = 236 * k, x = clip.left ? 10 : v.w - W - 10, y = clip.left ? 66 : 10, pad = 9 * k, ih = 152 * k, col = !many && s.outcome === 'deflect' ? '#fbbf24' : '#f87171';
     clip.model.setTracer(clipTracer(clip), true);
     const landed = burst.shots.filter(q => at >= q.end), sum = landed.reduce((q, x) => q + (x.hit?.amount ?? 0), 0);
-    const lines = many ? [[`On ${target?.name ?? '?'} · ${target?.tank ?? '?'}${sum ? ` −${num(sum)}` : ''}`, 700, '#f1f5f4'], ...burst.shots.slice(0, ROWS).map((q, n) => [`${n + 1}  ${q.shooter ? (q.shooter.me ? q.shooter.name : q.shooter.tank) : 'Unseen'} · ${outcomeWord(q).toLowerCase()}${q.hit?.amount ? ` −${num(q.hit.amount)}` : ''}`, 600, at < q.end ? 'rgba(151,166,164,.25)' : q.outcome === 'deflect' ? '#fbbf24' : '#f87171']), [burst.shots.length > ROWS ? `and ${burst.shots.length - ROWS} more` : null, 500, '#97a6a4'], [also, 500, '#97a6a4']].filter(l => l[0]) : [[`${target?.name ?? '?'} · ${target?.tank ?? '?'}`, 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${s.shooter.me ? s.shooter.name : s.shooter.tank}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col], [also, 500, '#97a6a4']].filter(l => l[0]);
+    const lines = many ? [[`On ${who(target)}${sum ? ` −${num(sum)}` : ''}`, 700, '#f1f5f4'], ...burst.shots.slice(0, ROWS).map((q, n) => [`${n + 1}  ${q.shooter ? by(q.shooter) : 'Unseen'} · ${outcomeWord(q).toLowerCase()}${q.hit?.amount ? ` −${num(q.hit.amount)}` : ''}`, 600, at < q.end ? 'rgba(151,166,164,.25)' : q.outcome === 'deflect' ? '#fbbf24' : '#f87171']), [burst.shots.length > ROWS ? `and ${burst.shots.length - ROWS} more` : null, 500, '#97a6a4'], [also, 500, '#97a6a4']].filter(l => l[0]) : [[who(target), 700, '#f1f5f4'], [`${imp.label} · ${imp.plateAngle}° (${imp.angleWord})`, 500, '#c3cfcd'], [`${s.shooter ? `${by(s.shooter)}, ` : ''}${penWords(s)}`, 500, '#97a6a4'], [armorLine(clip.info, s.outcome), 500, '#97a6a4'], [[s.hit?.amount ? `−${num(s.hit.amount)} HP` : null, s.dist_m != null ? `${s.dist_m} m` : null].filter(Boolean).join(' · '), 700, col], [also, 500, '#97a6a4']].filter(l => l[0]);
     font(g, 11.5 * k); const rows = lines.flatMap(([text, weight, c]) => { font(g, 11.5 * k, weight); return wrapText(g, text, W - pad * 2, 4).map(q => [q, weight, c]); }), H = pad * 2 + 20 * k + ih + 6 + rows.length * 15 * k;
     panelBox(g, x, y, W, H); g.textAlign = 'left'; font(g, 10.5 * k, 800); const badge = many ? `${burst.shots.length} SHOTS` : s.outcome === 'deflect' ? 'BOUNCED' : 'PENETRATED', bw = g.measureText(badge).width + 10 * k;
     g.fillStyle = col; g.beginPath(); g.roundRect(x + pad, y + pad, bw, 16 * k, 8 * k); g.fill(); g.fillStyle = '#0b1114'; g.fillText(badge, x + pad + 5 * k, y + pad + 11.8 * k); font(g, 11.5 * k, 700); g.fillStyle = '#f1f5f4'; g.fillText('Action cam', x + pad + bw + 7 * k, y + pad + 12 * k);
@@ -1980,7 +2066,7 @@ export default async function match(id, navCtx) {
   };
   const myComp = P.filter(p => p.side !== 'enemy'), foeComp = P.filter(p => p.side === 'enemy');
   const compLine = myComp.length && foeComp.length ? `Lineup: ${compText(myComp)} vs ${compText(foeComp)}.` : '';
-  const head = el('section', { class: 'card match-head mv-head' },
+  const head = artBehind(el('section', { class: 'card match-head mv-head' },
     el('div', { class: 'mh-title' },
       el('div', { class: 'mv-crumbs' }, el('button', { class: 'act ghost small', type: 'button', onclick: () => show('matches') }, '← All matches'),
         m.map ? el('button', { class: 'act ghost small', type: 'button', onclick: () => show('briefing', { map: m.map }) }, `${m.map} briefing`) : null,
@@ -1991,15 +2077,16 @@ export default async function match(id, navCtx) {
       leftLine || m.result_note ? el('p', { class: 'mv-left' }, leftLine ?? '', leftLine && m.result_note ? ' ' : '', m.result_note ?? '', resultSource) : null),
     you ? el('div', { class: 'tiles six' }, tile('Damage dealt', num(me.damage), me.damage == null ? 'not recorded' : null), tile('Kills', num(me.kills)),
       tile('Damage taken', num(me.damage_taken ?? you.taken), me.damage_taken == null && you.taken != null ? 'from your health' : null), tile(you.died ? 'Alive for' : 'Survived', clock(you.alive), you.died && you.killer ? `killed by ${you.killer_tank ?? you.killer}` : null, { tone: you.died ? null : 'good' }),
-      tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null);
+      tile('Driven', `${num(you.travelled_m)} m`), tile('Nearest teammate', you.ally_gap_m == null ? '–' : `${you.ally_gap_m} m`, 'on average')) : null), m.map);
 
   const viewer = el('section', { class: 'card mv-viewer' },
+    replayHint(),
     m.fit?.approx ? note('This map is lined up from where tanks drove, not yet checked against the in-game minimap, so spots may be off by up to half a square.') : null,
     controls,
     el('div', { class: 'mv-body' },
       el('div', { class: 'mv-stage' }, el('div', { class: 'mv-mapwrap' }, canvas, popup, actionCamEl, tipToastEl, followChip),
         el('div', { class: 'mv-scrubber-wrap' }, el('div', { class: 'tools player' }, play, speedBox, el('div', { class: 'mv-slider-box' }, fightBar, slider, momentBar), time), el('div', { class: 'mv-fight-row', hidden: !lanes.length && !opening }, fightLine, skipBtn)), histBox),
-      sidebar),
+      el('div', { class: 'mv-right' }, exportSide, sidebar)),
     el('div', { class: 'mv-foot' }, keys, help));
 
   // ---------- Sub-tabs ----------
@@ -2027,7 +2114,7 @@ export default async function match(id, navCtx) {
           hp.slice(1).map(([t, v], i) => ({ t, v, by: v - hp[i][1] })), 'Every change as a list')) : null,
       you?.taken_by.length ? card({ eyebrow: 'Damage taken', title: theirs ? `Who hurt ${YOU}` : 'Who hurt you', summary: 'By the likely source of each hit. "Unseen": no enemy the game showed you was in range.' },
         hbars(you.taken_by.map(([tank, v]) => ({ label: tank, value: v, text: `${num(v)} · ${pct(v / you.taken)}`, cls: 'enemy' }))),
-        tableView([{ head: 'Time', num: true, cell: h => clock(h.t) }, { head: 'Lost', num: true, cell: h => num(h.amount) }, { head: 'Likely from', cell: h => h.src ? `${PB.get(h.src)?.tank ?? '?'}${h.how === 'ram' ? ' (ram)' : h.exact ? ' (kill)' : h.sure ? '' : h.shot ? ' (traced shell)' : ' (likely)'}` : 'Unseen' },
+        tableView([{ head: 'Time', num: true, cell: h => clock(h.t) }, { head: 'Lost', num: true, cell: h => num(h.amount) }, { head: 'Likely from', cell: h => h.src ? `${PB.get(h.src)?.tank ?? '?'}${h.how === 'ram' ? ' (ram)' : h.how === 'missile' ? ' (missile)' : h.exact ? ' (kill)' : h.sure ? '' : h.shot ? ' (traced shell)' : ' (likely)'}` : 'Unseen' },
           { head: 'Range', num: true, cell: h => h.range ? `${Math.round(h.range / 100)} m` : '–' }, { head: 'Square', cell: h => h.square ?? '–' }], hitsOnMe, 'Every hit as a list')) : null,
       m.breakdown ? card({ eyebrow: 'Breakdown', title: 'By square and phase' },
         m.breakdown.lines.length ? el('ul', { class: 'lessons' }, m.breakdown.lines.map(text => el('li', {}, text))) : null,
@@ -2100,6 +2187,9 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   const shape = pick('Shape', [['1', 'Square'], [String(16 / 9), 'Wide 16:9']], '1');
   const fps = pick('Frames per second', [['10', '10 fps'], ['15', '15 fps'], ['30', '30 fps'], ['60', '60 fps']], '30');
   const quality = pick('Quality', [['0.05', 'Small file'], ['0.12', 'Good quality'], ['0.25', 'Best quality']], '0.12');
+  const LIMITS = [['20', 'Discord, free (20 MB)'], ['50', 'Discord Nitro Basic (50 MB)'], ['100', 'Discord, boosted server (100 MB)'], ['1000', 'Discord Nitro (1 GB)'], ['0', 'No limit']], kept = localStorage.getItem('tyr-clip-limit');
+  const limit = pick('Largest file', LIMITS, LIMITS.some(([v]) => v === kept) ? kept : '20');
+  limit.addEventListener('change', () => localStorage.setItem('tyr-clip-limit', limit.value));
   const speed = pick('Playback speed', [['1', '1× (real time)'], ['2', '2×'], ['4', '4×'], ['8', '8×']], '4');
   const status = el('span', { class: 'note mv-export-status' });
   const go = el('button', { class: 'act main', type: 'button' }, 'Export');
@@ -2109,11 +2199,21 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   let lastFollow = null;
   // The clip is laid out on a page LAYOUT px high whatever the window is, then drawn with as many pixels as asked for.
   const LAYOUT = 760, even = n => Math.round(n / 2) * 2;
-  const dims = () => { const h = +scale.value, w = even(h * +shape.value); return { w, h, cssW: w / h * LAYOUT, ratio: h / LAYOUT }; };
+  const dims = (h = +scale.value) => { const w = even(h * +shape.value); return { w, h, cssW: w / h * LAYOUT, ratio: h / LAYOUT }; };
   const bitrate = () => { const { w, h } = dims(); return clamp(w * h * +fps.value * +quality.value, 1e6, 80e6); };
   // Every frame gets the same picture quality, so the size depends on how much moves. Bits per pixel measured on real 4K clips; smaller pictures need more for each pixel.
   const QUANT = { '0.05': [50, .032], '0.12': [38, .04], '0.25': [24, .074] };
-  const likely = secs => { const { w, h } = dims(); return secs * w * h * +fps.value * QUANT[quality.value][1] * (8294400 / (w * h)) ** .35 * (area.value[0] === '@' && near.value === 'fight' ? 1.6 : 1) / 8e6; };
+  const likely = (secs, height, rate = +fps.value, q = quality.value) => { const { w, h } = dims(height); return secs * w * h * rate * QUANT[q][1] * (8294400 / (w * h)) ** .35 * (area.value === 'full' ? .75 : area.value[0] === '@' && near.value === 'fight' ? 1.8 : 1.1 * Math.sqrt(+speed.value)) / 8e6; };
+  // The most the pictures may take, in bytes: the limit less the sound and a little to spare. How far below the quality asked for that is: 1 fits as it is.
+  const room = secs => (+limit.value ? Math.max(1e5, +limit.value * 1e6 * .96 - (extra.sound.checked ? secs * 17500 : 0)) : Infinity);
+  // What a clip is made at. When the limit is too small for what was picked, quality goes down to Good first, then 60 frames a second to 30, and only then the size: that order keeps the picture sharp longest.
+  const plan = secs => {
+    const picked = +fps.value, floor = +quality.value > .12 ? '0.12' : quality.value, over = (h, f, q) => likely(secs, h, f, q) * 1e6 / room(secs);
+    const ways = [2160, 1440, 1080, 720, 540].filter(h => h <= +scale.value).flatMap(h => (picked > 30 ? [[h, picked], [h, 30]] : [[h, picked]])), [h, f] = ways.find(([h, f]) => over(h, f, floor) <= 2.2) ?? ways.at(-1);
+    return { h, f, over: over(h, f), tight: over(h, f, floor) > 3 };
+  };
+  const sizeText = secs => { const { h, f, over, tight } = plan(secs), less = [h < +scale.value ? `${h}p` : null, f < +fps.value ? `${f} fps` : null].filter(Boolean).join(' and ');
+    return `${over <= 1 ? `roughly ${Math.max(1, Math.round(likely(secs, h, f)))} MB` : `kept under ${limit.value} MB`}${less ? `, made at ${less} so it stays sharp` : ''}${tight ? '. That is tight: a shorter clip will look better' : ''}`; };
   const sizeNote = el('small', { class: 'note' });
   const setRange = (t0, t1) => {
     const a = clamp(t0, 0, end), b = clamp(t1, Math.min(end, a + 1), end);
@@ -2121,8 +2221,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     refresh();
   };
   // How far each frame moves the match on: a fixed step, or the Bullet cam's own pace.
-  const stepAt = t => (extra.bullet.checked ? pace(t) : +speed.value) / +fps.value;
-  const framesFor = (a, b) => { let n = 1; for (let t = a; t < b && n < 40000; t += stepAt(t)) n++; return n; };
+  const stepAt = (t, rate) => (extra.bullet.checked ? pace(t) : +speed.value) / rate;
+  const framesFor = (a, b, rate = +fps.value) => { let n = 1; for (let t = a; t < b && n < 40000; t += stepAt(t, rate)) n++; return n; };
   const refresh = () => {
     const follow = getFollow();   // locking on a tank picks it here too
     if (follow !== lastFollow) { if (follow) area.value = `@${follow}`; else if (area.value === `@${lastFollow}`) area.value = 'full'; lastFollow = follow; }
@@ -2133,7 +2233,7 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     speed.disabled = extra.bullet.checked; speed.title = extra.bullet.checked ? 'Bullet cam sets the speed' : '';
     if (format.value === 'gif' && +scale.value > 720) scale.value = '720';
     const { w, h } = dims(); sizeNote.textContent = `${w} × ${h} px`;
-    quality.disabled = extra.sound.disabled = format.value === 'gif';
+    quality.disabled = limit.disabled = extra.sound.disabled = format.value === 'gif';
     if (format.value === 'gif' && +fps.value > 15) fps.value = '15';
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
     if (t0 != null && t1 != null && t1 > t0 && t0 >= 0 && end > 0) {
@@ -2141,13 +2241,13 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
       rangeFill.style.left = `${(a / end) * 100}%`;
       rangeFill.style.width = `${Math.max(1.5, ((b - a) / end) * 100)}%`;
       const estFrames = framesFor(a, b), secs = estFrames / +fps.value;
-      clipInfo.textContent = `Clip: ${clock(b - a)} (${clock(a)}–${clock(b)}) · plays for ${clock(secs)}${format.value === 'gif' ? ` (${estFrames} frames)` : ` · roughly ${Math.max(1, Math.round(likely(secs)))} MB`}`;
+      clipInfo.textContent = `Clip: ${clock(b - a)} (${clock(a)}–${clock(b)}) · plays for ${clock(secs)}${format.value === 'gif' ? ` (${estFrames} frames)` : ` · ${sizeText(secs)}`}`;
     } else {
       rangeFill.style.width = '0%';
       clipInfo.textContent = 'Enter a valid m:ss range.';
     }
   };
-  for (const s of [format, scale, shape, quality, fps, speed, area]) s.addEventListener('change', refresh);
+  for (const s of [format, scale, shape, quality, limit, fps, speed, area]) s.addEventListener('change', refresh);
   for (const inp of [from, to]) inp.addEventListener('input', refresh);
   // The name comes from the range that was exported (read when Export was pressed), never from what the boxes say later.
   const download = (blob, ext, a0, b0) => {
@@ -2159,13 +2259,13 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     if (job) return job.cancel();
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
     if (t0 == null || t1 == null || t1 <= t0 || t0 < 0) { status.textContent = 'Use m:ss times, with the end after the start.'; return; }
-    const rate = +fps.value, bullet = extra.bullet.checked, pick1 = +speed.value, stepOf = t => (bullet ? pace(t) : pick1) / rate, last = Math.min(t1, end), first = clamp(t0, 0, end);
+    const bullet = extra.bullet.checked, pick1 = +speed.value, stepOf = t => (bullet ? pace(t) : pick1) / rate, last = Math.min(t1, end), first = clamp(t0, 0, end), made0 = format.value === 'gif' ? { h: +scale.value, f: +fps.value } : plan(framesFor(first, last) / +fps.value), rate = made0.f;
     if (!(last > first)) { status.textContent = 'That range is past the end of the match.'; return; }
-    const { w: outW, h: outH, cssW, ratio } = dims(), camera = area.value[0] === '@' ? { follow: area.value.slice(1) } : area.value, total = framesFor(first, last);
+    const total = framesFor(first, last, rate), { w: outW, h: outH, cssW, ratio } = dims(made0.h), camera = area.value[0] === '@' ? { follow: area.value.slice(1) } : area.value;
     let cancelled = false; job = { cancel: () => { cancelled = true; } }; start(job); go.textContent = 'Cancel';
     const finish = text => { status.textContent = text; go.textContent = 'Export'; job = null; done(); };
     if (format.value === 'gif' && total > 900) return finish(`That is ${total} frames; pick a shorter range, a faster speed or fewer fps (900 at most).`);
-    const size = likely(total / rate); if (format.value !== 'gif' && size > 1000) return finish(`That could reach ${(size / 1000).toFixed(1)} GB. Pick a shorter range, a faster speed, a smaller size or lower quality (1 GB at most).`);
+    const size = likely(total / rate, outH, rate); if (format.value !== 'gif' && !+limit.value && size > 1000) return finish(`That could reach ${(size / 1000).toFixed(1)} GB. Pick a shorter range, a faster speed, a smaller size or lower quality (1 GB at most).`);
     status.textContent = 'Getting ready…';
     let made; try { made = await frame(cssW, LAYOUT, ratio, camera, { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif', film: extra.film.checked, labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: first, to: last, fps: rate }); } catch (err) { return finish(`Could not draw the clip: ${err.message}`); }
     const { off, draw, prepare, sounds } = made;
@@ -2180,10 +2280,10 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
       download(gif.done(), 'gif', first, last); return finish('GIF saved.');
     }
     // Every frame is drawn, then encoded with its own exact time. A slow frame makes the export take longer, never the video stutter.
-    let video;
+    const most = +limit.value; let video;
     try {
       if (off.width !== outW || off.height !== outH) { off.width = outW; off.height = outH; }
-      video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), quantizer: QUANT[quality.value][0] });
+      video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), quantizer: QUANT[quality.value][0], limit: room(total / rate), total, guess: size * 1e6 });
       const began = performance.now(), times = []; let shown = began;
       for (let i = 0, t = first; i < total; i++, t = Math.min(last, t + stepOf(t))) {
         if (cancelled) { video.cancel(); return finish('Cancelled.'); }
@@ -2193,34 +2293,33 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
       }
       status.textContent = 'Finishing…';
       const audio = extra.sound.checked ? await soundtrack(placeSounds(sounds(), times, rate), times.length / rate).catch(() => null) : null;
-      const file = await video.finish(audio); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB${extra.sound.checked && !audio ? ', without sound: this PC can\'t encode it' : ''}.`);
+      const file = await video.finish(audio); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB${most && file.size > most * 1e6 ? `, over the ${most} MB you picked: try a lower resolution or a shorter clip` : ''}${extra.sound.checked && !audio ? ', without sound: this PC can\'t encode it' : ''}.`);
     } catch (err) { video?.cancel(); finish(`Could not make the video: ${err.message}`); }
   });
-  const nowBtn = (input, text) => el('button', { class: 'act ghost small', type: 'button', onclick: () => { input.value = clock(getNow()); refresh(); } }, text);
+  const nowBtn = input => el('button', { class: 'act ghost small', type: 'button', title: 'Use the moment on screen', onclick: () => { input.value = clock(getNow()); refresh(); } }, 'Now');
   const presetBtn = (text, fn) => el('button', { class: 'act ghost small', type: 'button', onclick: fn }, text);
-  const fightPresets = fights.slice(0, 4).map((f, idx) =>
-    presetBtn(`Fight ${idx + 1} · ${clock(f.start)}–${clock(f.end)}`, () => setRange(f.start, f.end))
-  );
+  const fightPick = fights.length ? el('select', { 'aria-label': 'Export a fight' }, el('option', { value: '' }, 'A fight…'), fights.map((f, i) => el('option', { value: i }, `Fight ${i + 1}: ${clock(f.start)} to ${clock(f.end)}`))) : null;
+  fightPick?.addEventListener('change', () => { const f = fights[fightPick.value]; if (f) { setRange(f.start, f.end); seek?.(f.start); } fightPick.value = ''; });
+  const picks = (...list) => el('div', { class: 'mv-exp-picks' }, list.map(([text, pick, wide]) => el('div', { class: `mv-exp-pick${wide ? ' wide' : ''}` }, el('small', { 'aria-hidden': 'true' }, text), pick)));
   refresh();
-  return el('details', { class: 'mv-export', ontoggle: refresh }, el('summary', { class: 'act' }, 'Export clip'),
-    el('div', { class: 'mv-export-box' },
-      el('div', { class: 'mv-export-row' },
-        el('label', {}, 'From', from), nowBtn(from, 'Use now'),
-        el('label', {}, 'to', to), nowBtn(to, 'Use now'),
-        presetBtn('Preview start', () => { const t0 = parseClock(from.value); if (t0 != null) seek?.(clamp(t0, 0, end)); })),
-      rangeBar,
-      el('div', { class: 'mv-export-row mv-exp-presets' },
-        clipInfo,
-        presetBtn('Full match', () => setRange(0, end)),
-        presetBtn('±15 s around now', () => setRange(getNow() - 15, getNow() + 15)),
-        presetBtn('Last 30 s', () => setRange(end - 30, end)),
-        ...fightPresets),
-      extras,
-      el('div', { class: 'mv-exp-picks' }, ...[['Camera', area, 'wide'], ['Distance', near], ['Names', names], ['Speed', speed], ['Format', format], ['Resolution', scale], ['Shape', shape], ['Frames', fps], ['Quality', quality]]
-        .map(([text, pick, wide]) => el('div', { class: `mv-exp-pick${wide ? ' wide' : ''}` }, el('small', { 'aria-hidden': 'true' }, text), pick))),
-      el('div', { class: 'mv-export-row' }, go, sizeNote),
-      status,
-      el('p', { class: 'note' }, 'Pick a time slice above or click a fight. Follow stays with one tank: Whole fight keeps the enemies near it in frame too, the other distances keep the tank in the middle. GIFs are 720p at most and 900 frames.')));
+  // The panel takes the team list's place beside the map (under it in a narrow window), so the map and the time slider stay in view.
+  const panel = el('section', { class: 'mv-export-box', 'aria-label': 'Export a clip', hidden: true, onpointerenter: refresh, onfocusin: refresh },
+    el('div', { class: 'mv-exp-head' }, el('h3', {}, 'Export a clip'), el('button', { class: 'act ghost small', type: 'button', onclick: () => show(false) }, 'Close')),
+    el('div', { class: 'mv-export-row' }, presetBtn('30 s around now', () => setRange(getNow() - 15, getNow() + 15)), presetBtn('Last 30 s', () => setRange(end - 30, end)), presetBtn('Full match', () => setRange(0, end)), fightPick),
+    el('div', { class: 'mv-export-row' }, el('label', {}, 'From', from), nowBtn(from), el('label', {}, 'to', to), nowBtn(to),
+      presetBtn('Show start', () => { const t0 = parseClock(from.value); if (t0 != null) seek?.(clamp(t0, 0, end)); })),
+    rangeBar,
+    picks(['Camera', area, 'wide'], ['Distance', near], ['Speed', speed], ['Largest file', limit, 'wide']),
+    el('details', { class: 'mv-exp-more' }, el('summary', {}, 'More options'),
+      picks(['Resolution', scale], ['Frames', fps], ['Quality', quality], ['Shape', shape], ['Format', format], ['Names', names]), extras,
+      el('p', { class: 'note' }, 'Whole fight keeps the enemies near the tank in frame; the other distances keep the tank in the middle. GIFs are 720p and 900 frames at most, with no sound.')),
+    el('div', { class: 'mv-exp-end' }, clipInfo, el('div', { class: 'mv-export-row' }, go, sizeNote), status));
+  const button = el('button', { class: 'act mv-export', type: 'button', 'aria-expanded': 'false', onclick: () => show(panel.hidden) }, 'Export clip');
+  const show = on => {
+    panel.hidden = !on; button.setAttribute('aria-expanded', String(on)); panel.parentElement?.classList.toggle('exporting', on); refresh();
+    if (on) panel.scrollIntoView({ block: 'nearest' }); else button.focus();
+  };
+  return { button, panel };
 }
 
 // Each player's loadout next to what they did: per team, by damage dealt.
@@ -2288,7 +2387,7 @@ function telemetryCard(tel, allPlayers, me, end) {
   for (const [, name] of cues.fires ?? []) if (name) cueFires.set(name, (cueFires.get(name) ?? 0) + 1);
   const compTriggers = cues.component_triggers ?? {};
   const blockedCount = (tel.blocked_events ?? []).length;
-  const captures = (tel.capture ?? []).filter(z => z.max_points > 0);
+  const capture = captureLines(tel, allPlayers.find(p => p.side !== 'enemy')?.team), most = line => Math.min(100, Math.max(0, ...line.map(q => q[1])));
   const mods = e => {
     const bits = [];
     if (e.track_breaks) bits.push(`Track ${e.track_breaks}`);
@@ -2312,7 +2411,7 @@ function telemetryCard(tel, allPlayers, me, end) {
   if (zones.length) summaryBits.push(`${zones.length} zone ${zones.length === 1 ? 'use' : 'uses'}`);
   if (callouts.length) summaryBits.push(`${callouts.length} ping ${callouts.length === 1 ? 'callout' : 'callouts'}`);
   if (blockedCount) summaryBits.push(`${blockedCount} blocked/bounced ${blockedCount === 1 ? 'shot' : 'shots'}`);
-  if (captures.length) summaryBits.push(`base cap ${captures.map(z => `${z.max_points} pts`).join(' / ')}`);
+  if (capture && (most(capture.ours) || most(capture.theirs))) summaryBits.push(`base capture ${OURS} ${most(capture.ours)}%, enemy team ${most(capture.theirs)}%`);
   if (dcs.length) summaryBits.push(`${dcs.length} mid-match ${dcs.length === 1 ? 'disconnect' : 'disconnects'}`);
   const who = name => { const s = el('span'); s.textContent = name ?? ''; return s; };
   return card({ eyebrow: 'Telemetry', title: 'Ping, spotting and match events', cls: 'mv-wide', summary: summaryBits.join(' · ') || null },

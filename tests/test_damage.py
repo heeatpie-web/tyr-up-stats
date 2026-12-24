@@ -37,6 +37,19 @@ class Attribution(unittest.TestCase):
         h = self.hit(match([self.me, self.near, self.far], dealt=[(20.5, "far", 579), (20.4, "near", 579)]))
         self.assertEqual((h["source"], h["proof"]), ("near", "likely"))
 
+    def test_a_stuck_missile_hurts_when_it_goes_off_and_counts_for_its_owner(self):
+        self.me["health"] = [[0, 1000], [20, 850]]
+        stuck = {"t": 8, "end": 19.9, "x": 0, "y": 0, "on": "me", "popped": True, "owner": "far"}
+        shell = {"t": 19, "end": 20, "x0": 3000, "y0": 0, "x1": 0, "y1": 0, "by": "near"}
+        h = self.hit(match([self.me, self.near, self.far], gloms=[stuck], shots=[shell]))
+        self.assertEqual((h.get("how"), h["source"], h["proof"], h["range"]), ("missile", "far", "likely", 40_000))
+        for change in ({"popped": False}, {"end": 12}, {"end": None}):   # still stuck, or gone long before
+            self.assertNotEqual(self.hit(match([self.me, self.near, self.far], gloms=[{**stuck, **change}])).get("how"), "missile")
+
+    def test_other_damage_beside_a_missile_going_off_is_not_the_missile(self):
+        stuck = {"t": 8, "end": 19.9, "x": 0, "y": 0, "on": "me", "popped": True, "owner": "far"}
+        self.assertNotIn("how", self.hit(match([self.me, self.near, self.far], gloms=[stuck])))   # 579 lost
+
     def test_a_ram_is_named_from_its_cue_and_the_distance(self):
         maul = tank("maul", 1, 900, [[0, 1000]], "Ram")
         close = self.hit(match([self.me, maul], dealt=[(20.5, "maul", 579)], cue_log=ram_cue(19.0, "maul")))

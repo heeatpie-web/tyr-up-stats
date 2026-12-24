@@ -2,7 +2,7 @@
 import { el, get, state, show, drill, copy, games, num, plural, honest, table } from '../core.js';
 import { card, picker, empty, note } from '../ui.js';
 import { rangeRows, hbars } from '../charts.js';
-import { loadImage, plot, drawSquares, shadeSquares } from '../maps.js';
+import { artBehind, loadFiner, plot, drawSquares, shadeSquares } from '../maps.js';
 import { sessionCard } from './session.js';
 
 const picked = {};  // the day and session chosen on the session card; kept while you change map or tank
@@ -13,7 +13,7 @@ export default async function briefing({ map, tank } = {}) {
   const session = get('/api/session', picked).catch(() => null);  // asked for now, so it loads beside the map briefing
   map ??= d.played_maps.includes(d.death_maps[0]) ? d.death_maps[0] : d.played_maps[0];
   if (!map) return [card({ eyebrow: 'Briefing', title: 'Briefing' }, empty('Play a match and a briefing for its map appears here.'))];
-  const [b, today] = await Promise.all([get('/api/briefing', { map, tank: tank ?? '' }), session]), pos = b.positions, image = b.fit && await loadImage(b.fit.image);
+  const [b, today] = await Promise.all([get('/api/briefing', { map, tank: tank ?? '' }), session]), pos = b.positions, image = b.fit && await loadFiner(b.fit.image);
   const tankChoices = [...b.tanks.map(t => ({ key: t.key, name: `${t.name} (${games(t.games)})` })), ...d.all_tanks.filter(t => !b.tanks.some(x => x.key === t.key))];
   const canvas = pos && b.fit ? el('canvas', { role: 'img', 'aria-label': `${b.tank_name} on ${map}: squares shaded by damage dealt minus taken a minute` }) : null;
   const draw = () => {
@@ -28,13 +28,13 @@ export default async function briefing({ map, tank } = {}) {
     el('div', { class: 'tools filterbar' }, picker('Map', d.played_maps.map(m => ({ key: m, name: m })), map, m => show('briefing', { map: m })),
       b.tank ? picker('Tank', tankChoices, b.tank, t => show('briefing', { map, tank: t })) : null,
       el('button', { class: 'act ghost', type: 'button', onclick: () => drill('map', map) }, `All ${map} numbers`)),
-    el('section', { class: 'card brief-head' },
+    artBehind(el('section', { class: 'card brief-head' },
       el('div', { class: 'eyebrow' }, 'Briefing'), el('h1', {}, map),
       el('p', { class: 'summary' }, 'What your matches say about this map. Each line says how many games it rests on; a handful of games is a hint, not a rule.'),
       b.lines.length ? el('div', { class: 'findings' }, b.lines.map(plain).map((text, i) => el('div', { class: 'finding tone-info' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, String(i + 1)), el('p', {}, text))))
         : empty('Nothing to brief yet.', 'Play this map a few times with replays on.'),
       b.build ? el('div', { class: 'tools', style: 'margin-top:16px' }, el('button', { class: 'act main', type: 'button', onclick: () => copy(b.build.code) }, `Copy ${b.build.name}`))
-        : b.tank ? note(`No build pick yet: none of your ${b.tank_name} builds has 3 games with a result. Matches are put on a build by HUD reading, by the build you last exported in Tyr, or by the main talent when only one of your builds has it.`) : null),
+        : b.tank ? note(`No build pick yet: none of your ${b.tank_name} builds has 3 games with a result. Matches are put on a build by HUD reading, by the build you last exported in Tyr, or by the main talent when only one of your builds has it.`) : null), map),
     el('div', { class: 'grid' },
       pos ? card({ eyebrow: 'Positions', title: `Where ${b.tank_name} does well`, cls: 'span-2',
         summary: `From every ${b.tank_name} in your replays on ${map}: ${plural(pos.matches, 'match', 'matches')}, ${plural(pos.players, 'driver')}. Squares in your team's colour dealt more damage than they took a minute; the enemy colour took more. Only squares with at least a minute of driving count.` },

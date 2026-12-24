@@ -9,7 +9,7 @@ import { FLAT, MAPS, VERSION, blockMesh, floorAt, spansOf } from './relief.js';
 import { ABILITY_FX, BLAST, bubbleRadius, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { filmLook } from './film.js';
-import { drawBadges, outAt } from './modules.js';
+import { drawBadges, drawEye, outAt } from './modules.js';
 import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from './effects.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -90,18 +90,26 @@ export function buildIsoTerrain(elev, fit, image, map = null) {
   };
   const sampleZ = spans.length ? (wx, wy, z = null) => floorAt(spans, groundZ(wx, wy), wx, wy, z) : groundZ;
   const terrain = { spans, groundZ, n: N, x0, y0, size, cellW, zMin, zMax, zMid, zSpan, zGrid, hasGrid, tex, texImg, relief: null, sampleZ, lits: [null, null], ready: Promise.resolve() };
-  if (texImg && MAPS[map]) terrain.ready = readPicture(image, { points: elev?.points ?? [], x0, y0, size, map }).then(({ blocks, bushes, picture }) => {
-    Object.assign(terrain, { relief: { blocks, bushes }, texImg: groundPicture(picture, onCard), lits: [null, null], glKeys: null, look: (terrain.look ?? 0) + 1 });
+  // The outlines come from the plain picture; the ground, roofs and rocks wear the finer one where there is one. With the 3D things off the ground keeps the picture that shows its bushes.
+  if (texImg && MAPS[map]) {
+    const start = () => Promise.all([readPicture(image, { points: elev?.points ?? [], x0, y0, size, map, clean: !image.sharp }), image.sharp ? image.ground() : null]);
+    terrain.ready = (image.sharp === undefined ? Promise.resolve(image.finer).then(start) : start()).then(([{ blocks, bushes, picture }, ground]) => {
+    Object.assign(terrain, { leaves: MAPS[map].leaves, relief: { blocks, bushes }, texImg: groundPicture(ground ?? picture, onCard), texFlat: ground ? () => groundPicture(image.sharp, onCard) : null, lits: [null, null], glKeys: null, look: (terrain.look ?? 0) + 1 }); ground?.close();
   }).catch(err => console.warn(`3D map: staying flat (${err.message})`));
+  }
   return terrain;
 }
+// The worker is started while the page is idle: asked for on opening the 3D view, its script would wait in line behind every tank's model.
+let spare = null;
+const newWorker = () => new Worker(new URL('./relief-worker.js', import.meta.url), { type: 'module' });
+export const warmOutlines = () => { if (spare) return; spare = newWorker(); spare.onerror = () => { spare = null; }; };
 // Outlines, bushes and a clean picture from relief-worker.js. The outlines are kept, so a map is only traced again when more of its ground is known.
 function readPicture(image, about) {
   const n = image.width, c = document.createElement('canvas'); c.width = c.height = n; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0);
   const rgba = g.getImageData(0, 0, n, n).data, name = `tyr-outlines-${about.map}`, key = `${VERSION}|${n}|${Math.round(Math.log(about.points.length + 1) * 20)}`;
   let known = null; try { const kept = JSON.parse(localStorage.getItem(name)); if (kept?.key === key) known = kept.blocks; } catch { /* traced again */ }
   return new Promise((done, fail) => {
-    const worker = new Worker(new URL('./relief-worker.js', import.meta.url), { type: 'module' });
+    const worker = spare ?? newWorker(); spare = null;
     worker.onerror = e => { worker.terminate(); fail(new Error(e.message || 'the worker failed')); };
     worker.onmessage = ({ data }) => {
       worker.terminate(); if (!known) try { localStorage.setItem(name, JSON.stringify({ key, blocks: data.blocks })); } catch { /* no room: traced again next time */ }
@@ -114,7 +122,7 @@ function readPicture(image, about) {
 // The map picture made ready to be seen close up: smoothly enlarged, so it doesn't go blocky. Most maps come as 1024 pixels for 800 m;
 // this can't add detail that isn't there.
 function groundPicture(image, onCard) {
-  const from = Math.min(2048, image.width), side = onCard ? 2048 : from, c = document.createElement('canvas'); c.width = c.height = side;
+  const from = Math.min(2048, image.width), side = onCard ? Math.max(2048, Math.min(4096, image.width)) : from, c = document.createElement('canvas'); c.width = c.height = side;
   const q = c.getContext('2d'); q.imageSmoothingQuality = 'high'; q.drawImage(image, 0, 0, side, side); return c;
 }
 
@@ -153,7 +161,7 @@ function litTexture(terrain, zScale, raised) {
   if (!terrain.texImg) return null;
   const slot = raised ? 1 : 0, had = terrain.lits[slot]; if (had?.zScale === zScale) return had.canvas;
   const side = terrain.texImg.width, c = had?.canvas ?? document.createElement('canvas'); c.width = c.height = side;
-  const q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(terrain.texImg, 0, 0);
+  const q = c.getContext('2d'); q.drawImage((!raised && terrain.texFlat?.()) || terrain.texImg, 0, 0);
   // Precompute per-vertex shade (N+1 x N+1) and draw a smooth overlay at low resolution upscaled cleanly.
   const { n: N, zGrid, hasGrid, zMin, zSpan, cellW } = terrain, W1 = N + 1;
   const ov = document.createElement('canvas'); ov.width = ov.height = W1;
@@ -201,7 +209,7 @@ function litTexture(terrain, zScale, raised) {
   q.globalAlpha = 0.55;
   q.drawImage(lv, 0, 0, side, side);
   q.restore();
-  if (raised) paintShadows(q, side, terrain, zScale);
+  if (raised) { const s = document.createElement('canvas'); s.width = s.height = 2048; paintShadows(s.getContext('2d'), 2048, terrain, zScale); q.imageSmoothingQuality = 'high'; q.drawImage(s, 0, 0, side, side); }   // soft anyway, so 2048 is enough
   terrain.lits[slot] = { zScale, canvas: c };
   return c;
 }
@@ -276,7 +284,7 @@ function groundMesh(terrain, raised) {
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = j * N1 + i; quad(q, q + 1, q + N1 + 1, q + N1); }
   const floorZ = zMin - 6, wall = (i0, j0, i1, j1, c) => quad(...[[i0, j0, 0], [i1, j1, 0], [i1, j1, 1], [i0, j0, 1]].map(([i, j, low]) => vert(x0 + i * cell, y0 + j * cell, low ? floorZ : pos[(j * N1 + i) * 3 + 2], 0, 0, c)));
   for (let k = 0; k < N; k++) { wall(k, 0, k + 1, 0, [14, 23, 28]); wall(k, N, k + 1, N, [14, 23, 28]); wall(0, k, 0, k + 1, [10, 18, 22]); wall(N, k, N, k + 1, [10, 18, 22]); }
-  const split = index.length, add = raised || spans.length ? blockMesh({ ...(raised ? relief : {}), spans }, { sampleZ: groundZ, x0, y0, size, sun: LIGHT, first: pos.length / 3, colorAt: (u, v) => { const k = (clamp(Math.round(v * N), 0, N) * N1 + clamp(Math.round(u * N), 0, N)) * 4; return tex ? [tex[k], tex[k + 1], tex[k + 2]] : [96, 100, 104]; } }) : null;
+  const split = index.length, add = raised || spans.length ? blockMesh({ ...(raised ? relief : {}), spans }, { sampleZ: groundZ, x0, y0, size, sun: LIGHT, leaves: terrain.leaves, first: pos.length / 3, colorAt: (u, v) => { const k = (clamp(Math.round(v * N), 0, N) * N1 + clamp(Math.round(u * N), 0, N)) * 4; return tex ? [tex[k], tex[k + 1], tex[k + 2]] : [96, 100, 104]; } }) : null;
   const all = (a, b) => add ? a.concat(b) : a;
   return { pos: new Float32Array(all(pos, add?.pos)), uv: new Float32Array(all(uv, add?.uv)), col: new Uint8Array(all(col, add?.col)), index: new Uint32Array(all(index, add?.index)), split };   // split: the ground's own triangles end here
 }
@@ -536,6 +544,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   })();
   // One tank or wreck, in two passes: 'under' (its shadow and rings, before the models) and 'over' (the model when the graphics
   // card isn't drawing it, and its markings). Returns where it sits on screen.
+  // Your tank has a white line round it and every other tank a thin dark one, so none melts into the ground.
+  const edged = tk => !!(gl && !tk.wreck && (meshes?.get(tk.p.code) ?? meshes?.get(tk.p.tank))) && cloakOf(tk.p, false) * (tk.here.held ? 0.55 : 1) >= 1;
   const drawTank = (tk, pass) => {
     const { p, here, ori, wreck } = tk, col = colors[p.side], rgb = wreck ? WRECK : rgbOf(g, col), sh = shapeOf(p.code, p.tclass, silhouettes);
     const { gz, tz, F, form, hull } = stance(tk), jet = p.code === 'Vtol' && form >= 0.5, air = tz > gz + 1.5;
@@ -548,18 +558,14 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     g.save(); if (alpha < 1) g.globalAlpha = alpha;
     if (!gl || !meshes?.get(p.code)) { g.fillStyle = 'rgba(0,0,0,.42)'; g.beginPath(); g.ellipse(gp[0], gp[1], footR * (jet ? 1.3 : 1.0), footR * (jet ? 1.3 : 1.0) * sinT * 0.8, 0, 0, TAU); g.fill(); }
     if (!wreck) {
-      if (p.me) {   // Unmistakable marker on YOUR tank so you never lose track of yourself in 3D view.
+      if (p.me && !edged(tk)) {   // your own tank, where the graphics card can't draw the line round it
         g.save(); g.strokeStyle = col; g.lineWidth = 2.4; g.globalAlpha = 0.95;
         g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.48, footR * 1.48 * sinT, 0, 0, TAU); g.stroke();
-        g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.globalAlpha = 0.65;
-        g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.82, footR * 1.82 * sinT, 0, 0, TAU); g.stroke();
         g.restore();
       }
-      if (inWindow(p.line?.spotted, t)) { g.save(); g.strokeStyle = spotColor; g.globalAlpha = .8; g.lineWidth = 1.4; g.setLineDash([4, 3]); g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.6, footR * 1.6 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
       if (p.name === focus && !p.me) { g.save(); g.strokeStyle = '#fff'; g.globalAlpha = .9; g.lineWidth = 1.6; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 1.3, footR * 1.3 * sinT, 0, 0, TAU); g.stroke(); g.restore(); }
       if (air) { g.save(); g.strokeStyle = col; g.globalAlpha = .55; g.lineWidth = 1; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(gp[0], gp[1]); g.lineTo(tp[0], tp[1]); g.stroke(); g.restore(); }
     }
-    if (sh.hover && !wreck && !jet) { g.globalAlpha = 0.35; g.strokeStyle = '#67e8f9'; g.lineWidth = 1.2; g.beginPath(); g.ellipse(gp[0], gp[1], footR * 0.85, footR * 0.85 * sinT, 0, 0, TAU); g.stroke(); }
     g.restore(); return place();
     }
     g.save(); if (alpha < 1) g.globalAlpha = alpha;
@@ -640,10 +646,11 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const aim = ((ori?.turret ?? ori?.hull ?? 0) * Math.PI / 180 - hull + 3 * Math.PI) % TAU - Math.PI;   // the turret folds in to point ahead
     const turret = wreck ? ((ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40) * Math.PI / 180 : hull + aim * (flying ? 1 - Math.min(1, form * 2) : 1);
     const rw = !wreck && windowAt(p.wins, t, 'raise'), lift = wreck ? [0, sh.W * 0.22, -0.2] : [0, 0, rw ? 1.1 * clamp((t - rw.t0) / 1.2, 0, 1) : 0], pivot = turretJoint(mesh, sh);
-    const seen = cloakOf(p, wreck) * (here.held ? 0.55 : 1), how = as === 'cast' ? { cast: [-LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2], up3(sampleZ(here.x, here.y, ori?.z))], alpha: 0.5 * seen } : as ? { ghost: true, alpha: 0.3 * seen } : { alpha: seen };
-    gl.tank({ mesh, at: [here.x - V.cxW, here.y - V.cyW, up3(tz) - (flying ? base : mesh).lo[2] * f], size: f, hull, turret, lift, pivot, slope, tilt, light: LIGHT, shade: [0.44, 0.56, 0.12, 1.25],
-      tint: as === 'cast' ? [0, 0, 0] : (wreck ? WRECK : rgbOf(g, colors[p.side])).map(v => v / 255), tracks: as === 'cast' ? [0, 0, 0] : (wreck ? [30, 28, 27] : TRACK).map(v => v / 255), ...how,
-      gun: !mesh.gun ? null : { ...mesh.gun, fat: 1 + 0.2 * Math.min(2, k - 1), pitch: wreck ? -0.18 : (ori?.pitch ?? 0) * Math.PI / 180 * (flying ? 1 - form : 1), color: as === 'cast' ? [0, 0, 0] : (wreck ? WRECK : rgbOf(g, colors[p.side])).map((v, q) => (v * 0.5 + [46, 52, 58][q]) / 255) } });
+    const seen = cloakOf(p, wreck) * (here.held ? 0.55 : 1), how = as === 'cast' ? { cast: [-LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2], up3(sampleZ(here.x, here.y, ori?.z))], alpha: 0.5 * seen } : as === 'edge' ? { edge: p.me ? 2.6 : 1.3 } : as ? { ghost: true, alpha: 0.3 * seen } : { alpha: seen };
+    const flat = as === 'cast' || (as === 'edge' && !p.me) ? [0, 0, 0] : as === 'edge' ? [1, 1, 1] : null;
+    gl.tank({ mesh, at: [here.x - V.cxW, here.y - V.cyW, up3(tz) - (flying ? base : mesh).lo[2] * f], size: f, hull, turret, lift, pivot, slope, tilt, light: LIGHT, shade: as === 'edge' ? [1, 0, 0, 1] : [0.44, 0.56, 0.12, 1.25],
+      tint: flat ?? (wreck ? WRECK : rgbOf(g, colors[p.side])).map(v => v / 255), tracks: flat ?? (wreck ? [30, 28, 27] : TRACK).map(v => v / 255), ...how,
+      gun: !mesh.gun ? null : { ...mesh.gun, fat: 1 + 0.2 * Math.min(2, k - 1), pitch: wreck ? -0.18 : (ori?.pitch ?? 0) * Math.PI / 180 * (flying ? 1 - form : 1), color: flat ?? (wreck ? WRECK : rgbOf(g, colors[p.side])).map((v, q) => (v * 0.5 + [46, 52, 58][q]) / 255) } });
   }
   // Smoke rising from a wreck, drawn over everything near it.
   const wreckSmoke = (p, here, gz, sh, f) => {
@@ -760,6 +767,8 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
     for (const { a, z, slope } of slabs) gl.tank({ mesh: WALL_MESH, at: [a.x - V.cxW, a.y - V.cyW, z], size: 100 * rampK, hull: a.yaw * Math.PI / 180, slope, light: LIGHT, shade: [0.5, 0.52, 0.1, 1.2],
       tint: (a.owner ? rgbOf(g, colors[a.owner.side]) : [150, 156, 162]).map(v => v / 255), tracks: [0.6, 0.59, 0.57] });
+    for (const tk of things) if (edged(tk) && !tk.p.me) glTank(tk, 'edge');
+    for (const tk of things) if (edged(tk) && tk.p.me) glTank(tk, 'edge');
     for (const tk of things) glTank(tk);
     if (raised) for (const tk of things) if (!tk.wreck) glTank(tk, 'ghost');
     for (const q of [...walls].sort((a, b) => proj(a.a.x, a.a.y, a.z)[2] - proj(b.a.x, b.a.y, b.z)[2])) {
@@ -811,7 +820,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         g.strokeStyle = 'rgba(184,172,253,.92)'; g.lineWidth = 1.8; g.stroke();
         g.strokeStyle = 'rgba(237,233,254,.55)'; g.lineWidth = 1; g.beginPath(); g.ellipse(cp[0], cp[1] - R * 0.45, R * 0.87, R * 0.87 * sinT, 0, Math.PI, TAU); g.stroke();   // a latitude line
         { const ph = age % 1; g.strokeStyle = `rgba(212,204,254,${(0.6 * (1 - ph)).toFixed(2)})`; g.lineWidth = 1.2; g.beginPath(); g.ellipse(cp[0], cp[1], R * ph, R * ph * sinT, 0, 0, TAU); g.stroke(); }
-        if (a.end != null && age >= 12) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${a.owner ? (a.owner.me ? 'Your' : a.owner.name) + ' ' : ''}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#ddd6fe'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
+        if (a.end != null && age >= 12) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${!a.owner || view.labels === 'none' ? '' : view.labels === 'player' ? (a.owner.me ? view.you : a.owner.name) + ' · ' : a.owner.tank + ' '}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#ddd6fe'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
         g.restore(); mark({ px: cp[0], py: cp[1] - R * 0.4, ability: a });
       }
     }
@@ -907,6 +916,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const hp = hpAt(o.p, t);
     if (hp != null && o.p.maxHp) { const f = clamp(hp / o.p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(o.x - 11, o.y, 22, 3.2); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(o.x - 11, o.y, 22 * f, 3.2); }
     const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x + Math.max(16, o.r + 5), o.mid, 8, t, 1);   // beside the tank, not on it
+    if (inWindow(o.p.line?.spotted, t)) drawEye(g, o.x - Math.max(20, o.r + 12), o.mid, 7, spotColor);
     if (view.labels === 'none') continue;
     const win = view.abilities ? windowAt(o.p.wins, t, null, 0) : null, tag = win && ABILITY_FX[win.kind] ? ` · ${ABILITY_FX[win.kind].short}` : '';
     const text = (view.labels === 'player' ? (o.p.me ? view.you : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;

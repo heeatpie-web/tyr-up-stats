@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 from tyr_tracker import buildcode, community, gamedata
@@ -180,9 +181,9 @@ class Refresh(unittest.TestCase):
     def test_intervals(self):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
         fetch = Fetcher()
-        self.assertEqual(community.refresh(self.dir, now=1000 + 19 * 60, fetch=fetch)["players"], "skipped")
+        self.assertEqual(community.refresh(self.dir, now=1000 + 59 * 60, fetch=fetch)["players"], "skipped")
         self.assertEqual(fetch.asked, [])
-        summary = community.refresh(self.dir, now=1000 + 21 * 60, fetch=fetch)
+        summary = community.refresh(self.dir, now=1000 + 61 * 60, fetch=fetch)
         self.assertEqual((summary["players"], summary["news"], summary["tyrstats"]), ("fetched", "skipped", "skipped"))
         # Six hours on, only the next two per-map pages are due.
         fetch.asked.clear()
@@ -196,7 +197,7 @@ class Refresh(unittest.TestCase):
         self.assertEqual((summary["tyrstats"], summary["news"], summary["players"]), ("skipped",) * 3)
         self.assertEqual(fetch.asked, [])
         self.assertTrue(summary["limited"])
-        self.assertEqual(community.refresh(self.dir, now=1000 + 24 * 3600 + community.MIN_GAP, fetch=fetch, force=True)["tyrstats"], "partial")
+        self.assertEqual(community.refresh(self.dir, now=1000 + 24 * 3600 + community.TYRSTATS_GAP, fetch=fetch, force=True)["tyrstats"], "partial")
 
     def test_failure_keeps_old_cache_and_waits(self):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
@@ -218,11 +219,32 @@ class Refresh(unittest.TestCase):
         community.refresh(self.dir, now=1000, fetch=Fetcher())
         sides = community.load(self.dir)["sides"]
         timeout = Fetcher({community.MAPS: fixture("maps_timeout.html")})
-        self.assertEqual(community.refresh(self.dir, now=1000 + community.MIN_GAP, fetch=timeout, force=True)["tyrstats"], "partial")
+        self.assertEqual(community.refresh(self.dir, now=1000 + community.TYRSTATS_GAP, fetch=timeout, force=True)["tyrstats"], "partial")
         cache = community.load(self.dir)
         self.assertEqual(cache["sides"], sides)
         self.assertTrue(any("timed out" in e for e in cache["errors"]))
         self.assertTrue(cache["builds"])
+
+    def test_a_refusal_stops_everything_for_as_long_as_it_asks(self):
+        busy = lambda url, wait: urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": str(wait)} if wait else {}, None)
+        community.refresh(self.dir, now=1000, fetch=Fetcher())
+        day = 24 * 3600
+        for start, wait, hold in ((1000 + 2 * day, None, day), (1000 + 9 * day, 3 * day, 3 * day), (1000 + 30 * day, 90 * day, 7 * day)):
+            refused = Fetcher({community.BUILDS: busy(community.BUILDS, wait)})
+            community.refresh(self.dir, now=start, fetch=refused)
+            self.assertEqual([u for u in refused.asked if u.startswith(community.TYRSTATS)][-1], community.BUILDS)   # nothing after the refusal
+            for force in (False, True):
+                early = Fetcher(); community.refresh(self.dir, now=start + hold - 60, fetch=early, force=force)
+                self.assertFalse([u for u in early.asked if u.startswith(community.TYRSTATS)])
+            later = Fetcher(); community.refresh(self.dir, now=start + hold + 60, fetch=later)
+            self.assertTrue([u for u in later.asked if u.startswith(community.TYRSTATS)])
+
+    def test_one_copy_asks_tyrstats_for_few_pages_a_week(self):
+        fetch, start = Fetcher(), 1_000_000
+        for tick in range(14 * 24):   # two weeks, looked at every hour
+            community.refresh(self.dir, now=start + tick * 3600, fetch=fetch, force=True)   # with the button pressed each time
+        weekly = len([u for u in fetch.asked if u.startswith(community.TYRSTATS)]) / 2
+        self.assertLess(weekly, 75)
 
     def test_bad_shape_is_not_cached(self):
         community.refresh(self.dir, now=1000, fetch=Fetcher())

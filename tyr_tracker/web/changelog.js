@@ -1,6 +1,28 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.0', title: 'Sharper maps, easier replays and smaller clips', groups: [
+    ['Replays', [
+      'Matches is now called Replays, and every match with a replay has a Watch button. New here? The first page shows how to start.',
+      'All seven maps are sharper, with detailed bushes and without the grid lines.',
+      'Your tank has a white outline and the others a dark one. An eye beside a tank means the other team can see it.',
+      'Base captures show both teams\' percentage. A base at 100% now decides who won, so a few old results change.',
+      'Missiles do their damage when they go off, not when they stick.',
+      'The game\'s loading-screen art is behind the heading of a match and the Briefing.',
+    ]],
+    ['Clips', [
+      'The export panel sits beside the map, so it no longer covers the timeline. Less-used settings are under "More options".',
+      'Pick the largest file you want, such as 20 MB for free Discord or 100 MB for a boosted server, and the clip is made to fit.',
+      'The Action cam only shows hits on tanks that are in the picture.',
+      'Clips set to "Tank names" or "No names" no longer show a player\'s name in the Action cam, on bubbles or on spotter lines.',
+      'New sounds, also for missiles, rams, mines and abilities. Shots and hits that were silent have one now.',
+    ]],
+    ['Good to know', [
+      'The app reads your saved replays again after this update. With hundreds of them that can take an hour or more in the background.',
+      'TyrStats is asked for new numbers less often.',
+      'Fixed: Insights didn\'t open before your first match, and a warning about a missing replay could show by mistake.',
+    ]],
+  ] },
   { version: '0.6.3', title: 'Bubbles measured in the game itself', groups: [['Better', [
     'Helio\'s bubbles are drawn at the size they have in the game: a quick pop at the start, then up to 13.3 m after 15 seconds, or 18 m with Repulsor Magnification. 0.6.2 drew them about 2 m too big.',
     'Bubbles on the map pulse once a second, like the real ones.',

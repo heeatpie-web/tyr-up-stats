@@ -26,6 +26,7 @@ WEB = Path(__file__).resolve().parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/style.css": ("style.css", "text/css"), "/notices.txt": ("notices.txt", "text/plain; charset=utf-8")}
 PORT = 47610
+PICTURES, PICTURE = ("maps", "lobby"), re.compile(r"[a-z][a-z-]*\.webp")
 
 # Where each minimap picture sits in the game world: width in world units, and the
 # picture position (0 to 1) of the world's origin. All measured in the game: healing,
@@ -353,7 +354,7 @@ def act(store, path, body):
             # Exporting a build in Tyr means it's the one on your tank now.
             for code in buildcode.find_codes(text)[:1]:
                 row = store.db.execute("SELECT id FROM builds WHERE code=?", (code,)).fetchone()
-                if row:
+                if row and me:   # before the first match there is no player to mark it for
                     builds.use(store, me, row["id"])
         return {"added": added, "repeated": repeated, "errors": errors}
     if path == "/api/builds/make":
@@ -554,8 +555,8 @@ def health(store, saved=None):
                 "SELECT substr(started_at, 1, 10) AS day FROM (SELECT match_id, started_at FROM log_matches ORDER BY started_at DESC LIMIT 20) l"
                 " WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id) GROUP BY day ORDER BY day DESC")],
             "newest_replay": store.db.execute("SELECT MAX(started_at) FROM matches WHERE replay_sha256 IS NOT NULL").fetchone()[0],
-            # Is replay saving working now? Your newest logged match has a replay.
-            "latest_has_replay": bool(one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 1) l"
+            # Is replay saving working now? Your newest logged match has a replay. None with no match logged yet.
+            "latest_has_replay": None if not one("SELECT COUNT(*) FROM log_matches") else bool(one("SELECT COUNT(*) FROM (SELECT match_id FROM log_matches ORDER BY started_at DESC LIMIT 1) l"
                                           " WHERE EXISTS (SELECT 1 FROM matches m WHERE m.match_id = l.match_id)")),
             "replay_count": importer.replay_count_setting(saved),
             "last_check": store.setting("last_check"),
@@ -659,7 +660,12 @@ def make_server(db_path, port=PORT, saved=None, token=None):
                 # The page's own modules and styles: plain names only, inside web/.
                 return self.reply(200, (WEB / part[1]).read_bytes(), "text/javascript" if part[2] == "js" else "text/css")
             if url.path.startswith("/img/") and url.path.count("/") == 3:
-                path = gamedata.image(*url.path[5:].removesuffix(".png").split("/"))
+                kind, name = url.path[5:].split("/")
+                if kind in PICTURES:
+                    # Made for this app: finer maps and small copies of the loading screens. Not every copy of the app has them: then nothing, not an error.
+                    path = next((p for p in (WEB / kind / name, Path(db_path).parent / f"{kind}-hd" / name) if p.is_file()), None) if PICTURE.fullmatch(name) else None
+                    return self.reply(200, path.read_bytes(), "image/webp", "max-age=86400") if path else self.reply(204, b"", "text/plain")
+                path = gamedata.image(kind, name.removesuffix(".png"))
                 return self.reply(200, path.read_bytes(), "image/png", "max-age=86400") if path else self.reply(404, b"", "text/plain")
             query = parse_qs(url.query)
             if url.path == "/api/guest-replay":

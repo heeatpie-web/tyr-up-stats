@@ -165,6 +165,7 @@ class Importing(unittest.TestCase):
             return found
         list(importer.import_folder(self.store, self.demos, self.root / "data" / "replays", read=read))
         h = server.health(self.store, self.root)
+        self.assertIsNone(h["latest_has_replay"])   # no match in the log yet: nothing is missing
         self.assertEqual((h["tyr_folder"], h["in_game_folder"], h["copied"], h["read"], h["waiting"], h["missing_copy"]),
                          (True, 2, 2, 1, 0, 0))
         self.assertEqual(len(h["failed"]), 1)

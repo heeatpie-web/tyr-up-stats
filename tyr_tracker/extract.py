@@ -10,7 +10,7 @@ from pathlib import Path
 from . import decoder_fixes, detail, loadout, tags, tanks
 
 # Raise this when the output changes, so `reprocess` knows what is out of date.
-EXTRACTOR_VERSION = 18
+EXTRACTOR_VERSION = 19
 
 _VENDOR = str(Path(__file__).resolve().parent.parent / "vendor")
 
@@ -99,6 +99,9 @@ def extract(path):
             match["warnings"].append(f"tank unknown for {missing} of {len(match['players'])} players")
     match["deaths"] = detail.collect(decoder, state, match["players"])
     stats = detail.add_extras(decoder, state, match)
+    won = captured_by(match.get("telemetry"))
+    if won is not None and match["status"] != "sandbox":
+        match["winning_team"], match["status"] = won, "complete"
     match["loadout"] = loadout.collect(state, match["players"])
     mine = stats.get(match["loadout"]["player"], []) if match["loadout"] else []
     match["my_stats"] = [{"t": t, **totals} for t, totals in detail.downsample(mine)]
@@ -113,6 +116,16 @@ def extract(path):
     if lost:
         match["warnings"].append(f"no map position for {lost} of {len(match['deaths'])} deaths")
     return match
+
+
+def captured_by(telemetry):
+    """The team that took the other's base, or None. A zone's points are the other team's progress on it, and
+    100 ends the match: in all 13 matches with a capture and a result in the game's log, the capturing team won.
+    A zone without a team is team 0's: the game never sends a value that is still the default."""
+    for zone in ((telemetry or {}).get("objectives") or {}).get("capture") or ():
+        if max((n for _, n in zone.get("points") or ()), default=0) >= 100:
+            return 1 - (zone.get("team") or 0)
+    return None
 
 
 def peek_match_id(path):

@@ -12,15 +12,17 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 // What is solid on each map, from looking at its picture: colours (red, green, blue, brightness; 0 to 255), and hills: ground nobody can
 // drive up that has the colour of the ground around it, as ovals [x, y, half width, half height, turn] on a picture 1024 wide.
 // steep: walls known, from playing the map, to go straight up. gap: how wide a slit in a roof is closed. least: smaller patches (m2) are left out.
+// leaf: the colours bushes are marked in, and leaves: the colour they get in 3D.
 // town: mostly buildings; wild: only rocks. open: places that look solid and aren't, tanks drive there (rubble, bridges).
+const cyan = (r, g, b) => isBush(r, g, b);
 export const MAPS = {
-  Core: { steep: true, town: true, gap: 2, solid: (r, g, b, l) => l > 95, open: [[149, 211], [140, 296], [511, 393], [202, 390], [738, 440], [196, 473], [322, 480], [319, 541], [668, 566], [868, 687], [832, 827]] },
-  'Wind Valley': { steep: true, solid: (r, g, b, l) => r - b < 26 && r - g < 30 && l < 126 && b - r < 30, hills: [[233, 297, 60, 62, 0], [282, 396, 38, 38, 0], [527, 329, 36, 60, -0.35], [553, 752, 47, 82, -0.12]] },
-  Divide: { wild: true, solid: (r, g, b, l) => l < 76 && r - b < 26 },
-  Expanse: { wild: true, solid: (r, g, b, l) => l < 86 && r - b < 26 && r - g < 16 },
-  Ravine: { wild: true, least: 45, gap: 2, solid: (r, g, b, l) => l < 100 && g - b < 10 && b - r < 40 && r - b < 14, open: [[519, 219], [590, 303], [679, 303], [827, 329], [749, 354], [706, 393], [765, 399], [579, 443], [526, 508], [449, 533], [433, 694]] },
-  Scorch: { solid: (r, g, b, l) => (l > 118 && r - b < 48 && b - r < 4) || (l < 60 && Math.abs(r - b) < 16) },
-  Fields: { wild: true, least: 45, gap: 2, solid: (r, g, b, l) => l < 74 && r - b < 30 && b - r < 24, open: [[899, 307], [919, 578], [768, 572], [942, 718], [605, 793]] },
+  Core: { leaf: cyan, leaves: [34, 128, 128], steep: true, town: true, gap: 2, solid: (r, g, b, l) => l > 95, open: [[149, 211], [140, 296], [511, 393], [202, 390], [738, 440], [196, 473], [322, 480], [319, 541], [668, 566], [868, 687], [832, 827]] },
+  'Wind Valley': { leaf: cyan, leaves: [30, 150, 142], steep: true, solid: (r, g, b, l) => r - b < 26 && r - g < 30 && l < 126 && b - r < 30, hills: [[233, 297, 60, 62, 0], [282, 396, 38, 38, 0], [527, 329, 36, 60, -0.35], [553, 752, 47, 82, -0.12]] },
+  Divide: { leaf: (r, g, b) => g - b > 32 && g >= r - 14 && g > 55, leaves: [112, 108, 50], wild: true, solid: (r, g, b, l) => l < 76 && r - b < 26 },
+  Expanse: { leaf: (r, g, b) => r - g > 30 && r - g < 75 && Math.abs(g - b) < 28 && r > 140 && r < 225 && g > 85, leaves: [150, 92, 66], wild: true, solid: (r, g, b, l) => l < 86 && r - b < 26 && r - g < 16 },
+  Ravine: { leaf: (r, g, b) => g > 110 && g - r > 55 && b - r > 20 && g > b + 8, leaves: [26, 138, 96], wild: true, least: 45, gap: 2, solid: (r, g, b, l) => l < 100 && g - b < 10 && b - r < 40 && r - b < 14, open: [[519, 219], [590, 303], [679, 303], [827, 329], [749, 354], [706, 393], [765, 399], [579, 443], [526, 508], [449, 533], [433, 694]] },
+  Scorch: { leaf: (r, g, b) => b > 95 && b - r > 38 && b - g > 18, leaves: [52, 98, 142], solid: (r, g, b, l) => (l > 118 && r - b < 48 && b - r < 4) || (l < 60 && Math.abs(r - b) < 16) },
+  Fields: { leaf: (r, g, b) => b > 160 && b - g > 50 && r - g > 5, leaves: [138, 96, 188], wild: true, least: 45, gap: 2, solid: (r, g, b, l) => l < 74 && r - b < 30 && b - r < 24, open: [[899, 307], [919, 578], [768, 572], [942, 718], [605, 793]] },
 };
 
 // Things tanks drive over and under: the ground's height grid has one height for each place, so these are a second floor above it.
@@ -213,7 +215,7 @@ export function findBlocks(rgba, n, points, { x0, y0, size, map }) {
 // The last byte of a corner's colour says what it is: GROUND 0 the picture; TONED the picture, darker or lighter by the first byte (128 is
 // as it is); WALL a building's side, uv in metres along and up it; METAL and STONE the sides of a bridge or an old wall; LEAF a bush; FLAT just the colour.
 export const TONED = 128, WALL = 192, METAL = 208, STONE = 224, LEAF = 64, FLAT = 255;
-export function blockMesh({ blocks = [], bushes = [], spans = [] }, { sampleZ, x0, y0, size, colorAt, sun, first = 0 }) {
+export function blockMesh({ blocks = [], bushes = [], spans = [] }, { sampleZ, x0, y0, size, colorAt, sun, first = 0, leaves = [58, 104, 74] }) {
   const pos = [], uv = [], col = [], index = [], at = (u, v) => [x0 + u * size, y0 + v * size], m = size / 100;
   const put = (x, y, z, a, b, c) => { pos.push(x, y, z); uv.push(a, b); col.push(...c); return first + pos.length / 3 - 1; }, quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
   const flat = Math.hypot(sun[0], sun[1]), facing = (nx, ny) => (nx * sun[0] + ny * sun[1]) / flat;   // 1 toward the sun, -1 away from it
@@ -282,19 +284,30 @@ export function blockMesh({ blocks = [], bushes = [], spans = [] }, { sampleZ, x
       quad(...c.map(e => picture(e, e.z, 140))); c.forEach((p, k) => { const q = c[(k + 1) % 4], m = Math.hypot(q.x - p.x, q.y - p.y); face(p, q, 0, m / 100, 1.15 * tone((q.y - p.y) / m * -1, (q.x - p.x) / m)); });
     }
   }
-  for (const [u, v, wide] of bushes) {   // a low dome of leaves, each a little different
-    const [x, y] = at(u, v), z = sampleZ(x, y), s = Math.abs(Math.sin(u * 7919 + v * 104729)), r = wide * 50 * (0.85 + s * 0.4), h = 1.1 + s * 0.8, lean = s * 6, g = 0.8 + s * 0.35, shade = f => [clamp(58 * g * f, 0, 255) | 0, clamp(104 * g * f, 0, 255) | 0, clamp(74 * g * f, 0, 255) | 0, LEAF];
-    const tip = put(x, y, z + h, u, v, shade(1.35)), low = [], mid = [];
-    for (let k = 0; k < 6; k++) { const a = lean + k * Math.PI / 3, c = Math.cos(a), d = Math.sin(a), f = facing(c, d); low.push(put(x + c * r, y + d * r, z - 0.3, u, v, shade(0.55 + 0.15 * f))); mid.push(put(x + c * r * 0.75, y + d * r * 0.75, z + h * 0.65, u, v, shade(0.95 + 0.3 * f))); }
-    for (let k = 0; k < 6; k++) { const j = (k + 1) % 6; quad(low[k], low[j], mid[j], mid[k]); index.push(mid[k], mid[j], tip); }
+  // A bush: a few round tufts close together, each a dome of seven sides, darker toward the ground and away from the sun. uv: metres, for the leaves.
+  for (const [u, v, wide] of bushes) {
+    const [x, y] = at(u, v), any = k => { const q = Math.sin(u * 7919 + v * 104729 + k * 37.7) * 43758.5453; return q - Math.floor(q); }, n = wide > 2.6 ? 3 : 2;
+    for (let q = 0; q < n; q++) {
+      const turn = any(q) * 6.28, off = wide * 24 * (q ? 1 : 0.35), r = wide * 50 * (0.52 + any(q + 5) * 0.2), h = r / 100 * (0.95 + any(q + 9) * 0.35), cx = x + Math.cos(turn) * off, cy = y + Math.sin(turn) * off, z = sampleZ(cx, cy), g = 0.82 + any(q + 13) * 0.36, warm = (any(q + 17) - 0.5) * 16;
+      const shade = f => [clamp((leaves[0] + warm) * g * f, 0, 255) | 0, clamp(leaves[1] * g * f, 0, 255) | 0, clamp((leaves[2] - warm) * g * f, 0, 255) | 0, LEAF], spot = (a, w, up, f) => put(cx + Math.cos(a) * r * w, cy + Math.sin(a) * r * w, z + h * up, (cx + Math.cos(a) * r * w) / 100, (cy + Math.sin(a) * r * w) / 100, shade(f));
+      const tip = spot(0, 0, 1, 1.32), low = [], mid = []; for (let k = 0; k < 7; k++) { const a = turn + k * Math.PI / 3.5, f = facing(Math.cos(a), Math.sin(a)), rough = 0.9 + any(q * 7 + k + 20) * 0.22; low.push(spot(a, rough, -0.12, 0.5 + 0.12 * f)); mid.push(spot(a + 0.2, 0.74 * rough, 0.66, 0.98 + 0.3 * f)); }
+      for (let k = 0; k < 7; k++) { const j = (k + 1) % 7; quad(low[k], low[j], mid[j], mid[k]); index.push(mid[k], mid[j], tip); }
+    }
   }
   return { pos, uv, col, index };
 }
 
 // Where the picture marks bushes: [[u, v, metres across], ...], about one per 3 m.
-export function findBushes(rgba, n, size) {
-  const px = size / 100 / n, cell = Math.max(2, Math.round(3 / px)), out = [];
-  for (let j = 0; j < n; j += cell) for (let i = 0; i < n; i += cell) { let c = 0, x = 0, y = 0; for (let b = j; b < Math.min(n, j + cell); b++) for (let a = i; a < Math.min(n, i + cell); a++) { const k = (b * n + a) * 4; if (isBush(rgba[k], rgba[k + 1], rgba[k + 2])) { c++; x += a + 0.5; y += b + 0.5; } } if (c > cell * cell * 0.3) out.push([x / c / n, y / c / n, Math.sqrt(c) * px * 1.25]); }
+export function findBushes(rgba, n, size, leaf = isBush) {
+  const px = size / 100 / n, cell = Math.max(2, Math.round(3 / px)), out = [], across = Math.ceil(n / cell), full = new Uint8Array(across * across);
+  for (let q = 0; q < across; q++) for (let p = 0; p < across; p++) {
+    const j = q * cell, i = p * cell; let c = 0, x = 0, y = 0;
+    for (let b = j; b < Math.min(n, j + cell); b++) for (let a = i; a < Math.min(n, i + cell); a++) { const k = (b * n + a) * 4; if (leaf(rgba[k], rgba[k + 1], rgba[k + 2])) { c++; x += a + 0.5; y += b + 0.5; } }
+    if (c > cell * cell * 0.3) { full[q * across + p] = 1; out.push([x / c / n, y / c / n, Math.sqrt(c) * px * 1.25]); }
+  }
+  // Some maps draw the middle of a bush in another colour than its edge: a small gap with leaves on both sides is bush too.
+  const near = (p, q, dx, dy) => [1, 2, 3].some(d => { const a = p + dx * d, b = q + dy * d; return a >= 0 && b >= 0 && a < across && b < across && full[b * across + a]; });
+  for (let q = 0; q < across; q++) for (let p = 0; p < across; p++) if (!full[q * across + p] && near(p, q, 1, 0) && near(p, q, -1, 0) && near(p, q, 0, 1) && near(p, q, 0, -1)) out.push([(p + 0.5) * cell / n, (q + 0.5) * cell / n, cell * px]);
   return out;
 }
 
@@ -336,10 +349,13 @@ export function shrink(rgba, n) {
   return { rgba: out, n: TRACE };
 }
 // All of it: what relief-worker.js answers. known: outlines kept from last time.
-export function readMap({ rgba, n, points = [], x0, y0, size, map, known = null }) {
+// clean: false when the ground gets another picture, so this one needn't be cleaned.
+export function readMap({ rgba, n, points = [], x0, y0, size, map, known = null, clean = true }) {
   const small = shrink(rgba, n), spans = spansOf(map, { x0, y0, size }), inSpan = b => { const u = b.ring.reduce((s, p) => s + p[0], 0) / b.ring.length, v = b.ring.reduce((s, p) => s + p[1], 0) / b.ring.length; return spans.some(s => s.at(x0 + u * size, y0 + v * size, 300) != null); };
   const domes = (DOMES[map] ?? []).map(([x, y, w, h, high]) => ({ ring: Array.from({ length: 36 }, (_, k) => [(x + Math.cos(k * Math.PI / 18) * w) / 1024, (y + Math.sin(k * Math.PI / 18) * h) / 1024]).filter(([u]) => u <= 1).map(p => p), wide: w * size / 102400, built: false, hill: true, steep: false, high }));
   const inDome = b => domes.some(d => inRing(d.ring, ...b.ring[0]));
-  const blocks = known ?? [...findBlocks(small.rgba, small.n, points, { x0, y0, size, map }).filter(b => !inSpan(b) && !inDome(b)), ...domes], bushes = findBushes(small.rgba, small.n, size);
-  return { blocks, bushes, rgba: cleanPicture(rgba, n) };
+  const blocks = known ?? [...findBlocks(small.rgba, small.n, points, { x0, y0, size, map }).filter(b => !inSpan(b) && !inDome(b)), ...domes], found = findBushes(small.rgba, small.n, size, MAPS[map]?.leaf);
+  // No leaves on a deck, a dome or a roof.
+  const bushes = found.filter(([u, v]) => !spans.some(s => s.at(x0 + u * size, y0 + v * size, 300) != null) && !blocks.some(b => inRing(b.ring, u, v)));
+  return { blocks, bushes, rgba: clean ? cleanPicture(rgba, n) : rgba };
 }

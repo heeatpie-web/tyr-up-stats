@@ -218,6 +218,7 @@ def review(match, me_name):
     hit_list = hits(players, deaths, tracks)
     unplaced = damage.attribute(hit_list, players, tracks, match.get("telemetry"))
     damage.mark_rams(hit_list, tracks, match.get("telemetry"))
+    damage.mark_missiles(hit_list, players, tracks, match.get("telemetry"))
     touches = contacts(players, deaths, tracks, end)
     fight_list = fights(touches, hit_list, deaths, team_of, my_team)
     mine = summary(me, players, hit_list, deaths, tracks, end)

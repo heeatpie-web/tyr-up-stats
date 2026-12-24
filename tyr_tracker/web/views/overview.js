@@ -1,6 +1,7 @@
 // The overview cockpit: headline numbers, form, where you win, and what stands out.
 import { el, get, state, show, drill, honest, rateText, shortRate, pct, num, one, date, day, games, plural, points, pointsText, sampleText, few, clock, getCommunity, tipOn, desktop, doing, toast, picture } from '../core.js';
 import { card, segmented, picker, empty, tile, tag, note, rateTip, resultChip } from '../ui.js';
+import { isNew, welcome } from '../welcome.js';
 import { dateTicks, sparkline, lineChart, rangeRows, heatGrid, heatKey, scatter, legend, tableView, rangeDot } from '../charts.js';
 
 const KIND = { tank: 'Tank', map: 'Map', teammate: 'Teammate', enemy: 'Enemy tank' };
@@ -71,7 +72,8 @@ export default async function overview() {
     retry(() => get('/api/cockpit', state.filter)), getCommunity(), get('/api/progress').catch(() => null), get('/api/health').catch(() => null),
     startupNudge().catch(() => null)]);
   const bar = filterBar(d);
-  if (!t.games) return [bar, nudge, replayWarning(health), card({ eyebrow: 'Overview', title: d.every ? 'No matches fit these filters' : 'No matches yet' },
+  if (isNew(d) && !d.every) return [welcome(health)];
+  if (!t.games) return [isNew(d) ? welcome(health) : null, bar, nudge, replayWarning(health), card({ eyebrow: 'Overview', title: d.every ? 'No matches fit these filters' : 'No matches yet' },
     empty(d.every ? 'Nothing matches this period, tank and map.' : 'Play a match with this app open and it appears here.', d.every ? 'Remove a filter above to see more.' : 'Replays and Tyr\'s log are read in the background.'))].filter(Boolean);
   const base = honest(t).mid, detailed = new Set(d.games.filter(g => g.detail).map(g => g.match_id));
   const openMatch = r => detailed.has(r.match_id) ? show('match', r.match_id) : null;
@@ -175,8 +177,8 @@ export default async function overview() {
       FIGURES.map(([name, get2, fmt]) => { const [w, l] = sides.map(x => mean(x, get2)); if (w == null || l == null) return null; const top = Math.max(w, l) || 1, change = l ? Math.round((w - l) / l * 100) : null;
         const bar = (v, cls) => el('span', { class: 'vs-bar' }, el('i', { class: `f-${cls}`, style: `width:${v / top * 100}%` }), el('b', {}, fmt(v)));
         return el('div', { class: 'vs-row' }, el('span', {}, name), bar(w, 'win'), bar(l, 'loss'), el('span', { class: 'num' }, change == null ? '–' : `${change > 0 ? '+' : change < 0 ? '−' : '±'}${Math.abs(change)}%`)); }))) : null;
-  const latest = card({ eyebrow: 'Latest', title: 'Your last matches', actions: el('button', { class: 'act ghost small', type: 'button', onclick: () => show('matches') }, 'All matches') },
-    el('div', { class: 'last-rows' }, d.games.slice(0, 7).map(g => el(g.detail ? 'button' : 'div', { class: 'last-row', type: g.detail ? 'button' : null, onclick: g.detail ? () => openMatch(g) : null }, resultChip(g.won, g.left), el('b', {}, g.map ?? '–'), el('span', {}, g.tank_name), el('span', { class: 'num' }, `${num(g.damage)} dmg · ${g.kills ?? '–'} K`), el('small', {}, date(g.started_at))))));
+  const latest = card({ eyebrow: 'Latest', title: 'Your last matches', summary: d.games.slice(0, 7).some(g => g.detail) ? 'Click a match to watch its replay.' : null, actions: el('button', { class: 'act ghost small', type: 'button', onclick: () => show('matches') }, 'All matches') },
+    el('div', { class: 'last-rows' }, d.games.slice(0, 7).map(g => el(g.detail ? 'button' : 'div', { class: 'last-row', type: g.detail ? 'button' : null, onclick: g.detail ? () => openMatch(g) : null }, resultChip(g.won, g.left), el('b', {}, g.map ?? '–'), el('span', {}, g.tank_name), el('span', { class: 'num' }, `${num(g.damage)} dmg · ${g.kills ?? '–'} K`), el('small', {}, date(g.started_at)), el('span', { class: 'last-watch', 'aria-hidden': 'true' }, g.detail ? '▶' : '')))));
 
   // 8. Rank and highlights.
   const badges = c?.badges?.length ? card({ eyebrow: 'Highlights', title: 'Badges', cls: progress ? null : 'span-2' },

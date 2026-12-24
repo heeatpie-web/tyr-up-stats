@@ -101,7 +101,7 @@ void main() {
     c *= mix(0.55, 1.0, smoothstep(-0.5, 3.2, up)); o = vec4(c, 1.0); return;
   }
   vec2 across = fwidth(vUv); float texels = max(across.x, across.y) * float(textureSize(uTex, 0).x), near = smoothstep(1.1, 0.25, texels);
-  if (vC.a > 0.1 && vC.a < 0.4) { o = vec4(vC.rgb * (0.8 + 0.4 * texture(uGrain, gl_FragCoord.xy * 0.02).r), 1.0); return; }
+  if (vC.a > 0.1 && vC.a < 0.4) { o = vec4(clamp(vC.rgb * (1.0 + 1.1 * grit(vUv * 0.21) + 0.8 * grit(vUv * 0.55 + 0.3)), 0.0, 1.0), 1.0); return; }   // a bush: leaves that stay where they are
   // The map picture has about a pixel a metre. Close up it is enlarged along smooth curves and its own edges are sharpened; nothing is laid over it.
   vec3 c = texture(uTex, vUv).rgb;
   if (near > 0.0) c = mix(c, enlarged(vUv), near);
@@ -216,7 +216,7 @@ function createRenderer(started = startRenderer()) {
     begin({ w, h, ratio, rows, scale, ox, oy, reach }) {
       const W = Math.max(1, Math.round(w * ratio)), H = Math.max(1, Math.round(h * ratio));
       if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-      cam = { m: new Float32Array(rows.flat()), view: [2 * scale / w, 2 * scale / h, 2 * ox / w - 1, 1 - 2 * oy / h], depth: 1 / reach, eye: rows[2] };
+      cam = { px: [2 / w, 2 / h], m: new Float32Array(rows.flat()), view: [2 * scale / w, 2 * scale / h, 2 * ox / w - 1, 1 - 2 * oy / h], depth: 1 / reach, eye: rows[2] };
       gl.viewport(0, 0, W, H); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
       gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     },
@@ -241,7 +241,7 @@ function createRenderer(started = startRenderer()) {
       gl.bindVertexArray(q.vao); { const from = part === 'blocks' ? q.split : 0, to = part === 'land' ? q.split : q.n; gl.drawElements(gl.TRIANGLES, to - from, q.type, from * (q.type === gl.UNSIGNED_INT ? 4 : 2)); } gl.colorMask(true, true, true, true);
     },
     // One tank. colors: a byte RGBA per triangle (armor), or null to use tint/tracks (replay).
-    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0], tilt = [0, 0, 0], cast = null, ghost = false }) {
+    tank({ mesh, at = [0, 0, 0], size = 1, hull = 0, turret = null, lift = [0, 0, 0], pivot = [0, 0, 0], colors = null, tint = [1, 1, 1], tracks = [0.16, 0.18, 0.2], alpha = 1, light, shade, gun = null, slope = [0, 0], tilt = [0, 0, 0], cast = null, ghost = false, edge = 0 }) {
       const m = uploadMesh(mesh), u = tank.at, tur = turret ?? hull; gl.useProgram(tank.p); camera(u); gl.bindVertexArray(m.vao);
       if (colors) {
         const v = new Uint8Array(m.n * 4); for (let t = 0; t < mesh.T; t++) for (let k = 0; k < 3; k++) v.set(colors.subarray(t * 4, t * 4 + 4), (t * 3 + k) * 4);
@@ -258,6 +258,11 @@ function createRenderer(started = startRenderer()) {
         gl.drawArrays(gl.TRIANGLES, 0, barrel.n);
         gl.uniform2f(u.uGun, 0, 0); gl.uniform4f(u.uTint, ...tint, alpha); gl.uniform1f(u.uUseTint, colors ? 0 : 1);
       };
+      if (edge) {   // a line this many pixels wide round it: the shape in one colour, nudged each way. Drawn before the tanks, which cover its middle
+        const [ex, ey] = cam.px, v = cam.view; gl.depthMask(false);
+        for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; gl.uniform4f(u.uView, v[0], v[1], v[2] + Math.cos(a) * edge * ex, v[3] + Math.sin(a) * edge * ey); paint(); }
+        gl.depthMask(true); return;
+      }
       if (cast) {   // drawn before the tanks: where its flattened parts overlap, the shadow gets no darker
         gl.enable(gl.BLEND); gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); paint(); gl.depthMask(true); gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND); return;
       }

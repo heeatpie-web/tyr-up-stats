@@ -61,10 +61,16 @@ ROBOTS_DISALLOW = ("/auth", "/upload", "/admin", "/profile", "/api/steam", "/tim
 MODES = "Ranked Solo, Ranked Team and Standard matches"
 
 HOUR = 3600
-MIN_GAP = 5 * 60     # a forced refresh never asks a source again sooner than this
+MIN_GAP = 5 * 60     # a forced refresh never asks Steam again sooner than this
+# TyrStats is run by one community, and every copy of this app asks it separately. So the refresh button can
+# hurry it twice a day at most, map pages are weekly, and it is left alone when it says it is busy: about 6 requests a day per copy.
+TYRSTATS_GAP = 12 * HOUR
+MAP_EVERY = 7 * 24 * HOUR
+REFUSED = (403, 429, 503)      # answers that mean: stop asking
+LONGEST_HOLD = 7 * 24 * HOUR
 MAP_PAGES = 2        # per-map win rate pages per refresh, stalest first
 MAP_GAP = 2 * HOUR   # between refreshes that only fetch per-map pages
-INTERVALS = {"tyrstats": 24 * HOUR, "news": 6 * HOUR, "players": 20 * 60}
+INTERVALS = {"tyrstats": 24 * HOUR, "news": 6 * HOUR, "players": HOUR}
 FILES = {"tyrstats": "tyrstats.json", "news": "news.json", "players": "players.json"}
 TIMEOUT = 15
 MAX_BYTES = 3 * 1024 * 1024
@@ -73,6 +79,7 @@ TOP_BUILDS = 3       # most popular builds kept per tank
 NEWS_TEXT = 20000    # characters of plain text kept per news item
 USER_AGENT = f"TyrUpStats/{__version__} (personal stats app)"
 OFFLINE = "TYR_UP_STATS_OFFLINE"  # set to 1 (as the end-to-end test does) and nothing is fetched
+_asked = {}  # when each source was last asked by this run, in case the cache folder can't be written
 _BUSY = threading.Lock()  # one refresh at a time, so two callers never both fetch
 
 
@@ -479,24 +486,34 @@ def _map_tried(old, map_id, now):
 
 
 def stale_maps(old, now, limit=MAP_PAGES):
-    """TyrStats map ids whose win rate page is due (never tried, or tried a day ago or
+    """TyrStats map ids whose win rate page is due (never tried, or tried a week ago or
     more), stalest first, at most `limit`."""
     def when(map_id):
         return _map_tried(old, map_id, now)
-    due_ = [m for m in MAP_IDS if when(m) is None or now - when(m) >= INTERVALS["tyrstats"]]
+    due_ = [m for m in MAP_IDS if when(m) is None or now - when(m) >= MAP_EVERY]
     due_.sort(key=lambda m: (when(m) is not None, when(m) or 0, m))
     return due_[:limit]
 
 
-def _recent(cache, now):
+def _recent(cache, now, gap=MIN_GAP):
     """Seconds until a forced refresh may ask this source again; 0 when it may now."""
     tried = cache.get("attempted_at")
-    return MIN_GAP - (now - tried) if _number(tried) and 0 <= now - tried < MIN_GAP else 0
+    return gap - (now - tried) if _number(tried) and 0 <= now - tried < gap else 0
+
+
+def _hold(error):
+    """Seconds to leave a site alone after this error: a day, or longer if it says so. 0 for other errors."""
+    if not isinstance(error, urllib.error.HTTPError) or error.code not in REFUSED:
+        return 0
+    asked = str((error.headers or {}).get("Retry-After") or "")
+    return min(LONGEST_HOLD, max(INTERVALS["tyrstats"], int(asked) if asked.isdigit() else 0))
 
 
 def tyrstats_plan(old, now, force):
     """What a TyrStats refresh fetches: "core" (the main pages, then stale map pages),
     "maps" (only stale map pages) or None. `force` here is already limited by MIN_GAP."""
+    if _number(old.get("hold_until")) and now < old["hold_until"] <= now + LONGEST_HOLD:
+        return None
     last = old.get("attempted_at")
     core_last = old.get("core_attempted_at", last)
     if force or not _number(core_last) or now - core_last >= INTERVALS["tyrstats"] or now < core_last:
@@ -509,14 +526,22 @@ def tyrstats_plan(old, now, force):
 def _refresh_tyrstats(old, now, fetch, pause, plan="core"):
     """Fetch the planned TyrStats pages. Each part falls back to its cached copy on error."""
     new = {**old, "attempted_at": now, "errors": [], "warnings": []}
+    new.pop("hold_until", None)
     errors, warnings, lookup = new["errors"], new["warnings"], tank_lookup()
     asked = []
 
     def page(url):
+        if new.get("hold_until"):
+            raise BadData("Skipped: TyrStats asked for fewer requests.")
         if asked:
             pause(PAUSE)
         asked.append(url)
-        return capped(fetch(url)).decode("utf-8", "replace")
+        try:
+            return capped(fetch(url)).decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            if _hold(error):
+                new["hold_until"] = now + _hold(error)
+            raise
 
     fetched = {**(old.get("fetched") or {})}
     names = {map_id: our_map(name) for map_id, name in MAP_IDS.items()}
@@ -599,14 +624,19 @@ def _refresh(data_dir, now, fetch, force, pause):
     summary = {"errors": []}
     for kind in ("players", "news", "tyrstats"):
         old = read(data_dir, kind)
-        wait = _recent(old, now) if force else 0
-        if wait:
+        wait = _recent(old, now, TYRSTATS_GAP if kind == "tyrstats" else MIN_GAP) if force else 0
+        if real and 0 <= now - _asked.get((str(data_dir), kind), -HOUR) < MIN_GAP:   # its last answer couldn't be saved: don't ask on every pass
+            summary[kind] = "skipped"
+            continue
+        if wait and kind != "tyrstats":
             summary.update(limited=True, retry_in=max(summary.get("retry_in", 0), round(wait)))
         forced = force and not wait
         plan = tyrstats_plan(old, now, forced) if kind == "tyrstats" else None
         if (kind == "tyrstats" and not plan) or (kind != "tyrstats" and not forced and not due(old, kind, now)):
             summary[kind] = "skipped"
             continue
+        if real:
+            _asked[(str(data_dir), kind)] = now
         if kind == "tyrstats":
             new, summary[kind] = _refresh_tyrstats(old, now, fetch, pause, plan)
             summary["errors"] += new["errors"]

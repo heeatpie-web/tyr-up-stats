@@ -3,6 +3,7 @@ import { el, get, dropTank, state, show, nav, num, day, date, clock, games, plur
 import { card, segmented, picker, empty, resultChip, tag } from '../ui.js';
 import { cellBar } from '../charts.js';
 import { guestCard, openButton } from '../guest.js';
+import { isNew, welcome } from '../welcome.js';
 
 const GAP = 45 * 60 * 1000;  // a longer break than this starts a new session
 const at = g => g.started_at ? new Date(g.started_at).getTime() : null;
@@ -54,9 +55,11 @@ export default async function matches() {
     picker('Tank', [{ key: '', name: 'All tanks' }, ...d.played_tanks.map(([key, name]) => ({ key, name }))], f.tank, set('tank')), search,
     el('span', { class: 'count' }, `${kept.length} shown`), openButton(), tags.length ? el('span', { class: 'tags' }, tags) : null);
   const cls = g => g.won === true ? 'win' : g.won === false ? 'loss' : 'dim';
-  return [bar, others, card({ eyebrow: 'History', title: 'Matches',
-    summary: `${plural(replays, 'match', 'matches')} here have a replay and open to show health, movement and fights. The rest come from Tyr's log, which only knows the map, your tank and wins.` },
+  const first = isNew(d) ? welcome(await get('/api/health').catch(() => null)) : null;
+  return [first, d.games.length ? bar : null, others, d.games.length || !first ? card({ eyebrow: 'Replays', title: 'Your matches',
+    summary: `${replays ? 'Click a match to watch it. ' : ''}${plural(replays, 'match', 'matches')} here ${replays === 1 ? 'has' : 'have'} a replay. The rest come from Tyr's log, which only knows the map, your tank and wins.` },
   kept.length ? el('div', { class: 'matches-list' }, table([
+    { head: 'Replay', cls: 'watch-cell', cell: r => r.detail ? el('span', { class: 'act main small watch' }, '▶ Watch') : el('span', { class: 'src log', title: 'Tyr saved no replay of this match' }, 'No replay') },
     { head: 'Played', cell: r => el('span', { class: 'when', title: day(r.started_at) }, r.started_at ? new Date(r.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '–') }, { head: 'Result', cell: r => resultChip(r.won, r.left) },
     { head: 'Map', cell: r => r.map ?? 'Unknown' }, { head: 'Tank', cell: r => r.tank_name ?? '–' },
     { head: 'Build', cls: 'build-cell', cell: r => { const b = builds.get(r.match_id); return b ? el('span', { class: 'build-tag' + (b.saved ? '' : ' unsaved'), title: b.saved ? b.name : `${b.name} (not saved)` }, b.name) : '–'; } },
@@ -64,9 +67,8 @@ export default async function matches() {
     { head: 'Damage', cls: 'wide', cell: r => r.damage == null ? '–' : cellBar(r.damage, top, num(r.damage), cls(r)) },
     { head: 'Taken', num: true, cell: r => num(r.damage_taken) },
     { head: 'Kills', num: true, cell: r => num(r.kills) }, { head: 'Blocked', num: true, cell: r => num(r.blocked) }, { head: 'Assist', num: true, cell: r => num(r.assist) },
-    { head: 'Died', num: true, cell: r => !r.detail ? '–' : r.died_at == null ? 'Survived' : clock(r.died_at) },
-    { head: 'Source', cell: r => el('span', { class: 'src ' + (r.detail ? 'replay' : 'log') }, r.detail ? 'Replay' : 'Log') }],
-  kept, { open: r => show('match', r.match_id), can: r => r.detail, before: (r, i) => sessionHead(sessionOf.get(r), sessionOf.get(kept[i - 1])) })) : empty(d.games.length ? 'No matches fit these filters.' : 'No finished matches yet.', d.games.length ? 'Change the filters above.' : `Play a match and it appears here. ${games(0)} so far.`))];
+    { head: 'Died', num: true, cell: r => !r.detail ? '–' : r.died_at == null ? 'Survived' : clock(r.died_at) }],
+  kept, { open: r => show('match', r.match_id), can: r => r.detail, before: (r, i) => sessionHead(sessionOf.get(r), sessionOf.get(kept[i - 1])) })) : empty(d.games.length ? 'No matches fit these filters.' : 'No finished matches yet.', d.games.length ? 'Change the filters above.' : `Play a match and it appears here. ${games(0)} so far.`)) : null];
 }
 
 // "Dec 11", or "Dec 11–12" when a session runs past midnight ("Dec 31 – Jan 1" across months).

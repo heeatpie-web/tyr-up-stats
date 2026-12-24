@@ -92,7 +92,7 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   // Old matches: nose up in a climb, left wing down (negative) in a turn to the left, as the replay's own numbers have it.
   const turn = flightRows([0, .5, 1, 1.5].map(t => [t, 90 - t * 50, null, 10 + t * 10]), t => ({ x: 0, y: t * 2500 })); assert.ok(turn[1][5] > 15 && turn[1][6] < -50, `pitch ${turn[1][5]}, roll ${turn[1][6]}`);
   // Tank size: zooming in, a tank always grows on screen, never faster than the map, and never jumps.
-  const { tankScale, tracerFade, TRACER, blastAt, trackMarks, shotBursts, clipShots, blocksLeft } = await import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  const { tankScale, tracerFade, TRACER, blastAt, trackMarks, shotBursts, clipShots, clipBursts, captureLines, captureAt, blocksLeft } = await import(pathToFileURL(path.join(__dirname, '../tyr_tracker/web/viewmath.js')));
   for (const most of [3.4, 4.2]) for (let px = .5, was = null; px < 400; px *= 1.05) {
     const drawn = px * tankScale(px, most); if (was) { const grew = drawn / was; assert.ok(grew > 1.008 && grew <= 1.05 + 1e-9, `at ${px.toFixed(1)} px it grew ${grew.toFixed(3)}`); } was = drawn;
   }
@@ -108,7 +108,15 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
     assert.deepEqual(bursts.map(b => [b.target, b.shots.length, b.end, b.last]), [['A', 3, 1, 2.4], ['B', 1, 1.1, 1.1], ['A', 1, 6, 6]], 'by target, never two tanks in one');
     assert.ok(shotBursts(Array.from({ length: 30 }, (_, i) => S(i, 'A', 'x')), { gap: 1.2, most: 2.5 }).every(b => b.last - b.end <= 2.5), 'a long siege is still split up');
     const far = S(9, 'B', 'far', 99999), mine = S(9, 'B', 'me', 99999), onMe = S(9, 'me', 'far', 99999), near = S(9, 'B', 'n', 10), kept = clipShots([far, mine, onMe, near], 'me', x => x < 1000);
-    assert.deepEqual([far, mine, onMe, near].map(s => kept.has(s)), [false, true, true, true]); assert.equal(clipShots([far], null, () => false).size, 0); }
+    assert.deepEqual([far, mine, onMe, near].map(s => kept.has(s)), [false, true, true, true]); assert.equal(clipShots([far], null, () => false).size, 0);
+    // The Action cam of a clip: only what lands on a tank in the picture, for the tank it follows too.
+    const V = (target, by, end) => ({ target, end, shots: [{ shooter: { name: by } }] }), volleys = [V('me', 'far', 1), V('away', 'me', 2), V('near', 'me', 3), V('near', 'far', 4)], seen = (who, t) => who !== 'away' && t < 5;
+    assert.deepEqual(clipBursts(volleys, 'me', seen).map(b => b.end), [1, 3]); assert.deepEqual(clipBursts(volleys, null, seen).map(b => b.end), [1, 3, 4]); }
+  // Base capture: a zone's points are the other team's progress on it, and a zone without a team is team 0's.
+  { const tel = { objectives: { capture: [{ team: null, points: [[10, 5], [20, 60], [30, 0]] }, { team: 1, points: [[40, 100]] }] } }, L = captureLines(tel, 0);
+    assert.deepEqual([5, 12, 25, 31].map(t => captureAt(L.theirs, t)), [0, 5, 60, 0]); assert.deepEqual([39, 41].map(t => captureAt(L.ours, t)), [0, 100]);
+    assert.deepEqual(captureLines(tel, 1).ours, L.theirs); assert.deepEqual(captureLines({ capture: [{ team: 1, max_points: 0 }] }, 0), { ours: [], theirs: [] });
+    assert.equal(captureLines({ capture: [{ team: 1, max_points: 40 }] }, 0), null, 'an old match that only kept the highest value'); assert.equal(captureLines({}, 0), null); assert.equal(captureLines(tel, undefined), null); }
   assert.deepEqual([9, 10, 12.5, 28].map(t => blocksLeft([[10, 3], [12, 1], [27.5, 0]], t)), [null, 3, 1, null]); assert.equal(blocksLeft(undefined, 5), null);
   // Ramps and walls last until the replay says they are gone.
   assert.deepEqual([stands({ t: 10, end: null }, 9), stands({ t: 10, end: null }, 900), stands({ t: 10, end: 20 }, 20), stands({ t: 10, end: 20 }, 21)], [false, true, true, false]);

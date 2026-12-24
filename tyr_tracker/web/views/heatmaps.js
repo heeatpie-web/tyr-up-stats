@@ -2,7 +2,7 @@
 import { el, get, state, show, num, clock, games, plural, pct, showTip, hideTip, table, tipOn, few } from '../core.js';
 import { card, segmented, picker, empty, note } from '../ui.js';
 import { hbars, legend } from '../charts.js';
-import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, ramp, hitAt } from '../maps.js';
+import { loadFiner, plot, drawRoutes, drawHeat, drawSquares, dot, cross, ramp, hitAt } from '../maps.js';
 
 const SHOW = [['deaths', 'Deaths'], ['time', 'Time spent'], ['met', 'Teams met'], ['hurt', 'Damage taken'], ['fights', 'Fights']];
 const WHO = { me: 'You', ally: 'Your team', enemy: 'Enemies', all: 'Everyone' };
@@ -46,7 +46,7 @@ export default async function heatmaps(asked) {
   }
   const teams = ['met', 'hurt', 'fights'].includes(heat.show), inTime = heat.show === 'time';
   const [d, tm] = await Promise.all([get('/api/deaths', { map, tank: heat.tank, result: heat.result }), teams ? get('/api/team-map', { map, tank: heat.tank, result: heat.result }) : null]);
-  const image = d.fit && await loadImage(d.fit.image);
+  const image = d.fit && await loadFiner(d.fit.image);
   const chosen = x => heat.who === 'all' || x.side === heat.who;
   const deaths = d.deaths.filter(chosen), time = d.time.filter(chosen), seconds = time.reduce((sum, c) => sum + c.seconds, 0);
   const set = setFilter;

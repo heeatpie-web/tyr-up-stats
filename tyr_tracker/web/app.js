@@ -16,6 +16,7 @@ import meta from './views/meta.js';
 import insights from './views/insights.js';
 import armor from './views/armor.js';
 import { acceptDrops } from './guest.js';
+import { isNew } from './welcome.js';
 import settings, { updateText } from './views/settings.js';
 
 const views = { record: overview, matches, match, deaths, briefing, summary, builds, edit, people, meta, insights, armor, settings, damage };
@@ -59,7 +60,8 @@ addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = re
 async function load(filtered) {
   state.data = await get('/api/overview', filtered ? state.filter : undefined);
   $('#who').textContent = state.data.name ?? 'Choose player';
-  const problem = !state.data.me ? 'I can\'t tell which player you are yet. Choose one in Settings.'
+  const problem = isNew(state.data) ? ''   // the welcome card says what to do
+    : !state.data.me ? 'I can\'t tell which player you are yet. Choose one in Settings.'
     : state.data.replay_count === 0 ? 'Tyr isn\'t saving replays, so new matches won\'t have damage, deaths or teammates. Turn on replays in the game\'s settings.' : '';
   $('#notice').textContent = problem; $('#notice').hidden = !problem;
 }

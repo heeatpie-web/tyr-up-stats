@@ -1,5 +1,5 @@
 // Drives the real desktop app: node tests/e2e.cjs [path to a packaged exe]
-// Works on a copy of data/tyr.db in a temporary folder. Set E2E_SHOTS to save screenshots.
+// Works on a copy of data/tyr.db in a temporary folder; E2E_FRESH=1 starts with no data at all, as somebody new does. Set E2E_SHOTS to save screenshots.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -13,7 +13,7 @@ const python = code => execFileSync('python', ['-c', code], { cwd: ROOT, encodin
 
 async function main() {
   fs.mkdirSync(data);
-  if (fs.existsSync(path.join(ROOT, 'data/tyr.db'))) python(`import sqlite3; sqlite3.connect('data/tyr.db').backup(sqlite3.connect(r'${path.join(data, 'tyr.db')}'))`);
+  if (!process.env.E2E_FRESH && fs.existsSync(path.join(ROOT, 'data/tyr.db'))) python(`import sqlite3; sqlite3.connect('data/tyr.db').backup(sqlite3.connect(r'${path.join(data, 'tyr.db')}'))`);
   if (fs.existsSync(path.join(data, 'tyr.db'))) python(`import sqlite3; d = sqlite3.connect(r'${path.join(data, 'tyr.db')}'); d.execute("DELETE FROM settings WHERE key='seen_version'"); d.commit()`);
   fs.writeFileSync(path.join(home, 'desktop.json'), JSON.stringify({ dataDir: data, autoUpdate: false, trayNoticeShown: true }));
   const codes = python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','E2E build',['VulnBreaker','CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))");
@@ -35,8 +35,16 @@ async function main() {
     assert.equal(await page.isVisible('#news'), false, 'the news must not come back');
     step('news of an update is shown once');
   }
+  if (!played) {   // somebody new: told what to do, on both pages they are likely to look at, and no page breaks
+    for (const view of ['record', 'matches']) { await open(view, 'Watch your first replay'); assert.equal(await page.isVisible('#notice'), false, 'one message at a time'); assert.equal(await page.isVisible('text=Replays are missing'), false); }
+    for (const view of ['briefing', 'meta', 'insights', 'armor']) { await page.click(`nav [data-view=${view}]`); await page.waitForSelector(`main[data-view=${view}]:not([aria-busy])`); assert.equal(await page.isVisible('text=That didn\'t load'), false, `${view} must open with no matches`); }
+    await page.click('nav [data-view=record]'); await page.waitForSelector('main[data-view=record]:not([aria-busy])'); step('a new user is shown how to start');
+    await open('builds', 'Add builds from codes'); await page.fill('textarea', codes); await page.click('button:has-text("Add builds")'); await page.waitForSelector('.build:has-text("E2E build")');
+    await page.click('button:has-text("I\'m using this")'); await page.waitForSelector('#toast:has-text("first match")'); step('a new user can save a build, and is told when it starts to count');
+    await open('settings', 'No players yet'); await app.close(); return;
+  }
   await shot('record');
-  for (const [view, text] of [['deaths', 'Where you die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Matches'], ['settings', 'Active player']]) {
+  for (const [view, text] of [['deaths', 'Where you die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Replays'], ['settings', 'Active player']]) {
     await open(view, text);
     await page.waitForTimeout(300);
     await shot(view);
@@ -59,7 +67,7 @@ async function main() {
     await page.waitForFunction(n => document.querySelectorAll('tbody tr:not(.group-row)').length === n, all);  // session headers aren't matches
     step('filters stay off the matches page');
     const replay = page.locator('tr.link').first();
-    if (await replay.count()) { await replay.click(); await page.waitForSelector('canvas'); await page.click('button:has-text("Play")'); await page.waitForTimeout(1000); await page.click('button:has-text("Pause")'); assert.notEqual(await page.inputValue('input[type=range]'), '0'); await shot('match'); step('match playback moves'); }
+    if (await replay.count()) { await replay.click(); await page.waitForSelector('canvas'); await page.click('button.play'); await page.waitForTimeout(1000); await page.click('button.play[aria-pressed=true]'); assert.notEqual(await page.inputValue('input[type=range]'), '0'); await shot('match'); step('match playback moves'); }
   }
 
   if (all && await page.evaluate(async () => (await (await fetch('/api/overview')).json()).death_maps.length)) {

@@ -20,6 +20,9 @@ MOST = 4                   # losses one jump may bundle
 POOL = 9                   # losses looked at per jump, so the subsets stay few
 RAM_REACH = 2200           # cm between tank centres for a ram: two hulls end to end, and up to a second of old position
 RAM_WINDOW = (-0.4, 4.0)   # seconds after the ability cue that a ram can land
+MISSILE = 150                  # damage of one stuck missile going off (GameData, Fuse)
+MISSILE_WINDOW = (-0.5, 0.9)   # seconds from a missile going off to the loss of health it caused
+MISSILE_REACH = 2500           # cm between it and the tank's middle when it wasn't on that tank: an assumption
 
 
 def log(stats):
@@ -160,3 +163,27 @@ def mark_rams(hit_list, tracks, telemetry):
     for h in hit_list:
         if h.get("proof") != "near" and h["source"] and _rammed(rams, tracks, h["source"], h) and not _shot_fits(shots, h["source"], h):
             h["how"] = "ram"
+
+
+def mark_missiles(hit_list, players, tracks, telemetry):
+    """Set how="missile" on damage that is only stuck missiles going off, and credit whoever fired them.
+    A missile does nothing when it lands: it sticks, and hurts when it is set off, seconds or minutes later.
+    A killing blow is left alone: what was left of the health says nothing about what took it."""
+    gone = [g for g in (telemetry or {}).get("gloms") or () if g.get("popped") and g.get("end") is not None]
+    tank = {p["name"]: p["tank"] for p in players}
+    for h in hit_list:
+        n = round(h["amount"] / MISSILE)
+        if h.get("unseen") or h["proof"] == "kill" or n < 1 or abs(h["amount"] - n * MISSILE) > 2:
+            continue
+        near = [g for g in gone if MISSILE_WINDOW[0] <= h["t"] - g["end"] <= MISSILE_WINDOW[1]
+                and (g.get("on") == h["victim"] or h["x"] is not None and math.hypot(g["x"] - h["x"], g["y"] - h["y"]) <= MISSILE_REACH)]
+        if n > len(near):
+            continue
+        h["how"] = "missile"
+        owners = {g.get("owner") for g in near}
+        if h["proof"] in ("near", "likely") and len(owners) == 1 and None not in owners and h["source"] not in owners:
+            who = owners.pop()
+            there = tracks.at(who, h["t"])
+            h.update(source=who, source_tank=tank.get(who), proof="likely",
+                     range=round(math.hypot(there[0] - h["x"], there[1] - h["y"])) if there and h["x"] is not None else None)
+            h["from"] = [round(there[0]), round(there[1])] if there else None

@@ -105,12 +105,16 @@ export function drawZone(g, x, y, kind, color, now, { r = 7, flat = 1, ground = 
     g.lineWidth = taking ? 4 : 2; g.strokeStyle = 'rgba(8,13,16,.75)'; g.beginPath(); g.ellipse(x, y, R, R * flat, 0, 0, Math.PI * 2); g.stroke();
     g.strokeStyle = color; g.globalAlpha = taking ? 1 : 0.55; g.beginPath(); g.ellipse(x, y, R, R * flat, 0, a0, a0 + Math.PI * 2 * now.share); g.stroke();
   }
+  // A lit pad on the ground and a round badge with what it gives: a cross for health, shells for ammo, a bolt for energy. In 3D the badge stands on a stem.
   if (!ring) {
-  g.globalAlpha = empty ? 0.35 : 0.95; g.fillStyle = color; g.strokeStyle = ground; g.lineWidth = 1.5; g.beginPath();
-  if (kind === 'heal') { const w = r * 0.3; g.moveTo(x - w, y - r); for (const [u, v] of [[w, -r], [w, -w], [r, -w], [r, w], [w, w], [w, r], [-w, r], [-w, w], [-r, w], [-r, -w], [-w, -w]]) g.lineTo(x + u, y + v); }
-  else if (kind === 'ammo') g.rect(x - r * 0.78, y - r * 0.78, r * 1.56, r * 1.56);
-  else { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); }
-  g.closePath(); g.stroke(); g.fill();
+    const lift = flat < 1 ? r * 2.1 : 0, by = y - lift, dim = empty ? 0.45 : 1, oval = (k, a) => { g.globalAlpha = a * dim; g.beginPath(); g.ellipse(x, y, r * k, r * k * flat, 0, 0, Math.PI * 2); };
+    g.fillStyle = color; if (!empty) { oval(2.5, 0.1); g.fill(); oval(1.75, 0.18); g.fill(); } if (lift) { oval(0.55, 0.7); g.fill(); g.globalAlpha = 0.8 * dim; g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, y); g.lineTo(x, by); g.stroke(); }
+    g.globalAlpha = 0.95 * dim; g.fillStyle = ground; g.beginPath(); g.arc(x, by, r * 1.28, 0, Math.PI * 2); g.fill(); g.strokeStyle = color; g.lineWidth = Math.max(1.4, r * 0.2); g.stroke();
+    g.globalAlpha = dim; g.fillStyle = color; g.beginPath();
+    if (kind === 'heal') { const w = r * 0.24, l = r * 0.76; g.rect(x - w, by - l, w * 2, l * 2); g.rect(x - l, by - w, l - w, w * 2); g.rect(x + w, by - w, l - w, w * 2); }
+    else if (kind === 'ammo') for (const k of [-1, 0, 1]) { const w = r * 0.17, l = x + k * r * 0.48 - w, top = by - r * 0.34; g.rect(l, top, w * 2, r * 0.95); g.moveTo(l, top - r * 0.07); g.lineTo(l + w, top - r * 0.42); g.lineTo(l + w * 2, top - r * 0.07); g.closePath(); }
+    else { [[0.22, -0.86], [-0.52, 0.14], [-0.06, 0.14], [-0.22, 0.86], [0.52, -0.16], [0.06, -0.16]].forEach(([u, v], i) => g[i ? 'lineTo' : 'moveTo'](x + u * r, by + v * r)); g.closePath(); }
+    g.fill();
   }
   if (taking || (empty && now.left < 100)) {
     const text = `${Math.ceil(now.left)}s`; g.globalAlpha = taking ? 1 : 0.7; g.font = `700 ${taking ? 12 : 10}px system-ui, sans-serif`; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(8,13,16,.85)';

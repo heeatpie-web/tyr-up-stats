@@ -34,4 +34,12 @@ export function drawBadges(g, list, x, y, r, t, side = 0) {
   }
 }
 
+// A small eye beside a tank the other team can see right now. x, y: its middle; r: half its width.
+const EYE = new Path2D('M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z');
+export function drawEye(g, x, y, r, color) {
+  g.save(); g.translate(x, y); g.setLineDash([]); g.lineJoin = 'round'; g.scale(r / 12, r / 12); g.translate(-12, -12);
+  g.lineWidth = 7; g.strokeStyle = 'rgba(12,16,20,.85)'; g.stroke(EYE); g.fillStyle = 'rgba(12,16,20,.85)'; g.fill(EYE);
+  g.lineWidth = 2.6; g.strokeStyle = color; g.stroke(EYE); g.beginPath(); g.arc(12, 12, 3.8, 0, 7); g.fillStyle = color; g.fill(); g.restore();
+}
+
 export const moduleIcon = kind => svg('svg', { viewBox: '0 0 24 24', class: 'mv-mod-ico', 'aria-hidden': 'true' }, svg('path', { d: MODULES[kind].path }), svg('path', { d: 'M4 20L20 4', class: 'slash' }));

@@ -31,7 +31,7 @@ export async function openReplays(files) {
       catch (error) { failed++; toast(`${file.name}: ${error.message}`); }
     }
   } finally { reading = null; changed(); }
-  if (document.querySelector('#view').dataset.view !== 'matches') { if (ready.length) toast('The replay is ready, on the Matches page.'); return; }
+  if (document.querySelector('#view').dataset.view !== 'matches') { if (ready.length) toast('The replay is ready, on the Replays page.'); return; }
   if (ready.length === 1 && !failed) await show('match', ready[0]); else await show('matches');
 }
 
@@ -46,7 +46,7 @@ async function removeOne(row) {
   await show('matches');
 }
 
-// The card on the Matches page. Hidden until there's something in it.
+// The card on the Replays page. Hidden until there's something in it.
 export async function guestCard(onLeave) {
   const rows = await get('/api/guest-matches').catch(() => []);
   const progress = el('p', { class: 'guest-busy', role: 'status' });

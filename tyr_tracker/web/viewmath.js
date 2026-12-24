@@ -188,7 +188,7 @@ const FAMILIES = [
   { kind: 'siege', start: 'SiegeMode.Windup', end: ['SiegeMode.Cancel'], max: 20, dur: 10 },
   { kind: 'heal', start: 'HealingShot.Load', end: [], dur: 6 },
   { kind: 'teleport', start: 'Teleport.Cast', end: ['Teleport.Depart'], max: 8, dur: 6 },
-  { kind: 'missile', start: 'Missile.Duration', end: ['Missile.Pop'], max: 12, dur: 8 },
+  { kind: 'missile', start: 'Missile.Duration', end: [], dur: 1.6 },
   { kind: 'ram', start: 'Ram', end: [], dur: 1.8, longer: ['Ram Thrust Duration', 1.5] },
   { kind: 'drone', start: 'Drone.Arrival', end: [], dur: 10 },
   { kind: 'sonar', start: 'Sonar.Cast', end: [], dur: 3 },
@@ -379,6 +379,23 @@ export function shotBursts(shots, { gap = 1.2, most = 2.5 } = {}) {
 // The shells a clip shows: those fired by a tank in the picture, and every one fired by or landing on the tank it follows. Decided once for a
 // shell, when it's fired, so none blinks as the camera moves. inView(x, y, t) says whether a place is in the picture.
 export const clipShots = (shots, hero, inView) => new Set(shots.filter(s => (hero && (s.by === hero || s.shooter?.name === hero || s.targetTank === hero)) || (s.x0 != null && inView(s.x0, s.y0, s.t, s.shooter))));
+
+// The volleys a clip's Action cam shows: those that land on a tank in the picture. When the clip follows a tank, only the ones it fired or took.
+export const clipBursts = (bursts, hero, seen) => bursts.filter(b => (!hero || b.target === hero || b.shots.some(s => s.shooter?.name === hero)) && seen(b.target, b.end));
+
+// How far each side is with taking the other's base: { ours, theirs }, each [[t, percent], ...], or null when the replay says nothing about it.
+// A zone's points are the other team's progress on that base, and 100 ends the match. The game never sends a value that is still the default:
+// a zone without a team is team 0's, and one it says nothing about was never touched.
+export function captureLines(tel, mine) {
+  const zones = tel?.objectives?.capture ?? [], old = tel?.capture ?? [];
+  if (mine == null || (!zones.length && (!old.length || old.some(z => z.max_points > 0)))) return null;
+  const of = team => zones.find(z => (z.team ?? 0) === team)?.points ?? [];
+  return { ours: of(1 - mine), theirs: of(mine) };
+}
+export function captureAt(line, t) {
+  let now = 0; for (const [at, n] of line) { if (at > t) break; now = n; }
+  return Math.max(0, Math.min(100, now));
+}
 
 // The blocks left in Terrapin's shell at t, from [[t, left], ...], or null when it isn't up.
 export function blocksLeft(steps, t) {

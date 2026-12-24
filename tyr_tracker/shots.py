@@ -286,6 +286,8 @@ def classify_match(match):
         return best
 
     def hp_dropped(name, t):
+        if any(g.get("popped") and g.get("on") == name and g.get("end") is not None and abs(g["end"] - t) <= 0.75 for g in tel.get("gloms") or ()):
+            return False   # a missile stuck to it went off then: the loss proves nothing about a shell
         hi = hp_idx.get(name)
         if not hi:
             return False
@@ -328,7 +330,7 @@ def classify_match(match):
     for h in hits:
         vic = h.get("victim")
         vp = pmap.get(vic)
-        if not vp:
+        if not vp or h.get("how") == "missile":   # a stuck missile going off, not a shell
             continue
         tx, ty, oz = tank_pos_z(vic, h["t"])
         if tx is None:

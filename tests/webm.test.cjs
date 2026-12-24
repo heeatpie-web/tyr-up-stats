@@ -53,6 +53,15 @@ const num = (b, [, at, size]) => { let v = 0; for (let k = 0; k < size; k++) v =
     const first = left.findIndex(v => Math.abs(v) > .02) / RATE; assert.ok(first >= 1 && first < 1.01, `heard at ${first} s`); assert.ok(right.every(v => Math.abs(v) < 1e-6), 'panned left'); assert.ok(left.every(v => Math.abs(v) <= 1)); }
   { const next = mixer(Array.from({ length: 40 }, () => ({ at: 0, kind: 'death', gain: 1, pan: 0 }))), [l] = next(RATE); assert.ok(l.every(v => Math.abs(v) <= 1), 'forty at once still fits'); }
 
+  // A clip with a size limit: it fits, whatever happens in it, and one that would have fitted anyway keeps its quality.
+  { const { pacer, rateLeft } = await load('webm.js'), run = (limit, size, guess = null, total = 900, slope = 18) => { const p = pacer({ base: 38, limit, total, fps: 30, guess }), late = [], qs = []; let used = 0; const flush = () => { const [i, q] = late.shift(), n = size(i) * (i % 60 ? 1 : 5) * 2 ** ((38 - q) / slope); used += n; p.took(n, q); };
+      for (let i = 0; i < total; i++) { const q = p.next(); qs.push(q); late.push([i, q]); if (late.length > 6) flush(); } while (late.length) flush(); return { used, qs }; };
+    const calm = run(20e6, () => 9000); assert.ok(calm.qs.every(q => q === 38), 'room to spare: nothing is taken away');
+    for (const [name, size] of [['steady', () => 45000], ['busy at the end', i => (i < 600 ? 15000 : 55000)], ['busy at the start', i => (i < 300 ? 70000 : 8000)]]) { const r = run(20e6, size); assert.ok(r.used <= 20e6, `${name}: ${(r.used / 1e6).toFixed(1)} MB`); assert.ok(r.qs.every((q, i) => !i || Math.abs(q - r.qs[i - 1]) <= 4), 'no jumps'); }
+    { const at = { limit: 20e6, total: 900, fps: 30 }, even = rateLeft({ ...at, sent: 0, came: 0, used: 0 }); assert.ok(even * 30 / 8 <= 19.1e6 && even * 30 / 8 > 18.5e6);
+      assert.ok(Math.abs(rateLeft({ ...at, sent: 450, came: 450, used: 9.5e6 }) / even - 1) < .01, 'on course: as before'); assert.ok(rateLeft({ ...at, sent: 450, came: 450, used: 14e6 }) < even * .6); assert.ok(rateLeft({ ...at, sent: 450, came: 430, used: 5e6 }) > even); assert.ok(rateLeft({ ...at, sent: 880, came: 880, used: 30e6 }) > 0); }
+    const far = run(20e6, () => 45000, 41e6); assert.ok(far.used <= 20e6 && far.used > 15e6, `uses the room it has: ${(far.used / 1e6).toFixed(1)} MB`); for (const slope of [12, 24]) { const r = run(20e6, () => 35000, 32e6, 900, slope); assert.ok(r.used <= 20e6, `an encoder that differs: ${(r.used / 1e6).toFixed(1)} MB`); } assert.ok(run(Infinity, () => 9e5).qs.every(q => q === 38)); }
+
   const line = t => (t < 0 || t > 10 ? null : { x: t * 100, y: 5 });
   assert.ok(Math.abs(steadyPoint(line, 5).x - 500) < 1e-9); assert.ok(steadyPoint(line, 0).x > 0); assert.equal(steadyPoint(() => null, 3), null);
   console.log('webm and follow camera: ok');
