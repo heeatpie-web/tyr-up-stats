@@ -44,5 +44,15 @@ const { pathToFileURL } = require('node:url');
   assert.equal(R.findBushes(pic, n, size).length > 0, true, 'the bush is found first');
   R.cleanPicture(pic, n); const p = (i, j) => [...pic.subarray((j * n + i) * 4, (j * n + i) * 4 + 3)];
   assert.deepEqual(p(303, 103), [90, 60, 40], 'the bush mark is gone');
+  // Two floors: a deck, the tunnel under it, and a bridge nobody was recorded on.
+  const wide = { x0: 0, y0: 0, size: 102400 }, fields = R.spansOf('Fields', wide), spot = [860 * 100, 477 * 100], stand = (spans, x, y, z) => R.floorAt(spans, 27.6, x, y, z);
+  assert.equal(R.spansOf('Divide', wide).length, 0);
+  assert.ok(Math.abs(stand(fields, ...spot, 42.8) - 42.9) < 0.3 && stand(fields, ...spot, 27.7) === 27.6, 'on the deck, and in the tunnel');
+  assert.ok(stand(fields, ...spot) > 42 && stand(fields, 50000, 50000, 90) === 27.6, 'no height: on the deck; elsewhere: the ground');
+  assert.equal(stand(fields, 740 * 100, 545 * 100, 26), 27.6, 'nobody stands on the wreck');
+  const [bridge] = R.spansOf('Expanse', wide); assert.deepEqual([R.floorAt([bridge], 24, 32400, 50000), R.floorAt([bridge], 24, 32400, 50000, 45)], [24, bridge.at(32400, 50000)]);
+  assert.deepEqual([bridge.beside(10000, 10000), bridge.beside(33800, 50000).map(Math.round)], [[10000, 10000], [37700, 50000]], 'the ground under a deck looks like the ground beside it');
+  const mesh = R.blockMesh({ spans: fields }, { sampleZ: () => 10, ...wide, sun: [-0.4, -0.5, 0.7], colorAt: () => [90, 90, 90] });
+  assert.ok(mesh.pos.every(Number.isFinite) && Math.max(...mesh.index) < mesh.pos.length / 3 && mesh.pos.length / 3 < 16000, 'a small, sound mesh');
   console.log('relief ok');
 })().catch(e => { console.error(e); process.exit(1); });

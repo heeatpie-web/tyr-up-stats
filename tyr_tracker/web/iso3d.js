@@ -5,12 +5,12 @@
 // The ground is kept as a picture until the camera moves. Without WebGL a simple painter builds tanks from boxes instead and
 // puts the ground back over a tank that stands behind a hill.
 
-import { FLAT, MAPS, VERSION, blockMesh } from './relief.js';
+import { FLAT, MAPS, VERSION, blockMesh, floorAt, spansOf } from './relief.js';
 import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { filmLook } from './film.js';
 import { drawBadges, outAt } from './modules.js';
-import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from './effects.js';
+import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from './effects.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, f) => a + (b - a) * f;
@@ -37,11 +37,13 @@ export function buildIsoTerrain(elev, fit, image, map = null) {
       texImg = groundPicture(image, onCard);
     } catch { tex = null; texImg = null; }
   }
+  const spans = onCard ? spansOf(map, { x0, y0, size }) : [], under = p => spans.some(s => { const z = s.roof ? null : s.at(p[0], p[1], 300); return z != null && p[2] > z - 5; });   // on a deck, so not the ground
   const zGrid = new Float32Array((N + 1) * (N + 1)), hasGrid = new Uint8Array((N + 1) * (N + 1));
   if (elev?.points?.length) {
-    const searchR = Math.max(size / COARSE * (onCard ? 1.2 : 2.4), (elev.cell_cm || 500) * 3.0), searchR2 = searchR * searchR, sigma2 = 2 * (searchR * 0.5) ** 2;
+    const searchR = Math.max(size / COARSE * (onCard ? 1.2 : 2.4), (elev.cell_cm || 500) * 3.0), searchR2 = searchR * searchR, sigma2 = 2 * (onCard ? 600 : searchR * 0.5) ** 2;
     const bsz = searchR, bn = Math.max(2, Math.ceil(size / bsz) + 2), buckets = Array.from({ length: bn * bn }, () => []);
-    for (const [wx, wy, wz] of elev.points) {
+    for (const p of elev.points) {
+      if (spans.length && under(p)) continue; const [wx, wy, wz] = p;
       const bx = clamp(Math.floor((wx - x0) / bsz), 0, bn - 1), by = clamp(Math.floor((wy - y0) / bsz), 0, bn - 1);
       buckets[by * bn + bx].push(wx, wy, wz);
     }
@@ -73,7 +75,7 @@ export function buildIsoTerrain(elev, fit, image, map = null) {
     }
     for (let k = 0; k < zGrid.length; k++) if (Number.isNaN(zGrid[k])) zGrid[k] = zMid;
     // Smooth twice so steep ridges and sparse samples flow cleanly without harsh spikes.
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < (onCard ? 1 : 2); pass++) {
       const sm = new Float32Array(zGrid);
       for (let j = 1; j < N; j++) for (let i = 1; i < N; i++) {
         const idx = j * (N + 1) + i;
@@ -82,12 +84,13 @@ export function buildIsoTerrain(elev, fit, image, map = null) {
       zGrid.set(sm);
     }
   } else zGrid.fill(zMid);
-  const sampleZ = (wx, wy) => {
+  const groundZ = (wx, wy) => {
     const gx = clamp((wx - x0) / cellW, 0, N - 0.001), gy = clamp((wy - y0) / cellW, 0, N - 0.001), i = Math.floor(gx), j = Math.floor(gy), fx = gx - i, fy = gy - j;
     const a = zGrid[j * (N + 1) + i], b = zGrid[j * (N + 1) + i + 1], c = zGrid[(j + 1) * (N + 1) + i], d = zGrid[(j + 1) * (N + 1) + i + 1];
     return lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
   };
-  const terrain = { n: N, x0, y0, size, cellW, zMin, zMax, zMid, zSpan, zGrid, hasGrid, tex, texImg, relief: null, sampleZ, lits: [null, null], ready: Promise.resolve() };
+  const sampleZ = spans.length ? (wx, wy, z = null) => floorAt(spans, groundZ(wx, wy), wx, wy, z) : groundZ;
+  const terrain = { spans, groundZ, n: N, x0, y0, size, cellW, zMin, zMax, zMid, zSpan, zGrid, hasGrid, tex, texImg, relief: null, sampleZ, lits: [null, null], ready: Promise.resolve() };
   if (texImg && MAPS[map]) terrain.ready = readPicture(image, { points: elev?.points ?? [], x0, y0, size, map }).then(({ blocks, bushes, picture }) => {
     Object.assign(terrain, { relief: { blocks, bushes }, texImg: groundPicture(picture, onCard), lits: [null, null], glKeys: null, look: (terrain.look ?? 0) + 1 });
   }).catch(err => console.warn(`3D map: staying flat (${err.message})`));
@@ -141,6 +144,12 @@ function cellShade(terrain, zScale, i, j) {
   return { lit, known, ex, zAvg };
 }
 // The minimap with smooth bilinearly-interpolated height tint and sun lighting baked in (no blocky cell seams!).
+// Which ground cells lie under a deck, looked up once per map.
+function deckCells({ spans, x0, y0, cellW }, W1) {
+  const out = new Uint8Array(W1 * W1), cell = (v, from) => clamp(Math.round((v - from) / cellW), 0, W1 - 1);
+  for (const s of spans) for (let j = cell(s.box[1], y0); j <= cell(s.box[3], y0); j++) for (let i = cell(s.box[0], x0); i <= cell(s.box[2], x0); i++) if (!out[j * W1 + i] && s.at(x0 + i * cellW, y0 + j * cellW) != null) out[j * W1 + i] = 1;
+  return out;
+}
 function litTexture(terrain, zScale, raised) {
   if (!terrain.texImg) return null;
   const slot = raised ? 1 : 0, had = terrain.lits[slot]; if (had?.zScale === zScale) return had.canvas;
@@ -149,6 +158,7 @@ function litTexture(terrain, zScale, raised) {
   // Precompute per-vertex shade (N+1 x N+1) and draw a smooth overlay at low resolution upscaled cleanly.
   const { n: N, zGrid, hasGrid, zMin, zSpan, cellW } = terrain, W1 = N + 1;
   const ov = document.createElement('canvas'); ov.width = ov.height = W1;
+  const deck = terrain.deck ??= deckCells(terrain, W1);   // level, whatever the ground below it does
   const og = ov.getContext('2d'), img = og.createImageData(W1, W1), d = img.data;
   for (let j = 0; j < W1; j++) for (let i = 0; i < W1; i++) {
     const idx = j * W1 + i;
@@ -157,7 +167,7 @@ function litTexture(terrain, zScale, raised) {
     const span = cellW / 100;
     const dzdx = (zR - zL) / ((i === 0 || i === N ? 1 : 2) * span);
     const dzdy = (zD - zU) / ((j === 0 || j === N ? 1 : 2) * span);
-    const nx = -dzdx * zScale, ny = -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
+    const nx = deck[j * W1 + i] ? 0 : -dzdx * zScale, ny = deck[j * W1 + i] ? 0 : -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
     const lit = clamp(0.55 + 0.55 * ((nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl), 0.45, 1.24);
     const f = clamp((zGrid[idx] - zMin) / zSpan, 0, 1);
     const known = hasGrid[idx] > 0;
@@ -181,7 +191,7 @@ function litTexture(terrain, zScale, raised) {
     const span = cellW / 100;
     const dzdx = (zR - zL) / ((i === 0 || i === N ? 1 : 2) * span);
     const dzdy = (zD - zU) / ((j === 0 || j === N ? 1 : 2) * span);
-    const nx = -dzdx * zScale, ny = -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
+    const nx = deck[j * W1 + i] ? 0 : -dzdx * zScale, ny = deck[j * W1 + i] ? 0 : -dzdy * zScale, nl = Math.hypot(nx, ny, 1);
     const lit = clamp(0.56 + 0.56 * ((nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl), 0.42, 1.25);
     const p4 = (j * W1 + i) * 4;
     const v = clamp(Math.round(lit * 210), 75, 255);
@@ -200,7 +210,8 @@ function litTexture(terrain, zScale, raised) {
 // The shadows of rocks and buildings on the ground, painted into its picture once: the sun never moves. A straight block's shadow is its
 // outline swept along the light. Softer and wider first (the sky it hides), then the sun's own.
 export function paintShadows(q, side, terrain, zScale) {
-  const { relief: { blocks, bushes }, size } = terrain, k = side / (size / 100), sun = Math.hypot(LIGHT[0], LIGHT[1]), dx = -LIGHT[0] / sun, dy = -LIGHT[1] / sun, reach = sun / LIGHT[2] * zScale * 0.8 * k;
+  const { relief: { blocks: solid, bushes }, spans, groundZ, x0, y0, size } = terrain, k = side / (size / 100), sun = Math.hypot(LIGHT[0], LIGHT[1]), dx = -LIGHT[0] / sun, dy = -LIGHT[1] / sun, reach = sun / LIGHT[2] * zScale * 0.8 * k;
+  const decks = spans.map(s => ({ ring: s.ring, high: clamp(s.ends.reduce((q, e) => q + e.z - groundZ(e.x + e.nx * (e.half + 400), e.y + e.ny * (e.half + 400)), 0) / s.ends.length, 0, 16) })).filter(d => d.high > 2), blocks = [...solid, ...decks];
   const sheet = () => { const c = document.createElement('canvas'); c.width = c.height = side; return [c, c.getContext('2d')]; }, trace = (g, ring, ox = 0, oy = 0) => { ring.forEach(([u, v], i) => i ? g.lineTo(u * side + ox, v * side + oy) : g.moveTo(u * side + ox, v * side + oy)); g.closePath(); };
   const [cast, g] = sheet(), [foot, f] = sheet();
   g.fillStyle = f.strokeStyle = f.fillStyle = '#06090f'; f.lineJoin = 'round';
@@ -250,22 +261,29 @@ function groundFor(g, terrain, V, cam, w, h, ratio, fast, raised, gl) {
   return base;
 }
 
+// Where on the picture each ground point takes its look from: its own place, or beside the deck that covers it. Worked out once per map.
+function groundLook({ n: N, x0, y0, size, spans }) {
+  const N1 = N + 1, cell = size / N, out = new Float32Array(N1 * N1 * 2);
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const q = (j * N1 + i) * 2; let p = null; for (const s of spans) if (s.covers(x0 + i * cell, y0 + j * cell)) p = s.beside(...(p ?? [x0 + i * cell, y0 + j * cell])); out[q] = p ? clamp((p[0] - x0) / size, 0, 1) : i / N; out[q + 1] = p ? clamp((p[1] - y0) / size, 0, 1) : j / N; }
+  return out;
+}
 // The ground as geometry for the graphics card: the height grid and a dark skirt round the edge.
 function groundMesh(terrain, raised) {
-  const { n: N, x0, y0, size, zGrid, zMin, relief, tex, sampleZ } = terrain, N1 = N + 1, cell = size / N, pos = [], uv = [], col = [], index = [];
+  const { n: N, x0, y0, size, zGrid, zMin, relief, tex, spans, groundZ } = terrain, N1 = N + 1, cell = size / N, pos = [], uv = [], col = [], index = [];
   const vert = (x, y, z, u = 0, v = 0, c = null) => { pos.push(x, y, z); uv.push(u, v); if (c) col.push(c[0], c[1], c[2], FLAT); else col.push(0, 0, 0, 0); return pos.length / 3 - 1; };
   const quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
-  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) vert(x0 + i * cell, y0 + j * cell, zGrid[j * N1 + i], i / N, j / N);
+  const look = terrain.groundLook ??= groundLook(terrain);
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const q = j * N1 + i; vert(x0 + i * cell, y0 + j * cell, zGrid[q], look[q * 2], look[q * 2 + 1]); }
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = j * N1 + i; quad(q, q + 1, q + N1 + 1, q + N1); }
   const floorZ = zMin - 6, wall = (i0, j0, i1, j1, c) => quad(...[[i0, j0, 0], [i1, j1, 0], [i1, j1, 1], [i0, j0, 1]].map(([i, j, low]) => vert(x0 + i * cell, y0 + j * cell, low ? floorZ : pos[(j * N1 + i) * 3 + 2], 0, 0, c)));
   for (let k = 0; k < N; k++) { wall(k, 0, k + 1, 0, [14, 23, 28]); wall(k, N, k + 1, N, [14, 23, 28]); wall(0, k, 0, k + 1, [10, 18, 22]); wall(N, k, N, k + 1, [10, 18, 22]); }
-  const split = index.length, add = raised ? blockMesh(relief, { sampleZ, x0, y0, size, sun: LIGHT, first: pos.length / 3, colorAt: (u, v) => { const k = (clamp(Math.round(v * N), 0, N) * N1 + clamp(Math.round(u * N), 0, N)) * 4; return tex ? [tex[k], tex[k + 1], tex[k + 2]] : [96, 100, 104]; } }) : null;
+  const split = index.length, add = raised || spans.length ? blockMesh({ ...(raised ? relief : {}), spans }, { sampleZ: groundZ, x0, y0, size, sun: LIGHT, first: pos.length / 3, colorAt: (u, v) => { const k = (clamp(Math.round(v * N), 0, N) * N1 + clamp(Math.round(u * N), 0, N)) * 4; return tex ? [tex[k], tex[k + 1], tex[k + 2]] : [96, 100, 104]; } }) : null;
   const all = (a, b) => add ? a.concat(b) : a;
   return { pos: new Float32Array(all(pos, add?.pos)), uv: new Float32Array(all(uv, add?.uv)), col: new Uint8Array(all(col, add?.col)), index: new Uint32Array(all(index, add?.index)), split };   // split: the ground's own triangles end here
 }
 const groundPart = (terrain, V, raised, extra) => {
   const keys = terrain.glKeys ??= [{}, {}], b = raised ? 1 : 0;
-  return { key: keys[b], build: () => groundMesh(terrain, raised), texture: litTexture(terrain, V.zScale, raised), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], tiles: terrain.size / 2400, ...extra };   // the grain repeats every 24 m
+  return { key: keys[b], build: () => groundMesh(terrain, raised), texture: litTexture(terrain, V.zScale, raised), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], ...extra };
 };
 function backdrop(g, w, h) {
   const bg = g.createRadialGradient(w * 0.5, h * 0.46, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.75); bg.addColorStop(0, '#16222b'); bg.addColorStop(1, '#0a1013'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
@@ -436,7 +454,7 @@ const WALL_MESH = shapeMesh(face => {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false, film = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], zones = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false, film = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -507,7 +525,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   // How a tank stands at this moment: on the ground, or for an Ikarus in the air at the height and attitude the replay recorded.
   // form is how far it has turned into its plane, 0 to 1; air is how much it flies rather than drives.
   const stance = tk => tk.st ??= (() => {
-    const { p, here, ori, wreck } = tk, gz = sampleZ(here.x, here.y), F = !wreck && p.code === 'Vtol' ? flightNow(p.flights, t) : null, turn = Math.PI / 180;
+    const { p, here, ori, wreck } = tk, gz = sampleZ(here.x, here.y, ori?.z), F = !wreck && p.code === 'Vtol' ? flightNow(p.flights, t) : null, turn = Math.PI / 180;
     if (p.code === 'CanOpener') return { gz, tz: gz, F: null, form: wreck ? 0 : deployForm(p.wins, t, 'siege', meshes?.get(p.code)?.formSeconds ?? 2.5), air: 0, hull: (ori?.hull ?? 0) * turn, tilt: [0, 0, 0] };   // siege mode
     if (wreck && p.code === 'Vtol' && t < p.died + 6) {   // shot down: it falls
       const G = flightNow(p.flights, p.died - 0.05), up = G ? flightHeight(G, p.died - 0.05, gz, sampleZ) - gz - 4.9 * (t - p.died) ** 2 : 0;
@@ -619,11 +637,11 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const { tz, form, air, hull, tilt } = stance(tk), forms = form > 0 ? base.forms : null, flying = p.code === 'Vtol'; if (flying && form >= 0.5 && !forms) return;   // the plane's model didn't load
     const mesh = forms ? forms[Math.round(form * (forms.length - 1))] : base;
     const sh = shapeOf(p.code, p.tclass, silhouettes), k = tankK, f = 100 * k, d = 300 * k;
-    const slope = [(sampleZ(here.x + d, here.y) - sampleZ(here.x - d, here.y)) * zExag / (2 * d), (sampleZ(here.x, here.y + d) - sampleZ(here.x, here.y - d)) * zExag / (2 * d)].map(v => clamp(v, -0.8, 0.8) * (1 - air));
+    const slope = [(sampleZ(here.x + d, here.y, ori?.z) - sampleZ(here.x - d, here.y, ori?.z)) * zExag / (2 * d), (sampleZ(here.x, here.y + d, ori?.z) - sampleZ(here.x, here.y - d, ori?.z)) * zExag / (2 * d)].map(v => clamp(v, -0.8, 0.8) * (1 - air));
     const aim = ((ori?.turret ?? ori?.hull ?? 0) * Math.PI / 180 - hull + 3 * Math.PI) % TAU - Math.PI;   // the turret folds in to point ahead
     const turret = wreck ? ((ori?.turret ?? ori?.hull ?? 0) + 24 + hash(p.died ?? 1, 2) * 40) * Math.PI / 180 : hull + aim * (flying ? 1 - Math.min(1, form * 2) : 1);
     const rw = !wreck && windowAt(p.wins, t, 'raise'), lift = wreck ? [0, sh.W * 0.22, -0.2] : [0, 0, rw ? 1.1 * clamp((t - rw.t0) / 1.2, 0, 1) : 0], pivot = turretJoint(mesh, sh);
-    const seen = cloakOf(p, wreck) * (here.held ? 0.55 : 1), how = as === 'cast' ? { cast: [-LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2], up3(sampleZ(here.x, here.y))], alpha: 0.5 * seen } : as ? { ghost: true, alpha: 0.3 * seen } : { alpha: seen };
+    const seen = cloakOf(p, wreck) * (here.held ? 0.55 : 1), how = as === 'cast' ? { cast: [-LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2], up3(sampleZ(here.x, here.y, ori?.z))], alpha: 0.5 * seen } : as ? { ghost: true, alpha: 0.3 * seen } : { alpha: seen };
     gl.tank({ mesh, at: [here.x - V.cxW, here.y - V.cyW, up3(tz) - (flying ? base : mesh).lo[2] * f], size: f, hull, turret, lift, pivot, slope, tilt, light: LIGHT, shade: [0.44, 0.56, 0.12, 1.25],
       tint: as === 'cast' ? [0, 0, 0] : (wreck ? WRECK : rgbOf(g, colors[p.side])).map(v => v / 255), tracks: as === 'cast' ? [0, 0, 0] : (wreck ? [30, 28, 27] : TRACK).map(v => v / 255), ...how,
       gun: !mesh.gun ? null : { ...mesh.gun, fat: 1 + 0.2 * Math.min(2, k - 1), pitch: wreck ? -0.18 : (ori?.pitch ?? 0) * Math.PI / 180 * (flying ? 1 - form : 1), color: as === 'cast' ? [0, 0, 0] : (wreck ? WRECK : rgbOf(g, colors[p.side])).map((v, q) => (v * 0.5 + [46, 52, 58][q]) / 255) } });
@@ -661,6 +679,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
     g.restore(); if (ground.over) g.drawImage(ground.over, 0, 0, ground.over.width, ground.over.height, 0, 0, w, h);
   }
+  for (const z of zones) { const p = proj(z.x, z.y, sampleZ(z.x, z.y)); if (p[0] > -40 && p[1] > -40 && p[0] < w + 40 && p[1] < h + 40) drawZone(g, p[0], p[1], z.kind, z.color, z.now, { r: clamp(260 * baseScale, 6, 13), flat: sinT }); }
   if (view.abilities) {
     for (const b of burns) {
       if (t < b.t || (b.end != null && t > b.end)) continue;
@@ -777,6 +796,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
   }
   for (const [tk, at, sh] of smokes) wreckSmoke(tk.p, tk.here, at.gz, sh, at.f);
 
+  for (const z of zones) if (z.now.state === 'taking') { const p = proj(z.x, z.y, sampleZ(z.x, z.y)); drawZone(g, p[0], p[1], z.kind, z.color, z.now, { ring: Math.max(17, 700 * baseScale), flat: sinT }); }
   // ---- Over the tanks: domes, smoke, missiles ----
   if (view.abilities) {
     for (const a of abilities) {

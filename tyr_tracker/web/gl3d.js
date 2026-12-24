@@ -70,11 +70,31 @@ void main() {
 }`;
 const GROUND_FS = `#version 300 es
 precision highp float;
-in vec2 vUv; in vec4 vC; uniform sampler2D uTex, uGrain; uniform float uTiles; out vec4 o;
+in vec2 vUv; in vec4 vC; uniform sampler2D uTex, uGrain; out vec4 o;
 float grit(vec2 q) { return texture(uGrain, q).r - 0.5; }
 float line(float x, float w) { float d = abs(fract(x - 0.5) - 0.5), f = fwidth(x); return (1.0 - smoothstep(w, w + f * 1.5, d)) * clamp(0.35 / max(f, 1e-4), 0.0, 1.0); }   // fades out where it would only flicker
+vec3 enlarged(vec2 at) {   // Catmull-Rom in five reads
+  vec2 n = vec2(textureSize(uTex, 0)), p = at * n, m = floor(p - 0.5) + 0.5, f = p - m;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w = w1 + w2;
+  vec2 a = (m - 1.0) / n, b = (m + w2 / w) / n, d = (m + 2.0) / n;
+  vec4 s = vec4(textureLod(uTex, vec2(b.x, a.y), 0.0).rgb, 1.0) * w.x * w0.y + vec4(textureLod(uTex, vec2(a.x, b.y), 0.0).rgb, 1.0) * w0.x * w.y + vec4(textureLod(uTex, b, 0.0).rgb, 1.0) * w.x * w.y
+    + vec4(textureLod(uTex, vec2(d.x, b.y), 0.0).rgb, 1.0) * w3.x * w.y + vec4(textureLod(uTex, vec2(b.x, d.y), 0.0).rgb, 1.0) * w.x * w3.y;
+  vec3 c = s.rgb / s.a; return c + 0.14 * (c - textureLod(uTex, at, 1.6).rgb);
+}
 void main() {
   if (vC.a > 0.95) { o = vec4(vC.rgb, 1.0); return; }
+  if (vC.a > 0.78) {   // an old stone wall or a bridge's metal side: uv is metres along it and metres below its top
+    vec3 c = vC.rgb; float big = grit(vUv * vec2(0.012, 0.009)), streak = grit(vec2(vUv.x * 0.05, vUv.y * 0.004 + 0.3)), down = vUv.y;
+    if (vC.a > 0.85) {
+      c *= 1.0 + 0.55 * big + 0.6 * streak - 0.2 * line(down / 6.0 + big * 0.25, 0.018);
+      float patch_ = smoothstep(0.02, 0.16, grit(vec2(vUv.x * 0.006, 0.37))), leaf = grit(vUv * vec2(0.07, 0.06)), hang = patch_ * (5.0 + 22.0 * grit(vec2(vUv.x * 0.022, 0.71)));   // creeper over the edge, in some places only
+      c = mix(c, vec3(0.33, 0.15, 0.15) * (1.0 + 1.6 * leaf), 0.8 * patch_ * smoothstep(-1.0, 3.0, hang - down + leaf * 9.0));
+    } else {
+      c *= 1.0 + 0.3 * big + 0.25 * streak - 0.24 * line(vUv.x / 9.0, 0.012) - 0.16 * line(down / 2.2 + 0.5, 0.02);
+      c = mix(c, vec3(0.50, 0.27, 0.15), 0.75 * smoothstep(0.03, 0.14, big * 0.7 + streak * 0.5));
+    }
+    c *= 1.0 + 0.16 * (1.0 - smoothstep(0.0, 0.5, down)); o = vec4(clamp(c, 0.0, 1.0), 1.0); return;
+  }
   if (vC.a > 0.7) {   // a wall: panels, a lighter edge along the top, dark toward the ground
     vec3 c = vC.rgb; float up = vUv.y;
     c *= 1.0 - 0.22 * line(vUv.x / 4.0, 0.03) - 0.16 * line(up / 2.4, 0.04); c *= 0.94 + 0.12 * texture(uGrain, vUv * 0.035).r + 0.06 * step(0.5, fract(floor(vUv.x / 4.0) * 0.37 + floor(up / 2.4) * 0.61));
@@ -82,13 +102,9 @@ void main() {
   }
   vec2 across = fwidth(vUv); float texels = max(across.x, across.y) * float(textureSize(uTex, 0).x), near = smoothstep(1.1, 0.25, texels);
   if (vC.a > 0.1 && vC.a < 0.4) { o = vec4(vC.rgb * (0.8 + 0.4 * texture(uGrain, gl_FragCoord.xy * 0.02).r), 1.0); return; }
-  // The map picture has about a pixel a metre. The closer the camera, the more fine ground is laid over it, lit from one side so it reads as bumps.
+  // The map picture has about a pixel a metre. Close up it is enlarged along smooth curves and its own edges are sharpened; nothing is laid over it.
   vec3 c = texture(uTex, vUv).rgb;
-  if (near > 0.0) {
-    vec2 q = vUv * uTiles, a = mat2(0.8, 0.6, -0.6, 0.8) * q, b = mat2(0.31, -0.2, 0.2, 0.31) * q + 0.21, sun = vec2(0.010, 0.008);
-    float broad = grit(b), fine = grit(a), lump = (broad - grit(b - sun * 0.6)) * 0.8 + (fine - grit(a - sun)) * 0.6;
-    c *= 1.0 + near * (lump * 0.8 + broad * 0.16 + fine * 0.1);
-  }
+  if (near > 0.0) c = mix(c, enlarged(vUv), near);
   if (vC.a > 0.4) c *= vC.r * 2.0;
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
@@ -130,10 +146,10 @@ function finished(gl, p) {
   return { p, at };
 }
 
-// A square of grey noise that repeats without a seam, from broad patches down to grit. Mean 0.5.
-function grainTile(n = 256) {
+// A square of soft grey noise that repeats without a seam. Mean 0.5.
+function grainTile(n = 128) {
   const v = new Float32Array(n * n), out = new Uint8Array(n * n);
-  for (const [cells, amount] of [[8, 0.2], [24, 0.25], [64, 0.3], [128, 0.25]]) {
+  for (const [cells, amount] of [[8, 0.2], [24, 0.25], [64, 0.4]]) {
     const at = Float32Array.from({ length: cells * cells }, (_, i) => { const x = Math.sin(i * 127.1 + cells * 311.7) * 43758.5453; return x - Math.floor(x) - 0.5; }), s = f => f * f * (3 - 2 * f);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const x = i / n * cells, y = j / n * cells, a = Math.floor(x), b = Math.floor(y), fx = s(x - a), fy = s(y - b), q = (p, r) => at[(r % cells) * cells + p % cells];
@@ -205,7 +221,7 @@ function createRenderer(started = startRenderer()) {
       gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     },
     // Ground geometry: `key` is the object it belongs to, build() returns { pos, uv, col, index }, texture a canvas (redrawn when `version` changes).
-    ground({ key, build, texture, version, at, size, tiles = 1, depthOnly = false, bias = 0, part = null }) {
+    ground({ key, build, texture, version, at, size, depthOnly = false, bias = 0, part = null }) {
       let q = grounds.get(key);
       if (!q) {
         const d = build(), vao = gl.createVertexArray(); gl.bindVertexArray(vao);
@@ -220,7 +236,7 @@ function createRenderer(started = startRenderer()) {
         q.version = version;
       }
       gl.useProgram(ground.p); camera(ground.at); gl.uniform3fv(ground.at.uAt, at); gl.uniform3fv(ground.at.uSize, size); gl.uniform1f(ground.at.uBias, bias); gl.uniform1i(ground.at.uTex, 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, grainTexture()); gl.uniform1i(ground.at.uGrain, 1); gl.uniform1f(ground.at.uTiles, tiles); gl.activeTexture(gl.TEXTURE0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, grainTexture()); gl.uniform1i(ground.at.uGrain, 1); gl.activeTexture(gl.TEXTURE0);
       if (depthOnly) gl.colorMask(false, false, false, false);
       gl.bindVertexArray(q.vao); { const from = part === 'blocks' ? q.split : 0, to = part === 'land' ? q.split : q.n; gl.drawElements(gl.TRIANGLES, to - from, q.type, from * (q.type === gl.UNSIGNED_INT ? 4 : 2)); } gl.colorMask(true, true, true, true);
     },

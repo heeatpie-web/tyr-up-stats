@@ -355,7 +355,7 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(tel["pings"]["Alice"], {"min": 60, "avg": 80.0, "max": 100, "samples": 2})
         self.assertEqual(tel["disconnects"], [{"player": "Alice", "t": 40.0, "alive": True}, {"player": "Bob", "t": 80.0, "alive": False}])
         self.assertEqual(tel["ping_wheel"], [{"t": 30.0, "player": "Alice", "tag": "Core"}])
-        self.assertEqual(tel["zones"], [{"t": 60.0, "kind": "heal", "x": None, "y": None}, {"t": 250.0, "kind": "heal", "x": None, "y": None}])
+        self.assertEqual(tel["zones"], [{"t": 60.0, "kind": "heal", "x": None, "y": None, "ready": 240.0}, {"t": 250.0, "kind": "heal", "x": None, "y": None, "ready": None}])
         self.assertEqual(tel["player_events"]["Alice"], {
             "spotted_count": 2, "spotted_s": 80.0, "first_spotted_s": 10.0, "alive_s": 100.0,
             "reloads": 1, "abilities": 1, "track_breaks": 1, "gun_breaks": 0, "fires": 0, "flips": 0,
@@ -436,7 +436,7 @@ class AbilitiesAndShots(unittest.TestCase):
                             ("BP_AmmunitionZone_C", "bIsOnCooldown"): [(57.6, 0, 70, 1, bytes([1]))]})
         sites = detail.collect_zone_sites(FakeMovement, state)
         self.assertEqual(sorted(sites.values()), [("ability", 9840, -11850), ("ammo", -5680, 7870)])
-        self.assertEqual(detail.collect_zone_events(FakeMovement, state, sites), [{"t": 57.6, "kind": "ammo", "x": -5680, "y": 7870}])
+        self.assertEqual(detail.collect_zone_events(FakeMovement, state, sites), [{"t": 57.6, "kind": "ammo", "x": -5680, "y": 7870, "ready": None}])
 
     def test_bubble_smoke_and_bush(self):
         pawn, owner = Bits().packed(99).done(), Bits().packed(10).done()

@@ -5,7 +5,7 @@
 // don't drive over, trace each one and draw it with straight sides. Where things stand is good evidence; how tall they are
 // is only a guess from how wide they are. A map this list doesn't know stays flat.
 
-export const VERSION = 1;          // raise when the outlines come out differently: they are kept between matches
+export const VERSION = 2;          // raise when the outlines come out differently: they are kept between matches
 const TRACE = 1024;                // the picture is read at this size
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -22,6 +22,74 @@ export const MAPS = {
   Scorch: { solid: (r, g, b, l) => (l > 118 && r - b < 48 && b - r < 4) || (l < 60 && Math.abs(r - b) < 16) },
   Fields: { wild: true, least: 45, gap: 2, solid: (r, g, b, l) => l < 74 && r - b < 30 && b - r < 24, open: [[899, 307], [919, 578], [768, 572], [942, 718], [605, 793]] },
 };
+
+// Things tanks drive over and under: the ground's height grid has one height for each place, so these are a second floor above it.
+// line: the middle of the deck, [x, y on a picture 1024 wide, height of the deck in the game's metres, half its width in picture pixels, open].
+// open: from here to the next point there is no wall below, so tanks pass underneath. hollow: open lengthwise too. roof: nobody stands on it.
+// Fields' heights are what tanks on it recorded: two decks with a tunnel under each (floors at 27.6 and 21.4 m). Tanks were recorded under the
+// wreck; its own height is a guess. Expanse's bridge is known from playing: tanks were recorded under it at 24 m, and the deck is put level
+// with the ground on both sides (45 m).
+const crop = rows => rows.map(([x, y, ...rest]) => [620 + x / 3, 170 + y / 3, ...rest]);
+export const SPANS = {
+  Fields: [
+    { thick: 4, stone: true, paint: [112, 118, 142], line: crop([[565, 70, 28, 27], [580, 125, 34, 29], [592, 165, 35.6, 31], [612, 215, 42, 30], [640, 290, 47.2, 32], [662, 325, 47.4, 43], [674, 360, 47.4, 50], [683, 405, 47.4, 52], [690, 450, 47.4, 50], [696, 490, 47.4, 42], [703, 535, 47.3, 28], [708, 600, 45.3, 28], [711, 645, 43.1, 28], [716, 760, 42.9, 28], [718, 878, 42.9, 27, 1], [719, 958, 42.9, 26], [722, 1005, 42.2, 24]]) },
+    { thick: 4, stone: true, paint: [112, 118, 142], line: crop([[735, 1250, 33.4, 24], [712, 1290, 35.6, 26], [694, 1318, 36.9, 27, 1], [652, 1388, 37, 27], [610, 1470, 36.9, 27], [560, 1560, 36.9, 29], [525, 1610, 36.9, 43], [492, 1662, 36.9, 51], [460, 1710, 36.9, 53], [430, 1758, 36.9, 51], [402, 1805, 36.9, 43], [378, 1850, 36.8, 28], [352, 1900, 35.5, 27], [320, 1965, 34.2, 28], [262, 2065, 34.1, 34], [232, 2110, 34, 36], [216, 2150, 27, 36]]) },
+{ thick: 2.5, belly: 8, roof: true, square: true, crown: 8, paint: [124, 146, 132], line: [[655, 547, 17, 3, 1], [669, 546, 18, 8, 1], [676, 547, 19, 31, 1], [697, 546, 20.5, 35, 1], [702, 557, 21, 51, 1], [712, 544, 22, 65, 1], [730, 545, 23.5, 69, 1], [760, 548, 25, 73, 1], [778, 550, 26.5, 65, 1], [790, 546, 27.5, 58, 1], [803, 544, 29, 59, 1], [810, 544, 30, 51, 1], [830, 545, 32.5, 43, 1], [844, 546, 34.5, 37, 1], [860, 549, 37, 29, 1], [873, 547, 39, 12]] },
+  ],
+  Expanse: [{ thick: 3.5, hollow: true, lip: 0.9, paint: [158, 178, 186], piers: [[353, 469, 383, 469, 6.5, 44, 7], [303, 469, 273, 469, 6.5, 44, 7], [353, 530, 382, 530, 6.5, 44, 7], [303, 530, 272, 530, 6.5, 44, 7]], line: [[328, 377, 45.6, 26, 1], [328, 465, 45.6, 26, 1], [328, 535, 45.6, 26, 1], [328, 623, 45.6, 26]] }],
+};
+// Big things the colours miss, as ovals [x, y, half width, half height, metres high (a guess)] on a picture 1024 wide.
+const DOMES = { Expanse: [[886, 509, 143, 145, 20]] };
+
+// A map's spans in the world: { ends: [{ x, y, z, half, nx, ny, open }], at(x, y): the deck's height there or null, ... }. x, y and half in cm.
+export function spansOf(map, { x0, y0, size }) {
+  return (SPANS[map] ?? []).map(s => {
+    const px = size / 1024, raw = s.line.map(([x, y, z, half, open = 0]) => ({ x: x0 + x * px, y: y0 + y * px, z, half: half * px, open: !!open })), ends = [];
+    raw.forEach((a, k) => {   // pieces of 14 m at most, so the walls follow the ground
+      const b = raw[k + 1]; if (!b) { ends.push(a); return; }
+      const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 1400); for (let i = 0; i < n; i++) { const f = i / n, mix = q => a[q] + (b[q] - a[q]) * f; ends.push({ x: mix('x'), y: mix('y'), z: mix('z'), half: mix('half'), open: a.open }); }
+    });
+    ends.forEach((e, k) => { const a = ends[s.square ? 0 : Math.max(0, k - 1)], b = ends[s.square ? ends.length - 1 : Math.min(ends.length - 1, k + 1)], l = Math.hypot(b.x - a.x, b.y - a.y) || 1; e.nx = -(b.y - a.y) / l; e.ny = (b.x - a.x) / l; });
+    const reach = Math.max(...ends.map(e => e.half)), box = [Math.min(...ends.map(e => e.x)) - reach, Math.min(...ends.map(e => e.y)) - reach, Math.max(...ends.map(e => e.x)) + reach, Math.max(...ends.map(e => e.y)) + reach];
+    const at = (x, y, more = 0) => {
+      if (x < box[0] - more || y < box[1] - more || x > box[2] + more || y > box[3] + more) return null;
+      let best = null, near = Infinity;
+      for (let k = 0; k + 1 < ends.length; k++) {
+        const a = ends[k], b = ends[k + 1], far = reach + more + 1500; if (Math.abs(x - a.x) > far || Math.abs(y - a.y) > far) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, f = ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy); if (f < -0.02 || f > 1.02) continue;
+        const c = clamp(f, 0, 1), off = Math.hypot(x - a.x - dx * c, y - a.y - dy * c); if (off <= a.half + (b.half - a.half) * c + more && off < near) { near = off; best = a.z + (b.z - a.z) * c; }
+      }
+      return best;
+    };
+    // The deck is painted on the map picture too, so the ground below it takes its look from the same distance outside the nearest edge.
+    const total = ends.reduce((s, e, k) => k ? s + Math.hypot(e.x - ends[k - 1].x, e.y - ends[k - 1].y) : 0, 0);
+    const covers = (x, y) => x > box[0] - 350 && y > box[1] - 350 && x < box[2] + 350 && y < box[3] + 350;
+    const beside = (x, y, pad = 350) => {
+      if (!covers(x, y)) return [x, y];
+      let best = null, gone = 0;
+      for (let k = 0; k + 1 < ends.length; k++) {
+        const a = ends[k], b = ends[k + 1], l = Math.hypot(b.x - a.x, b.y - a.y) || 1, tx = (b.x - a.x) / l, ty = (b.y - a.y) / l, go = (x - a.x) * tx + (y - a.y) * ty, off = (x - a.x) * -ty + (y - a.y) * tx;
+        if (go >= (k ? 0 : -pad) && go <= l + (k + 2 < ends.length ? 0 : pad)) { const side = a.half + (b.half - a.half) * clamp(go / l, 0, 1) + pad - Math.abs(off); if (side > 0 && (!best || Math.abs(off) < Math.abs(best.off))) best = { side, off, tx, ty, along: gone + go }; }
+        gone += l;
+      }
+      if (!best) return [x, y];
+      const { side, off, tx, ty, along } = best, end = Math.min(along, total - along) + pad, s = off < 0 ? -1 : 1, back = along < total / 2 ? -1 : 1;
+      return end < side ? [x + tx * back * 2 * end, y + ty * back * 2 * end] : [x - ty * s * 2 * side, y + tx * s * 2 * side];
+    };
+    const ring = [...ends.map(e => [e.x + e.nx * e.half, e.y + e.ny * e.half]), ...ends.map(e => [e.x - e.nx * e.half, e.y - e.ny * e.half]).reverse()].map(([x, y]) => [(x - x0) / size, (y - y0) / size]);
+    const piers = s.piers?.map(([ax, ay, bx, by, w, high, fall]) => [x0 + ax * size / 1024, y0 + ay * size / 1024, x0 + bx * size / 1024, y0 + by * size / 1024, w * size / 1024, high, fall]);
+    return { ...s, piers, ends, at, beside, covers, ring, box };
+  });
+}
+// The floor something stands on: the ground, or the deck above it when `z` (the height it was recorded at) is nearer to that.
+// Without a height it is taken to be on the deck, except on a bridge that nobody was recorded on.
+export function floorAt(spans, ground, x, y, z = null) {
+  for (const s of spans) {
+    if (s.roof) continue; const deck = s.at(x, y); if (deck == null) continue;
+    return z == null ? (s.hollow ? ground : deck) : Math.abs(z - deck) < Math.abs(z - ground) ? deck : ground;
+  }
+  return ground;
+}
 
 // Mean over a (2r+1) square, edges repeated.
 export function blur(a, n, r) {
@@ -143,9 +211,9 @@ export function findBlocks(rgba, n, points, { x0, y0, size, map }) {
 
 // The blocks and bushes as triangles, to go with the ground's: { pos, uv, col, index }, corners numbered from `first`.
 // The last byte of a corner's colour says what it is: GROUND 0 the picture; TONED the picture, darker or lighter by the first byte (128 is
-// as it is); WALL a building's side, uv in metres along and up it; LEAF a bush; FLAT just the colour.
-export const TONED = 128, WALL = 192, LEAF = 64, FLAT = 255;
-export function blockMesh({ blocks = [], bushes = [] }, { sampleZ, x0, y0, size, colorAt, sun, first = 0 }) {
+// as it is); WALL a building's side, uv in metres along and up it; METAL and STONE the sides of a bridge or an old wall; LEAF a bush; FLAT just the colour.
+export const TONED = 128, WALL = 192, METAL = 208, STONE = 224, LEAF = 64, FLAT = 255;
+export function blockMesh({ blocks = [], bushes = [], spans = [] }, { sampleZ, x0, y0, size, colorAt, sun, first = 0 }) {
   const pos = [], uv = [], col = [], index = [], at = (u, v) => [x0 + u * size, y0 + v * size], m = size / 100;
   const put = (x, y, z, a, b, c) => { pos.push(x, y, z); uv.push(a, b); col.push(...c); return first + pos.length / 3 - 1; }, quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
   const flat = Math.hypot(sun[0], sun[1]), facing = (nx, ny) => (nx * sun[0] + ny * sun[1]) / flat;   // 1 toward the sun, -1 away from it
@@ -169,6 +237,49 @@ export function blockMesh({ blocks = [], bushes = [] }, { sampleZ, x0, y0, size,
       }));
       for (let q = 0; q + 1 < rings.length; q++) for (let k = 0; k < n; k++) { const j = (k + 1) % n; quad(rings[q][k], rings[q][j], rings[q + 1][j], rings[q + 1][k]); }
       for (const t of fill(ring)) index.push(...t.map(k => rings[3][k]));
+    }
+  }
+  for (const s of spans) {   // a deck with open air or walls below it. Wall uv: metres along it, metres below its top
+    const E = s.ends, uvAt = (x, y) => [(x - x0) / size, (y - y0) / size], crown = s.crown ?? 0, KIND = s.stone ? STONE : METAL, rough = (a, b) => Math.abs(Math.sin(a * 12.9898 + b * 78.233) * 43758.5453) % 1;
+    const side = E.map(e => [1, -1].map(k => { const x = e.x + e.nx * e.half * k, y = e.y + e.ny * e.half * k; return { x, y, z: e.z, low: Math.min(sampleZ(x, y), sampleZ(x + e.nx * 300 * k, y + e.ny * 300 * k)) - 2 }; }));
+    const picture = (p, z, tone = 134) => put(p.x, p.y, z, ...uvAt(p.x, p.y), [tone, 0, 0, TONED]);
+    const top = E.map((e, k) => [side[k][0], { x: e.x, y: e.y, z: e.z + crown * Math.min(1, e.half / 3000) }, side[k][1]].map(p => picture(p, p.z)));
+    const mean = E.reduce((c, e) => colorAt(...uvAt(e.x + e.nx * e.half * 0.8, e.y + e.ny * e.half * 0.8)).map((v, i) => c[i] + v / E.length), [0, 0, 0]), rgb = s.paint ? mean.map((v, i) => v * 0.35 + s.paint[i] * 0.65) : mean;
+    const skin = (f, kind = KIND) => [...rgb.map((v, i) => clamp(v * f * [1.03, 1, 0.98][i], 0, 255) | 0), kind], dark = skin(0.22, FLAT);
+    // One upright face from p to q, darker toward its foot. above: how far each end stands over the deck. to: how low it goes, or null for the ground.
+    const face = (p, q, from, l, tone, above = 0, to = null) => {
+      const heads = [p.z + above, q.z + above], feet = [to == null ? p.low : p.z - to, to == null ? q.low : q.z - to], mid = [0, 1].map(k => to == null ? Math.max(feet[k], Math.min(heads[k], feet[k] + 9)) : feet[k]);
+      const row = (z, f) => [put(p.x, p.y, z[0], from, heads[0] - z[0], skin(tone * f)), put(q.x, q.y, z[1], from + l, heads[1] - z[1], skin(tone * f))];
+      const [a, b] = row(heads, 1.08), [c, d] = row(mid, to == null ? 0.88 : 0.8); quad(a, b, d, c); if (to == null) { const [e, g] = row(feet, 0.42); quad(c, d, g, e); }
+    };
+    const tone = (nx, ny) => 0.7 + 0.4 * facing(nx, ny), along = [0, 0];
+    // Stone: a row of pillars standing out from the wall, broken off at different heights.
+    const pillars = (p, q, nx, ny, l, from, to) => {
+      const n = Math.max(1, Math.round(l / 8)), tx = (q.x - p.x) / l, ty = (q.y - p.y) / l, at = (f, out) => ({ x: p.x + (q.x - p.x) * f + nx * out * 100, y: p.y + (q.y - p.y) * f + ny * out * 100, z: p.z + (q.z - p.z) * f, low: p.low + (q.low - p.low) * f });
+      for (let i = 0; i < n; i++) {
+        const w = 1 / n, f = i * w, seed = from + i * 7.3, up = to == null ? 0.5 + 2.6 * rough(seed, p.x * 0.01) ** 2 : 0.6, A = at(f, 0), B = at(f + 0.1 * w, 1.5), C = at(f + 0.68 * w, 1.5), D = at(f + 0.78 * w, 0), F = at(f + w, 0), u = from + f * l, len = l / n;
+        const slant = [nx * 0.75 - tx * 0.0066, ny * 0.75 - ty * 0.0066], other = [nx * 0.75 + tx * 0.0066, ny * 0.75 + ty * 0.0066];
+        face(A, B, u, 1.7, tone(...slant), up, to); face(B, C, u + 1.7, len * 0.58, tone(nx, ny), up, to); face(C, D, u + 1.7 + len * 0.58, 1.7, tone(...other), up, to); face(D, F, u + len * 0.8, len * 0.22, tone(nx, ny) * 0.72, 0, to);
+        const G = at(f + 0.1 * w, -1.3), H = at(f + 0.68 * w, -1.3), cap = [B, C, H, G].map(e => picture(e, e.z + up, 150)); quad(...cap);
+        face(H, G, u, len * 0.58, tone(-nx, -ny), up, 0); face(D, H, u, 2, tone(...other), up, 0); face(G, A, u, 2, tone(...slant), up, 0);
+      }
+    };
+    for (let k = 0; k + 1 < E.length; k++) {
+      const [a, b] = [top[k], top[k + 1]], open = E[k].open; quad(a[0], a[1], b[1], b[0]); quad(a[1], a[2], b[2], b[1]);
+      [0, 1].forEach(n => {
+        const p = side[k][n], q = side[k + 1][n], w = n ? -1 : 1, l = Math.max(0.1, Math.hypot(q.x - p.x, q.y - p.y) / 100), nx = E[k].nx * w, ny = E[k].ny * w, to = open ? s.thick : null;
+        if (s.stone) pillars(p, q, nx, ny, l, along[n], to); else face(p, q, along[n], l, tone(nx, ny), s.lip ?? 0, to);
+        along[n] += l;
+      });
+      if (open) {   // the underside, hanging lower along the middle like a girder
+        const keel = e => put(e.x, e.y, e.z - (s.belly ?? s.thick * (s.hollow ? 1.8 : 1)), 0, 0, dark), rim = e => put(e.x, e.y, e.z - s.thick, 0, 0, skin(0.34, FLAT)); [0, 1].forEach(n => quad(rim(side[k][n]), keel(E[k]), keel(E[k + 1]), rim(side[k + 1][n])));
+      }
+      if (k && !s.hollow && !s.roof && open !== E[k - 1].open) { const [p, q] = side[k]; face({ ...p, z: p.z - s.thick }, { ...q, z: q.z - s.thick }, 0, E[k].half / 50, 0.42); }
+    }
+    for (const k of [0, E.length - 1]) { const [p, q] = side[k], out = k ? 1 : -1; face(p, q, 0, E[k].half / 50, tone(E[k].ny * out, -E[k].nx * out), 0, s.hollow || s.roof ? s.thick : null); }
+    for (const [ax, ay, bx, by, wide, high, fall] of s.piers ?? []) {   // a leg beside the deck, from [ax, ay] at the deck out to [bx, by], falling away outward
+      const l = Math.hypot(bx - ax, by - ay), nx = -(by - ay) / l, ny = (bx - ax) / l, spot = (x, y, w, z) => ({ x: x + nx * wide * w, y: y + ny * wide * w, z, low: sampleZ(x, y) - 2 }), c = [spot(ax, ay, 1, high), spot(bx, by, 1, high - fall), spot(bx, by, -1, high - fall), spot(ax, ay, -1, high)];
+      quad(...c.map(e => picture(e, e.z, 140))); c.forEach((p, k) => { const q = c[(k + 1) % 4], m = Math.hypot(q.x - p.x, q.y - p.y); face(p, q, 0, m / 100, 1.15 * tone((q.y - p.y) / m * -1, (q.x - p.x) / m)); });
     }
   }
   for (const [u, v, wide] of bushes) {   // a low dome of leaves, each a little different
@@ -226,6 +337,9 @@ export function shrink(rgba, n) {
 }
 // All of it: what relief-worker.js answers. known: outlines kept from last time.
 export function readMap({ rgba, n, points = [], x0, y0, size, map, known = null }) {
-  const small = shrink(rgba, n), blocks = known ?? findBlocks(small.rgba, small.n, points, { x0, y0, size, map }), bushes = findBushes(small.rgba, small.n, size);
+  const small = shrink(rgba, n), spans = spansOf(map, { x0, y0, size }), inSpan = b => { const u = b.ring.reduce((s, p) => s + p[0], 0) / b.ring.length, v = b.ring.reduce((s, p) => s + p[1], 0) / b.ring.length; return spans.some(s => s.at(x0 + u * size, y0 + v * size, 300) != null); };
+  const domes = (DOMES[map] ?? []).map(([x, y, w, h, high]) => ({ ring: Array.from({ length: 36 }, (_, k) => [(x + Math.cos(k * Math.PI / 18) * w) / 1024, (y + Math.sin(k * Math.PI / 18) * h) / 1024]).filter(([u]) => u <= 1).map(p => p), wide: w * size / 102400, built: false, hill: true, steep: false, high }));
+  const inDome = b => domes.some(d => inRing(d.ring, ...b.ring[0]));
+  const blocks = known ?? [...findBlocks(small.rgba, small.n, points, { x0, y0, size, map }).filter(b => !inSpan(b) && !inDome(b)), ...domes], bushes = findBushes(small.rgba, small.n, size);
   return { blocks, bushes, rgba: cleanPicture(rgba, n) };
 }

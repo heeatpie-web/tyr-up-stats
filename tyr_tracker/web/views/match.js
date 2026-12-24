@@ -6,7 +6,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, 
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
@@ -14,7 +14,7 @@ import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
 import { guestNote } from '../guest.js';
 import { MODULES, drawBadges, moduleIcon, outAt } from '../modules.js';
-import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from '../effects.js';
+import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from '../effects.js';
 
 // What the page calls the player it follows: you, or whoever recorded somebody else's replay.
 let YOU = 'You', OURS = 'Your team';
@@ -425,6 +425,7 @@ export default async function match(id, navCtx) {
     return { ...base, k: base.k * z, at, z, ox, oy };
   };
   // Following a tank: where the camera looks at time t (it stays on the wreck), and the map offset that centres it.
+  const levelOf = (name, t) => { const p = PB.get(name); return p ? orientAt(p, t)?.z ?? null : null; };   // the height it was recorded at: on a bridge or under it
   const followPoint = (name, t) => {
     const p = PB.get(name); if (!p) return null; const stop = p.died != null ? Math.max(0, p.died - .05) : end; const seen = steadyPoint(u => where(p, clamp(u, 0, stop)), Math.min(t, stop)); if (seen || !p.track.length) return seen;
     const q = p.track.findLast(x => x[0] <= t) ?? p.track[0]; return { x: q[1], y: q[2] };   // out of sight: where it was last, or will first be, seen
@@ -446,7 +447,7 @@ export default async function match(id, navCtx) {
     followChip.hidden = !view.follow; if (!view.follow) return;
     const at = followPoint(view.follow, t); if (!at) return;
     const shift = pinned?.tank?.name === view.follow ? -(popup.offsetWidth + 8) / 2 : 0;   // the open card covers the right side
-    if (view.layer === 'iso') { const land = ensureIso(); if (land) { const F = flightNow(PB.get(view.follow)?.flights, t); Object.assign(isoCam, panTo(land, isoCam, V.w, V.h, at.x, at.y, F ? flightHeight(F, t, land.sampleZ(at.x, at.y), land.sampleZ) : null)); isoCam.panX += shift; } } else Object.assign(cam, centred(V, cam.z, at, shift));
+    if (view.layer === 'iso') { const land = ensureIso(); if (land) { const F = flightNow(PB.get(view.follow)?.flights, t); Object.assign(isoCam, panTo(land, isoCam, V.w, V.h, at.x, at.y, F ? flightHeight(F, t, land.sampleZ(at.x, at.y), land.sampleZ) : land.sampleZ(at.x, at.y, levelOf(view.follow, t)))); isoCam.panX += shift; } } else Object.assign(cam, centred(V, cam.z, at, shift));
   };
 
   // The map picture, squares and routes, drawn once per size.
@@ -522,14 +523,13 @@ export default async function match(id, navCtx) {
       }
     }
   }
+  function drawTaking(g, v, t) {   // over the tanks: how far whoever is on a zone has got
+    for (const z of tel.zone_sites ?? []) { const now = zoneAt(z, zoneUses, tel.zone_captures, t); if (now.state === 'taking') drawZone(g, ...v.at(z.x, z.y), z.kind, ZONE[z.kind]?.[0] ?? '#fff', now, { ring: Math.max(17, 700 * v.k) }); }
+  }
   function drawZones(g, v, t) {
     for (const z of tel.zone_sites ?? []) {
       const [x, y] = v.at(z.x, z.y), [c] = ZONE[z.kind] ?? ['#fff'];
-      g.fillStyle = c; g.globalAlpha = .9; g.beginPath();
-      if (z.kind === 'heal') { g.rect(x - 2, y - 7, 4, 14); g.rect(x - 7, y - 2, 14, 4); }
-      else if (z.kind === 'ammo') g.rect(x - 5.5, y - 5.5, 11, 11);
-      else { g.moveTo(x, y - 7); g.lineTo(x + 7, y); g.lineTo(x, y + 7); g.lineTo(x - 7, y); g.closePath(); }
-      g.fill(); g.lineWidth = 1.5; g.strokeStyle = C.ground; g.stroke(); g.globalAlpha = 1;
+      drawZone(g, x, y, z.kind, c, zoneAt(z, zoneUses, tel.zone_captures, t), { ground: C.ground });
       for (const u of zoneUses) if (u.kind === z.kind && u.x === z.x && u.y === z.y && u.t <= t && t - u.t < 4) ring(g, x, y, 9 + (t - u.t) * 6, c, 2, 1 - (t - u.t) / 4);
     }
   }
@@ -1109,7 +1109,7 @@ export default async function match(id, navCtx) {
   function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer, only = null, film = false } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, zones: view.zones ? (tel.zone_sites ?? []).map(z => ({ ...z, color: ZONE[z.kind]?.[0] ?? '#fff', now: zoneAt(z, zoneUses, tel.zone_captures, t) })) : [], only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
       if (stamp) { clipStamp(g, v, t, note); }
       return;
     }
@@ -1128,6 +1128,7 @@ export default async function match(id, navCtx) {
       if (view.crits && critList.length) drawCrits(g, v, t);
       if (film) filmLook(g, true);
       drawTanks(g, v, t);
+      if (view.zones) drawTaking(g, v, t);
       if (view.abilities) drawGloms(g, v, t);
       for (const b of blasts) if (t >= b.t && t <= b.t + BLAST.seconds) { const [x, y] = v.at(b.x, b.y); drawBlast(g, x, y, Math.max(b.kind === 'death' ? 24 : 14, b.r * v.k), t - b.t, { seed: b.t }); }
     } else if (layer === 'history') drawHistory(g, v, t);
@@ -1687,7 +1688,7 @@ export default async function match(id, navCtx) {
     if (!iso && view.depth && elev) extra.push(el('span', { class: 'mv-key' }, `${Math.round(elev.z_min)} m`, el('i', { class: 'mv-ramp', style: `background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(depthCss).join(',')})` }), `${Math.round(elev.z_max)} m`));
     if (view.shots && shots.length) extra.push(swatches([['#f87171'], ['#fbbf24'], [C.soft]], 'Shell: hit, bounced, missed'));
     if (P.some(p => p.line?.spotted?.length)) extra.push(swatch(SPOT, 'Seen by the enemy', 'ring'));
-    if (!iso && view.zones) extra.push(swatches(Object.values(ZONE).map(([c]) => [c, 'sq']), 'Heal, ammo, energy zones'));
+    if (view.zones) extra.push(swatches(Object.values(ZONE).map(([c]) => [c, 'sq']), 'Heal, ammo, energy zones'));
     if (!iso && view.spotLines && spotting) extra.push(swatch(SPOT, 'Spotter line (dashed: guessed)', 'line'));
     if (!iso && view.aimLines) extra.push(swatch(C.ink, 'Gun aim', 'line'));
     if (!iso && view.spotting) extra.push(swatch(C.soft, 'Detection range', 'ring'));
@@ -1705,12 +1706,12 @@ export default async function match(id, navCtx) {
   const fillLayers = () => {
     const l = view.layer, kids = [];
     if (l === 'replay') kids.push(opt('shots', 'Shots and hits', 'Shell paths: red hit, amber bounced, grey missed'), opt('abilities', 'Abilities', 'Bubbles, smoke, bushes, mines, missiles, and each tank\'s ability'),
-      critList.length ? opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones'),
+      critList.length ? opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired') : null, opt('zones', 'Zones', 'Heal, ammo and energy zones: being taken, or how long until they are back'),
       elev?.points?.length ? opt('depth', 'Depth map', 'Ground height from where tanks drove: blue low, amber high') : null,
       P.some(p => p.ori?.length) ? opt('aimLines', 'Aim lines', 'Where each turret points; solid when locked on an enemy') : null,
       spotting ? opt('spotLines', 'Spotter lines', 'From whoever spotted a tank (estimated)') : null, opt('spotting', 'Detection range', 'How far each tank can be noticed; dashed ring: vision'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'), skipOpt(), labelPick());
     else if (l === 'iso') kids.push(opt('shots', 'Shots', 'Bright tracers, hit flashes and bounce sparks'), opt('crits', 'Knocked-out modules', 'An icon on a tank whose tracks, gun, engine or ability is out, until it is repaired'), opt('abilities', 'Abilities', 'Bubble domes, smoke, mines, missiles, and each tank\'s ability'),
-      opt('relief', 'Rocks and buildings', 'Found from the map picture; how tall they are is a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
+      opt('zones', 'Zones', 'Heal, ammo and energy zones: being taken, or how long until they are back'), opt('relief', 'Rocks and buildings', 'Found from the map picture; how tall they are is a guess'), opt('marks', 'Track marks', 'Where tanks drove in the last 14 seconds'), opt('trueSize', 'Tanks at true size', 'Zoomed out, tanks are drawn larger so you can see them; this turns that off'),
       el('label', { class: 'mv-opt mv-opt-range' }, el('span', {}, el('b', {}, 'Height exaggeration'), el('small', {}, 'Raise the hills to read valleys and ridges')),
         el('input', { type: 'range', min: 1, max: 4.5, step: 0.25, value: isoCam.zScale, 'aria-label': 'Height exaggeration', class: 'mv-height', oninput: e => { isoCam.zScale = +e.target.value; busyIso(200); render(); } })),
       skipOpt(), labelPick());
@@ -1889,7 +1890,7 @@ export default async function match(id, navCtx) {
         if (fightCam) { const q = fightCam(t); return iso ? { ...base, isoCam: { ...iso0, ...q } } : camView(base, { z: q.zoom, ox: q.panX, oy: q.panY }); }
         const at = name && followPoint(name, t);
         if (!iso) return at ? camView(base, centred(base, z, at)) : still;
-        return { ...base, isoCam: at && isoTerrain ? { ...iso0, ...panTo(isoTerrain, iso0, w, h, at.x, at.y) } : iso0 };
+        return { ...base, isoCam: at && isoTerrain ? { ...iso0, ...panTo(isoTerrain, iso0, w, h, at.x, at.y, isoTerrain.sampleZ(at.x, at.y, levelOf(name, t))) } : iso0 };
       };
       const off = el('canvas', { width: Math.round(w * ratio), height: Math.round(h * ratio) });
       // Shells from tanks outside the picture are left out of a clip, except those the followed tank fired or was hit by.

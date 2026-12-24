@@ -203,12 +203,11 @@ def _my_replays(db, me, tank=None, result=None):
 def heat_maps(db, me, tank=None, result=None):
     """Maps with replays for this filter: [{map, games, deaths}], most games first."""
     out = {}
+    died = {r[0] for r in db.execute("SELECT d.match_id FROM deaths d JOIN match_players p ON p.match_id = d.match_id AND p.name = d.victim WHERE p.steam_id = ?", (me,))}
     for r in _my_replays(db, me, tank, result):
-        found = analytics.match(db, me, r["match_id"], shared=True)
-        s = (found or {}).get("review", {}).get("me") or {}
         row = out.setdefault(r["map"], {"map": r["map"], "games": 0, "deaths": 0})
         row["games"] += 1
-        row["deaths"] += bool(s.get("died"))
+        row["deaths"] += r["match_id"] in died
     return sorted(out.values(), key=lambda r: (-r["games"], r["map"]))
 
 

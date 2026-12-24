@@ -41,8 +41,10 @@ MAP_FIT = {
     # Its healing zones then sit either side of the picture's middle, as on other maps.
     # Approximate until checked against a screenshot of the in-game minimap.
     "Expanse": {"image": "expanse", "size": 99629, "x": 0.5641, "y": 0.1222, "approx": True},
-    "Fields": {"image": "fields", "size": 89040, "x": 0.4952, "y": 0.0058},
-    "Ravine": {"image": "ravine", "size": 99390, "x": 0.5581, "y": 0.1167},
+    # Fields and Ravine were measured again from every recorded route (80,000 and 138,000 points): the fit that
+    # keeps tanks off the rocks, the same from either half of the data (Fields 5.5% -> 2.2% on rock, Ravine 10.9% -> 4.5%).
+    "Fields": {"image": "fields", "size": 87526, "x": 0.4992, "y": 0.0003},
+    "Ravine": {"image": "ravine", "size": 102173, "x": 0.5616, "y": 0.1392},
     "Scorch": {"image": "scorch", "size": 79732, "x": 0.3999, "y": 0.5565},
     "Wind Valley": {"image": "wind-valley", "size": 100635, "x": 0.5601, "y": 0.1262},
 }

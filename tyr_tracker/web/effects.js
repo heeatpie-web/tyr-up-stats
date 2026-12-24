@@ -96,3 +96,25 @@ export function drawTrackMarks(g, runs, t, at, half, width, keep = 14) {
 }
 // Tanks that run on tracks; the others hover or roll on wheels.
 export const TRACKED = new Set(['Brawler', 'Bush', 'Deadeye', 'Drone', 'Healer', 'Ram', 'Ranger', 'Recall', 'Seeker', 'Sentinel', 'Slow', 'Sonar', 'Terrapin', 'Vanguard', 'Vtol', 'Wall']);
+
+// A heal, ammo or energy zone: its sign, a ring that fills while a tank takes it, and a faint sign with the seconds left while it recharges.
+export function drawZone(g, x, y, kind, color, now, { r = 7, flat = 1, ground = '#0b1114', ring = 0 } = {}) {   // ring: only the ring and seconds, this wide, to go over the tank that is taking it
+  const taking = !!ring, empty = now.state === 'empty', R = ring || r * 1.9, a0 = -Math.PI / 2;
+  g.save(); g.lineCap = 'butt';
+  if (taking || empty) {
+    g.lineWidth = taking ? 4 : 2; g.strokeStyle = 'rgba(8,13,16,.75)'; g.beginPath(); g.ellipse(x, y, R, R * flat, 0, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = color; g.globalAlpha = taking ? 1 : 0.55; g.beginPath(); g.ellipse(x, y, R, R * flat, 0, a0, a0 + Math.PI * 2 * now.share); g.stroke();
+  }
+  if (!ring) {
+  g.globalAlpha = empty ? 0.35 : 0.95; g.fillStyle = color; g.strokeStyle = ground; g.lineWidth = 1.5; g.beginPath();
+  if (kind === 'heal') { const w = r * 0.3; g.moveTo(x - w, y - r); for (const [u, v] of [[w, -r], [w, -w], [r, -w], [r, w], [w, w], [w, r], [-w, r], [-w, w], [-r, w], [-r, -w], [-w, -w]]) g.lineTo(x + u, y + v); }
+  else if (kind === 'ammo') g.rect(x - r * 0.78, y - r * 0.78, r * 1.56, r * 1.56);
+  else { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); }
+  g.closePath(); g.stroke(); g.fill();
+  }
+  if (taking || (empty && now.left < 100)) {
+    const text = `${Math.ceil(now.left)}s`; g.globalAlpha = taking ? 1 : 0.7; g.font = `700 ${taking ? 12 : 10}px system-ui, sans-serif`; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(8,13,16,.85)';
+    g.strokeText(text, x, y + R * flat + 13); g.fillStyle = '#f1f5f4'; g.fillText(text, x, y + R * flat + 13); g.textAlign = 'left';
+  }
+  g.restore();
+}

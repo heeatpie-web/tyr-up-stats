@@ -391,3 +391,19 @@ export function fightLanes(fights) {
 export function openingEnds(times, lead = 8, least = 15) {
   const first = Math.min(...times.filter(t => t != null)) - lead; return isFinite(first) && first >= least ? +first.toFixed(1) : null;
 }
+
+// A supply zone (heal, ammo or energy) at time t: { state: 'ready' | 'taking' | 'empty', share: 0 to 1 of the way there, left: seconds to go }.
+// A tank has to stay on one for 10 s, and it then recharges for 180 s: both measured in replays. captures: each stay as the replay recorded it.
+// Matches read before those were kept only know when a zone was taken, so the 10 s before that are shown.
+export const ZONE_TAKE = 10, ZONE_REST = 180;
+export function zoneAt(site, uses, captures, t) {
+  const here = q => q.kind === site.kind && q.x === site.x && q.y === site.y, used = uses.findLast(u => here(u) && u.t <= t);
+  if (used && t < (used.ready ?? used.t + ZONE_REST)) { const end = used.ready ?? used.t + ZONE_REST; return { state: 'empty', share: (t - used.t) / (end - used.t), left: end - t }; }
+  const own = captures?.find(c => here(c) && t >= c.points[0][0] && t <= c.points.at(-1)[0]);
+  if (own) {
+    const k = Math.max(1, own.points.findIndex(p => p[0] >= t)), [t0, v0] = own.points[k - 1], [t1, v1] = own.points[k], left = v0 + (v1 - v0) * (t1 > t0 ? (t - t0) / (t1 - t0) : 1);
+    return { state: 'taking', share: Math.min(1, Math.max(0, 1 - left / ZONE_TAKE)), left };
+  }
+  const next = captures ? null : uses.find(u => here(u) && u.t > t && u.t - t <= ZONE_TAKE);
+  return next ? { state: 'taking', share: 1 - (next.t - t) / ZONE_TAKE, left: next.t - t } : { state: 'ready', share: 1, left: 0 };
+}

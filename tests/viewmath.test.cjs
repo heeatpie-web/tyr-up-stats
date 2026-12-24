@@ -131,5 +131,12 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.deepEqual(fightLanes([{ start: 50, end: 60 }, { start: 10, end: 30 }, { start: 20, end: 40 }, { start: 30, end: 35 }]).map(f => [f.start, f.lane, f.n]), [[10, 0, 1], [20, 1, 2], [30, 0, 3], [50, 0, 4]]);
   // The opening ends a little before the first thing that happens; a match that starts fast has none.
   assert.equal(openingEnds([70, 52.4, 90]), 44.4); assert.deepEqual([openingEnds([18]), openingEnds([]), openingEnds([undefined, null])], [null, null, null]);
+  // A supply zone: ten seconds to take, a fresh start when the tank leaves, then empty until it is back.
+  const { zoneAt } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  const site = { kind: 'ammo', x: 1, y: 2 }, took = [{ kind: 'ammo', x: 1, y: 2, t: 30, ready: 210 }], stays = [{ ...site, done: false, points: [[5, 10], [8, 7]] }, { ...site, done: true, points: [[20, 10], [30, 0]] }];
+  const say = (t, c = stays) => { const z = zoneAt(site, took, c, t); return [z.state, +z.share.toFixed(2)]; };
+  assert.deepEqual([say(4), say(7), say(12), say(25), say(120), say(211)], [['ready', 1], ['taking', 0.2], ['ready', 1], ['taking', 0.5], ['empty', 0.5], ['ready', 1]]);
+  assert.deepEqual([say(25, null), say(7, null)], [['taking', 0.5], ['ready', 1]], 'a match read before stays were kept');
+  assert.equal(zoneAt({ ...site, x: 9 }, took, stays, 25).state, 'ready', 'another zone');
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

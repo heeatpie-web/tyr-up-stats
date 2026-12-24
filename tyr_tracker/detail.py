@@ -536,11 +536,12 @@ def collect_zone_sites(decoder, state):
 
 
 def collect_zone_events(decoder, state, sites=None):
-    """[{t, kind, x, y}] when a Heal, Ammo or Ability zone enters cooldown (rising edge)."""
+    """[{t, kind, x, y, ready}] when a Heal, Ammo or Ability zone is taken and starts to recharge, and
+    when it was ready again (None if the replay ends first)."""
     sites = collect_zone_sites(decoder, state) if sites is None else sites
     out = []
     for cls, kind in ZONE_CLASSES.items():
-        on_cd = {}
+        on_cd, last = {}, {}
         for t, _, actor, bits, payload in sorted(
                 state.raw_prop_samples.get((cls, "bIsOnCooldown"), ()), key=lambda r: r[0]):
             if not payload or not (0 < bits <= 8):
@@ -550,8 +551,53 @@ def collect_zone_events(decoder, state, sites=None):
             on_cd[actor] = active
             if active and not prev:
                 site = sites.get(actor)
-                out.append({"t": round(t, 1), "kind": kind, "x": site[1] if site else None, "y": site[2] if site else None})
+                last[actor] = {"t": round(t, 1), "kind": kind, "x": site[1] if site else None, "y": site[2] if site else None, "ready": None}
+                out.append(last[actor])
+            elif prev and not active and actor in last:
+                last[actor]["ready"] = round(t, 1)
     return sorted(out, key=lambda x: (x["t"], x["kind"]))
+
+
+def collect_zone_captures(state, sites):
+    """[{kind, x, y, done, points: [[t, seconds left], ...]}]: every time a tank sat on a zone to take it.
+    The zone counts down from 10 while somebody is on it, jumps to 0 when they leave, and stops just
+    below 0 when it is taken. Only the points where the pace changes are kept."""
+    out = []
+    for cls, kind in ZONE_CLASSES.items():
+        by_actor = {}
+        for t, _, actor, bits, payload in sorted(state.raw_prop_samples.get((cls, "CurrentCaptureTimer"), ()), key=lambda r: r[0]):
+            if bits == 64 and len(payload) >= 8:
+                left = struct.unpack("<d", bytes(payload[:8]))[0]
+                if math.isfinite(left) and -1 <= left <= 60:
+                    by_actor.setdefault(actor, []).append((t, left))
+        for actor, rows in by_actor.items():
+            site, run = sites.get(actor), []
+            if not site:
+                continue
+
+            def close(done):
+                if len(run) > 1:
+                    points = [run[0]]
+                    for k in range(1, len(run) - 1):   # the line from the last kept point to the next row misses this one
+                        (t0, v0), (t1, v1), (t2, v2) = points[-1], run[k], run[k + 1]
+                        if abs(v0 + (v2 - v0) * (t1 - t0) / ((t2 - t0) or 1) - v1) > 0.25:
+                            points.append(run[k])
+                    points.append(run[-1])
+                    out.append({"kind": kind, "x": site[1], "y": site[2], "done": done, "points": [[round(t, 1), round(max(0.0, v), 1)] for t, v in points]})
+                run.clear()
+            for t, left in rows:
+                if left <= 0:   # taken (it had run down) or left early (it jumped here)
+                    done = bool(run) and run[-1][1] < 0.6
+                    if run:
+                        run.append((t, 0.0 if done else run[-1][1]))
+                    close(done)
+                elif run and left > run[-1][1] + 1:   # started again
+                    close(False)
+                    run.append((t, left))
+                else:
+                    run.append((t, left))
+            close(False)
+    return sorted(out, key=lambda c: (c["points"][0][0], c["kind"]))
 
 
 def _edge_stats(seq, tag_name, end):
@@ -1528,6 +1574,7 @@ def collect_telemetry(decoder, state, match, table):
         "disconnects": collect_disconnects(state, rec_name_of, deaths),
         "ping_wheel": collect_ping_wheel(decoder, state, table, name_of),
         "zones": collect_zone_events(decoder, state, sites),
+        "zone_captures": collect_zone_captures(state, sites),
         "zone_sites": sorted(({"kind": k, "x": x, "y": y} for k, x, y in sites.values()), key=lambda z: (z["kind"], z["x"], z["y"])),
         "player_events": collect_player_events(decoder, state, table, name_of, deaths, match.get("duration_s"), sequences),
         "timelines": collect_timelines(sequences, deaths, match.get("duration_s")),

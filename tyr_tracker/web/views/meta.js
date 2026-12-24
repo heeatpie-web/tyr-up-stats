@@ -3,23 +3,26 @@ import { el, get, post, state, show, doing, toast, copy, picture, getCatalog, nu
 import { card, picker, empty, note, tile, segmented } from '../ui.js';
 import { centerBars, legend, tableView } from '../charts.js';
 
-const view = { map: '', tank: '', sort: 'rate', version: '', by: 'damage', against: 'all' };
+const view = { map: '', tank: '', sort: 'rate', version: '', by: 'damage', against: 'all', compare: false };
 
 export default async function meta() {
   const [c, catalog, mine, versus] = await Promise.all([get('/api/community').catch(() => null), getCatalog(), get('/api/meta-local', { version: view.version }).catch(() => null),
     get('/api/community-baselines').catch(() => null)]);
   state.community = c;
-  const local = [...localSection(mine), versusCard(versus)].filter(Boolean);
+  // Everyone's numbers come first and yours follow; the toggle puts yours next to theirs at the top.
+  const lens = versus?.on ? segmented('Show', [['everyone', 'Everyone'], ['versus', 'You vs everyone', 'Your averages next to the community\'s, tank by tank']], view.compare ? 'versus' : 'everyone', v => { view.compare = v === 'versus'; show('meta'); }, { small: true }) : null;
+  if (!lens) view.compare = false;
+  const local = [view.compare ? null : versusCard(versus), ...localSection(mine)].filter(Boolean);
   const credit = el('p', { class: 'credit' }, 'Data: TyrStats (community uploads)', c?.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const turnOn = el('button', { class: 'act main', type: 'button', onclick: doing(async () => { await post('/api/settings', { community: true }); state.community = null; toast('Community data is on. It is fetched in the background, so give it a few minutes.'); await show('meta'); }) }, 'Fetch community data');
   const chip = playersChip(c);
   if (!c) return [...local, card({ eyebrow: 'Meta', title: 'Community data couldn\'t load' },
     empty('The backend didn\'t answer for community data.', 'Try again in a moment, or check Settings if it keeps failing.'))];
-  if (!c.on) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data is off' },
-    empty('Turn it on to see tank win rates and popular builds from TyrStats, Steam patch notes and players online.', 'Only public pages are read; nothing about you is sent.'), el('div', { class: 'tools', style: 'margin-top:16px' }, turnOn))];
+  if (!c.on) return [chip, card({ eyebrow: 'Meta', title: 'Community data is off' },
+    empty('Turn it on to see tank win rates and popular builds from TyrStats, Steam patch notes and players online.', 'Only public pages are read; nothing about you is sent.'), el('div', { class: 'tools', style: 'margin-top:16px' }, turnOn)), ...local];
   const fetched = c.fetched_at?.tyrstats || c.fetched_at?.news || c.fetched_at?.players;
-  if (!fetched) return [chip, ...local, card({ eyebrow: 'Meta', title: 'Community data' },
-    empty('Not fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'The app fetches it in the background, a few minutes after starting and then every few hours. Check back soon.'), credit)];
+  if (!fetched) return [chip, card({ eyebrow: 'Meta', title: 'Community data' },
+    empty('Not fetched yet.', c.errors?.length ? `Last try: ${c.errors[0]}` : 'The app fetches it in the background, a few minutes after starting and then every few hours. Check back soon.'), credit), ...local];
 
   const tankName = key => catalog.tanks[key]?.name ?? key;
   const maps = Object.keys(c.tanks?.by_map ?? {}).sort();
@@ -42,11 +45,11 @@ export default async function meta() {
     'TyrStats · update not stated', c.fetched_at?.tyrstats ? ` · fetched ${ago(c.fetched_at.tyrstats)}` : '');
   const rateBadge = onUpd ? el('span', { class: 'update-badge current', title: `Only uploads from TyrStats' newest update filter, ${upd.tag}. ${c.modes ?? ''}` }, `TyrStats · update ${upd.label}`, upd.fetched_at ? ` · fetched ${ago(upd.fetched_at)}` : '') : tyrBadge;
   return [
-    chip, ...local,
+    chip,
     el('div', { class: 'grid' },
-      card({ eyebrow: 'Tank win rates · everyone', title: onUpd ? `Tanks on update ${upd.label}` : view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
+      view.compare ? versusCard(versus, lens) : card({ eyebrow: 'Tank win rates · everyone', title: onUpd ? `Tanks on update ${upd.label}` : view.map ? `Tanks on ${view.map}` : 'Tanks across all maps', cls: 'span-2',
         summary: [rateBadge, ' Matches other players uploaded to TyrStats. Bars grow from an even 50%; n is games behind each rate, and under 50 is drawn faint.', onUpd ? ' A new update has few uploads at first, so expect faint bars.' : ''],
-        actions: [picker('Map', [{ key: '', name: 'All maps' }, ...(upd ? [{ key: UPD, name: `All maps · update ${upd.label}` }] : []), ...maps.map(m => ({ key: m, name: m }))], view.map, v => { view.map = v; again(); }),
+        actions: [lens, picker('Map', [{ key: '', name: 'All maps' }, ...(upd ? [{ key: UPD, name: `All maps · update ${upd.label}` }] : []), ...maps.map(m => ({ key: m, name: m }))], view.map, v => { view.map = v; again(); }),
           segmented('Sort by', [['rate', 'Win rate'], ['games', 'Games']], view.sort, v => { view.sort = v; again(); }, { small: true })] },
       sorted.length ? [legend([['win', 'Wins more than half'], ['loss', 'Wins less than half'], ['ink', '50%', 'line']]), centerBars(sorted.map(r => ({ label: r.name ?? tankName(r.tank), value: r.win_rate, text: pct(r.win_rate), n: r.games, few: r.games < 50,
         tip: [r.name ?? tankName(r.tank), `${pct(r.win_rate)} won over ${games(r.games)}`, `${pointsFrom50(r.win_rate)} from an even 50%`, `${num(r.avg_damage)} damage on average (median ${num(r.median_damage)})`, `${num(r.avg_blocked)} blocked, ${num(r.avg_assist)} assist, ${r.avg_kills?.toFixed?.(1) ?? '–'} kills`, ...(r.games < 50 ? ['Under 50 games, so this rate is jumpy'] : [])] })))]
@@ -68,6 +71,7 @@ export default async function meta() {
         c.news?.length ? el('div', { class: 'news' }, c.news.slice(0, 6).map((n, i) => el('details', { class: 'news-item' },
           el('summary', {}, el('b', {}, n.title), el('small', {}, date(n.date * 1000))),
           el('div', { class: 'news-body' }, n.paragraphs.map(p => p.startsWith('• ') ? el('p', { class: 'bullet' }, p.slice(2)) : el('p', {}, p)))))) : empty('No patch notes fetched yet.'))),
+    ...local,
     c.warnings?.length ? note(c.warnings.join(' ')) : null];
 }
 
@@ -150,7 +154,7 @@ function localSection(d) {
 const VERSUS = [['damage', 'Damage'], ['blocked', 'Blocked'], ['assist', 'Assist'], ['kills', 'Kills']];
 const signed = p => `${p > 0 ? '+' : p < 0 ? '−' : '±'}${Math.abs(p)}%`;
 
-function versusCard(b) {
+function versusCard(b, lens = null) {
   if (!b || !b.on) return null;
   const again = () => show('meta');
   const update = b.update;
@@ -186,7 +190,7 @@ function versusCard(b) {
     : empty('TyrStats has no totals for the tanks you play here.');
   return card({ eyebrow: 'You vs the community', title: 'Your tanks against TyrStats averages', cls: 'span-2',
     summary: [you, ' ', them, ` Your average per match next to the community's for the same tank. TyrStats counts ${b.modes}; it has no match length, so this is per match, not per minute. Under 5 of your games is marked *: a hint, not a pattern.`],
-    actions: toggle },
+    actions: [lens, toggle] },
   body, missing.length ? note(`No TyrStats totals for ${missing.join(', ')}${onUpdate ? ` on update ${update.label}` : ''}.`) : null,
   el('p', { class: 'credit' }, 'Sources: your replays; TyrStats (community uploads), totals only.'));
 }

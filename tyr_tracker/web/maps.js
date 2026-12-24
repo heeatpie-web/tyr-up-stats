@@ -34,19 +34,20 @@ export function drawRoutes(p, routes) {
 }
 
 // Adds up a soft spot of `size` world units per point, then colours the total.
-export function drawHeat(p, points, size) {
+// least: what counts as full brightness at least, so one lone point stays a faint glow.
+export function drawHeat(p, points, size, least = 0) {
   const step = 4, w = Math.ceil(p.w / step), h = Math.ceil(p.h / step), sum = new Float32Array(w * h), soft = Math.max(size * p.k / step, 1.5), reach = Math.ceil(soft * 3);
   for (const [x, y, weight] of points) {
     const at = p.at(x, y), cx = at[0] / step, cy = at[1] / step;
     for (let j = Math.max(0, Math.floor(cy - reach)); j < Math.min(h, cy + reach); j++) for (let i = Math.max(0, Math.floor(cx - reach)); i < Math.min(w, cx + reach); i++)
       sum[j * w + i] += weight * Math.exp(-((i - cx) ** 2 + (j - cy) ** 2) / (2 * soft * soft));
   }
-  const top = sum.reduce((a, b) => Math.max(a, b), 0); if (!top) return;
+  const top = Math.max(least, sum.reduce((a, b) => Math.max(a, b), 0)); if (!top) return;
   const layer = el('canvas', { width: w, height: h }), g = layer.getContext('2d'), picture = g.createImageData(w, h);
   const data = picture.data;
   for (let i = 0; i < sum.length; i++) {
     const f = Math.sqrt(sum[i] / top), p = i * 4;
-    data[p] = 255; data[p + 1] = 60 + 180 * f; data[p + 2] = 20 + 130 * f * f; data[p + 3] = f < .12 ? 0 : 60 + 170 * f;
+    data[p] = 255; data[p + 1] = 60 + 180 * f; data[p + 2] = 20 + 130 * f * f; data[p + 3] = 225 * f ** 1.4;
   }
   g.putImageData(picture, 0, 0); p.g.drawImage(layer, 0, 0, w * step, h * step);
 }
@@ -73,10 +74,10 @@ export function shadeSquares(p, fit, values) {
 }
 
 export function dot(g, x, y, r, color) {
-  g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.lineWidth = 2; g.strokeStyle = state.colors.ground; g.stroke();
+  g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.lineWidth = r < 5 ? 1 : 1.5; g.strokeStyle = state.colors.ground; g.stroke();
 }
 export function cross(g, x, y, r, color) {
-  g.lineWidth = 2.5; g.strokeStyle = color; g.beginPath();
+  g.lineWidth = 1.6; g.strokeStyle = color; g.beginPath();
   g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke();
 }
 // The colour ramp the heat layers use, for keys.
