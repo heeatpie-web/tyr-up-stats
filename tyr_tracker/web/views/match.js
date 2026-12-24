@@ -4,7 +4,7 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { SHARP, artBehind, loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { renderer, warmRenderer } from '../gl3d.js';
-import { buildIsoTerrain, warmOutlines, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
+import { buildIsoTerrain, dropGround, warmOutlines, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
 import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, clipBursts, captureLines, captureAt, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
@@ -16,7 +16,7 @@ import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js
 import { guestNote } from '../guest.js';
 import { replayHint } from '../welcome.js';
 import { MODULES, drawBadges, drawEye, moduleIcon, outAt } from '../modules.js';
-import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from '../effects.js';
+import { BAR, BUSH_BURNS, TRACKED, drawBars, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from '../effects.js';
 
 // What the page calls the player it follows: you, or whoever recorded somebody else's replay.
 let YOU = 'You', OURS = 'Your team';
@@ -926,7 +926,7 @@ export default async function match(id, navCtx) {
     }
   }
   function drawTanks(g, v, t) {
-    const labelFont = Math.max(10.5, Math.min(12, v.w / 72)), sk = clamp(v.w / 900, 0.9, 1.35), drawn = [], sScale = Math.min(1.45, 0.96 + ((v.z ?? 1) - 1) * 0.12);
+    const labelFont = Math.max(10.5, Math.min(12, v.w / 72)), sk = clamp(v.w / 900, 0.9, 1.35), drawn = [], bars = [], sScale = Math.min(1.45, 0.96 + ((v.z ?? 1) - 1) * 0.12);
     for (const p of P) {
       if (view.hidden.has(p.name)) continue;
       const c = color(p);
@@ -980,15 +980,16 @@ export default async function match(id, navCtx) {
       const hp = hpAt(p, t);
       if (hp != null && p.maxHp) {
         const f = clamp(hp / p.maxHp, 0, 1), before = hpAt(p, t - 0.7), big = before != null && (before - hp) / p.maxHp >= 0.2;   // a big hit just landed: the bar flashes gently
-        const bw = 30, bh = 5, bx = x - bw / 2, by = y + size + 4;
-        if (big) { g.save(); g.globalAlpha = 0.35 + 0.25 * Math.sin(t * 14); g.fillStyle = '#fff'; g.fillRect(bx - 2, by - 2, bw + 4, bh + 4); g.restore(); }
-        g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(bx, by, bw, bh); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(bx, by, bw * f, bh);
+        const bw = 38, bh = BAR.tall, bx = x - bw / 2, by = y + size + 4, e = energyAt(p, t), alpha = g.globalAlpha;
+        bars.push(() => { g.globalAlpha = alpha; if (big) { g.save(); g.globalAlpha = 0.35 + 0.25 * Math.sin(t * 14); g.fillStyle = '#fff'; g.fillRect(bx - 2, by - 2, bw + 4, bh + 4); g.restore(); } drawBars(g, x, by, bw, f, e, castsHeld(e, p.en?.max, costAt(p, t))); });
       }
       g.globalAlpha = 1;
       if (x > -4 && x < v.w + 4 && y > -4 && y < v.h + 4) drawn.push({ p, x, y, size, faded: here.age > 1.5 });   // off-screen tanks get no label
       const broken = view.crits ? outAt(p.out, t) : []; if (broken.length) drawBadges(g, broken, x - size - 11, y, 8.5 * Math.min(1.25, sk), t, -1);   // on its left: its name is on the right
       mark({ px: x, py: y, tank: p });
     }
+    for (const draw of bars) draw();   // over every tank, so a neighbour never hides one
+    g.globalAlpha = 1;
     // Labels last. Every tank keeps its label: one that would sit on another moves up, sideways or down with a thin line back to its tank.
     if (view.labels === 'none') return;
     font(g, labelFont, 600);
@@ -1137,7 +1138,7 @@ export default async function match(id, navCtx) {
   function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer, only = null, film = false } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, zones: view.zones ? (tel.zone_sites ?? []).map(z => ({ ...z, color: ZONE[z.kind]?.[0] ?? '#fff', now: zoneAt(z, zoneUses, tel.zone_captures, t) })) : [], only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, energyOf: (p, t) => { const e = energyAt(p, t); return [e, castsHeld(e, p.en?.max, costAt(p, t))]; }, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, zones: view.zones ? (tel.zone_sites ?? []).map(z => ({ ...z, color: ZONE[z.kind]?.[0] ?? '#fff', now: zoneAt(z, zoneUses, tel.zone_captures, t) })) : [], only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
       g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); drawCapture(g, v, t, stamp);
       if (stamp) { clipStamp(g, v, t, note); }
       return;
@@ -1703,7 +1704,7 @@ export default async function match(id, navCtx) {
     else if (e.key === '0') view.layer === 'iso' ? resetIso() : resetZoom();
   });
   let exporting = null;
-  const cleanup = () => { stop(); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
+  const cleanup = () => { stop(); dropGround(isoTerrain); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
   if (navCtx?.own) navCtx.own(cleanup); else nav.cleanup = cleanup;
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && value !== 'iso' && now === 0) now = end; closePopup(); updateZoomUI(); redrawControls(); } render(); };

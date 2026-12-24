@@ -122,3 +122,19 @@ export function drawZone(g, x, y, kind, color, now, { r = 7, flat = 1, ground = 
   }
   g.restore();
 }
+
+// A tank's health on the map and, under it, its ability energy in the look of the list beside the map: cut into one piece per
+// cast, light up to where casts are paid for. x is the middle, y the top. No energy bar when the replay doesn't tell.
+export const BAR = { hp: 6, en: 4, tall: 13 };   // tall: both bars with their dark rim
+export function drawBars(g, x, y, w, health, energy, held) {
+  const left = x - w / 2, two = energy != null;
+  g.fillStyle = 'rgba(5,9,11,.88)'; g.fillRect(left - 1, y, w + 2, BAR.hp + 2 + (two ? BAR.en + 1 : 0));
+  g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(left, y + 1, w, BAR.hp);
+  g.fillStyle = health > .5 ? '#4ade80' : health > .25 ? '#fbbf24' : '#f87171'; g.fillRect(left, y + 1, w * health, BAR.hp);
+  if (!two) return;
+  const top = y + BAR.hp + 2, paid = Math.min(energy, held?.paid ?? 0);
+  g.fillStyle = 'rgba(59,130,246,.28)'; g.fillRect(left, top, w, BAR.en);
+  g.fillStyle = '#2563eb'; g.fillRect(left, top, w * energy, BAR.en);
+  g.fillStyle = '#7db8fc'; g.fillRect(left, top, w * paid, BAR.en);
+  if (held && held.step * w >= 4) { g.fillStyle = '#0b1114'; for (let at = held.step; at < .995; at += held.step) g.fillRect(left + at * w - .5, top, 1, BAR.en); }
+}

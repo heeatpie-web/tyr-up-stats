@@ -170,9 +170,11 @@ function startRenderer() {
 function createRenderer(started = startRenderer()) {
   if (!started) return null;
   const { canvas, gl, sharp, programs } = started, [tank, ground, smoke] = programs.map(p => finished(gl, p));
-  const meshes = new WeakMap(), grounds = new WeakMap();
+  const meshes = new WeakMap(), grounds = new Map(), GROUNDS = 2;   // the flat and the raised ground of one match
   let lost = false; canvas.addEventListener('webglcontextlost', () => { lost = true; });
 
+  // A ground's pictures take over 100 MB on the card, and the browser doesn't hurry to free them: only the last ones used are kept. An older one is made again if asked for.
+  const dropGrounds = () => { for (const [key, q] of grounds) { if (grounds.size <= GROUNDS) return; grounds.delete(key); gl.deleteTexture(q.tex); gl.deleteVertexArray(q.vao); q.buffers.forEach(b => gl.deleteBuffer(b)); } };
   const buffer = data => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; };
   const attr = (i, n, type, norm, stride, off) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type, norm, stride, off); };
   // A mesh in { P: xyz per vertex, N: xyz per triangle, tri, part }. Uploaded once, flat shaded, one draw call.
@@ -225,10 +227,11 @@ function createRenderer(started = startRenderer()) {
       let q = grounds.get(key);
       if (!q) {
         const d = build(), vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-        buffer(d.pos); attr(0, 3, gl.FLOAT, false, 0, 0); buffer(d.uv); attr(1, 2, gl.FLOAT, false, 0, 0); buffer(d.col); attr(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-        const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.index, gl.STATIC_DRAW);
-        q = { vao, n: d.index.length, split: d.split ?? d.index.length, type: d.index.BYTES_PER_ELEMENT === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: gl.createTexture(), version: undefined }; grounds.set(key, q);
+        const buffers = [buffer(d.pos)]; attr(0, 3, gl.FLOAT, false, 0, 0); buffers.push(buffer(d.uv)); attr(1, 2, gl.FLOAT, false, 0, 0); buffers.push(buffer(d.col)); attr(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+        const ib = gl.createBuffer(); buffers.push(ib); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.index, gl.STATIC_DRAW);
+        q = { vao, buffers, n: d.index.length, split: d.split ?? d.index.length, type: d.index.BYTES_PER_ELEMENT === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: gl.createTexture(), version: undefined };
       }
+      grounds.delete(key); grounds.set(key, q); dropGrounds();   // the last used stays at the end
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, q.tex);
       if (q.version !== version) {
         if (texture) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texture); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([70, 84, 92, 255]));

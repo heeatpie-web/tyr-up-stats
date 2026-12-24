@@ -1,12 +1,19 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.1', title: 'Clean terrain lines, and energy on the map', groups: [['Better', [
+    'The terrain lines on Divide, Expanse, Fields, Ravine and Scorch are drawn again as smooth, unbroken lines. They were blurry and full of gaps.',
+    'Health bars on the map are bigger, with an energy bar under them like in the list beside the map: one piece per cast, and the casts a tank can pay for light up.',
+    'In 3D, a tank\'s bars move aside together with its name, so tanks close together no longer cover each other\'s.',
+    'Watching several matches in 3D one after another uses less graphics memory.',
+    'Correction to the notes of 0.7.0: the app does not read your old replays again by itself. Matches you already had keep their result.',
+  ]]] },
   { version: '0.7.0', title: 'Sharper maps, easier replays and smaller clips', groups: [
     ['Replays', [
       'Matches is now called Replays, and every match with a replay has a Watch button. New here? The first page shows how to start.',
       'All seven maps are sharper, with detailed bushes and without the grid lines.',
       'Your tank has a white outline and the others a dark one. An eye beside a tank means the other team can see it.',
-      'Base captures show both teams\' percentage. A base at 100% now decides who won, so a few old results change.',
+      'Base captures show both teams\' percentage. In new matches a base at 100% now decides who won.',
       'Missiles do their damage when they go off, not when they stick.',
       'The game\'s loading-screen art is behind the heading of a match and the Briefing.',
     ]],
@@ -18,7 +25,7 @@ export const CHANGELOG = [
       'New sounds, also for missiles, rams, mines and abilities. Shots and hits that were silent have one now.',
     ]],
     ['Good to know', [
-      'The app reads your saved replays again after this update. With hundreds of them that can take an hour or more in the background.',
+      'Matches read before this update keep the result they had. New ones use the new reading of base captures.',
       'TyrStats is asked for new numbers less often.',
       'Fixed: Insights didn\'t open before your first match, and a warning about a missing replay could show by mistake.',
     ]],

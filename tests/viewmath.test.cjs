@@ -160,5 +160,10 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   // A Repulsor bubble is a fifth of its size after a second, 13.3 m at 15 s and stays that big; its capstone makes it 35% bigger all along. In cm.
   const { bubbleRadius } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
   assert.deepEqual([-1, 0, .5, 1, 8, 15, 19].map(a => Math.round(bubbleRadius(a))), [0, 0, 133, 266, 798, 1330, 1330]); assert.equal(Math.round(bubbleRadius(15, 1.35)), 1796);
+  // The bars over a tank: health, and energy only when the replay tells it, in the look of the list beside the map.
+  const { drawBars } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/effects.js')));
+  const drawnBars = (...a) => { const out = [], g = { fillStyle: '', fillRect: (x, y, w, h) => out.push([g.fillStyle, +w.toFixed(1), h]) }; drawBars(g, 50, 10, 40, ...a); return Object.fromEntries(out.map(([c, w]) => [c, w])); };
+  assert.equal(drawnBars(.6, null, null)['#4ade80'], 24); assert.equal(drawnBars(.6, null, null)['#2563eb'], undefined); assert.equal(drawnBars(.4, null, null)['#fbbf24'], 16); assert.equal(drawnBars(.1, null, null)['#f87171'], 4);
+  { const b = drawnBars(1, .75, castsHeld(.75, 100, 50)); assert.equal(b['#2563eb'], 30); assert.equal(b['#7db8fc'], 20); assert.equal(b['#0b1114'], 1); }   // three quarters full: one cast of two paid for
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

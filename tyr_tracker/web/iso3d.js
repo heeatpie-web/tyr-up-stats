@@ -10,11 +10,12 @@ import { ABILITY_FX, BLAST, bubbleRadius, RAMP, SMOKE_WALL, TRACER, WALL, blocks
 import { renderer } from './gl3d.js';
 import { filmLook } from './film.js';
 import { drawBadges, drawEye, outAt } from './modules.js';
-import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from './effects.js';
+import { BAR, BUSH_BURNS, TRACKED, drawBars, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks, drawZone } from './effects.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, f) => a + (b - a) * f;
 const TAU = Math.PI * 2;
+const ISO_BAR = 32;   // how wide a tank's bars are
 const FINE = 128, COARSE = 48; // terrain grid, n x n quads with the minimap mapped onto them: with and without a graphics card
 export const ISO_DEFAULT = { yaw: -38, tilt: 48, zoom: 1, panX: 0, panY: 0, zScale: 2 };
 const LIGHT = (() => { const l = Math.hypot(0.55, 0.75, 1.0); return [-0.55 / l, -0.75 / l, 1.0 / l]; })();   // from the north-west, above
@@ -288,6 +289,11 @@ function groundMesh(terrain, raised) {
   const all = (a, b) => add ? a.concat(b) : a;
   return { pos: new Float32Array(all(pos, add?.pos)), uv: new Float32Array(all(uv, add?.uv)), col: new Uint8Array(all(col, add?.col)), index: new Uint32Array(all(index, add?.index)), split };   // split: the ground's own triangles end here
 }
+// Leaving a match: its painted ground is let go at once (each is up to 4096 pixels a side). Painted again if something still draws it.
+export function dropGround(terrain) {
+  for (const lit of terrain?.lits ?? []) if (lit) lit.canvas.width = lit.canvas.height = 0;
+  if (terrain) terrain.lits = [null, null];
+}
 const groundPart = (terrain, V, raised, extra) => {
   const keys = terrain.glKeys ??= [{}, {}], b = raised ? 1 : 0;
   return { key: keys[b], build: () => groundMesh(terrain, raised), texture: litTexture(terrain, V.zScale, raised), version: V.zScale, at: [-V.cxW, -V.cyW, -V.zMid], size: [1, 1, V.zExag], ...extra };
@@ -461,7 +467,7 @@ const WALL_MESH = shapeMesh(face => {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], zones = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false, film = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, energyOf = () => [null, null], inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], zones = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false, film = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -781,7 +787,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     const sh = shapeOf(tk.p.code, tk.p.tclass, silhouettes), at = drawTank(tk, 'over'), depth = tk.ry + cellW * 1.2 + at.reach * 0.4;
     if (!gl) occlude(at.cx, at.cy, at.R, depth, at.gz);
     if (tk.wreck) { smokes.push([tk, at, sh]); mark({ px: at.cx, py: at.cy, tank: tk.p }); continue; }
-    overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 8, r: at.reach * baseScale, mid: at.cy });
+    overlay.push({ p: tk.p, x: at.anchor[0], y: at.anchor[1] - 17, r: at.reach * baseScale, mid: at.cy });
     mark({ px: at.anchor[0], py: at.anchor[1], tank: tk.p });
     // The effect of an ability this tank is using.
     if (view.abilities) {
@@ -913,25 +919,27 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
       g.save(); g.translate(ex, ey); g.rotate(ang); g.globalAlpha = .75; g.fillStyle = o.p.me ? colors.me ?? '#34d399' : '#e9efec'; g.strokeStyle = 'rgba(8,12,14,.8)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(6, 0); g.lineTo(-4, -5); g.lineTo(-4, 5); g.closePath(); g.stroke(); g.fill(); g.restore();
       continue;
     }
-    const hp = hpAt(o.p, t);
-    if (hp != null && o.p.maxHp) { const f = clamp(hp / o.p.maxHp, 0, 1); g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(o.x - 11, o.y, 22, 3.2); g.fillStyle = f > .5 ? '#4ade80' : f > .25 ? '#fbbf24' : '#f87171'; g.fillRect(o.x - 11, o.y, 22 * f, 3.2); }
+    const hp = hpAt(o.p, t), bars = hp != null && o.p.maxHp ? [clamp(hp / o.p.maxHp, 0, 1), ...energyOf(o.p, t)] : null;
     const broken = view.crits === false ? [] : outAt(o.p.out, t); if (broken.length) drawBadges(g, broken, o.x + Math.max(16, o.r + 5), o.mid, 8, t, 1);   // beside the tank, not on it
     if (inWindow(o.p.line?.spotted, t)) drawEye(g, o.x - Math.max(20, o.r + 12), o.mid, 7, spotColor);
-    if (view.labels === 'none') continue;
+    const named = view.labels !== 'none'; if (!named && !bars) continue;
     const win = view.abilities ? windowAt(o.p.wins, t, null, 0) : null, tag = win && ABILITY_FX[win.kind] ? ` · ${ABILITY_FX[win.kind].short}` : '';
-    const text = (view.labels === 'player' ? (o.p.me ? view.you : o.p.name) : o.p.tank) + tag, tw = g.measureText(text).width;
-    items.push({ id: texts.length, x: o.x - tw / 2 - 3, y: o.y - 17, w: tw + 6, h: 14, pri: o.p.me ? 1e6 : o.p.name === focus ? 9e5 : o.y });
-    texts.push({ o, text, tw, win });
+    const text = named ? (view.labels === 'player' ? (o.p.me ? view.you : o.p.name) : o.p.tank) + tag : '', tw = text ? g.measureText(text).width : 0;
+    const wide = Math.max(tw + 6, bars ? ISO_BAR + 2 : 0), top = named ? 14 : 0, tall = top + (bars ? BAR.tall : 0);   // a tank's name and its bars move aside as one
+    items.push({ id: texts.length, x: o.x - wide / 2, y: o.y + BAR.tall - tall, w: wide, h: tall, pri: o.p.me ? 1e6 : o.p.name === focus ? 9e5 : o.y });
+    texts.push({ o, text, tw, win: named ? win : null, bars, wide, top, tall });
   }
   const placedL = layoutLabels(items, { gap: 1, bounds: [2, 2, w - 2, h - 2] });
   g.textAlign = 'center';
   // Lowest priority first, so the labels that matter most are painted on top.
   for (const L of placedL.map(l => ({ l, it: items[l.id], tx: texts[l.id] })).sort((a, b) => a.it.pri - b.it.pri)) {
-    const { l, tx } = L, cx = l.x + (tx.tw + 6) / 2, ty = l.y + 11;
+    const { l, tx } = L, cx = l.x + tx.wide / 2, ty = l.y + 11;
     if (l.moved) {   // a thin line from the label to its tank
-      const ax = tx.o.x, ay = tx.o.y + 1, bx = clamp(ax, l.x, l.x + tx.tw + 6), by = ay < l.y ? l.y : ay > l.y + 14 ? l.y + 14 : ay;
+      const ax = tx.o.x, ay = tx.o.y + BAR.tall + 1, bx = clamp(ax, l.x, l.x + tx.wide), by = ay < l.y ? l.y : ay > l.y + tx.tall ? l.y + tx.tall : ay;
       g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; g.beginPath(); g.moveTo(bx, by); g.lineTo(ax, ay); g.stroke(); g.fillStyle = 'rgba(255,255,255,.8)'; g.beginPath(); g.arc(ax, ay, 1.6, 0, TAU); g.fill();
     }
+    if (tx.bars) drawBars(g, cx, l.y + tx.top, ISO_BAR, ...tx.bars);
+    if (!tx.text) continue;
     g.lineWidth = 3; g.strokeStyle = tx.o.p.me ? 'rgba(6,28,22,.92)' : 'rgba(8,12,14,.85)'; g.strokeText(tx.text, cx, ty); g.fillStyle = tx.o.p.me ? (colors.me ?? '#34d399') : '#fff'; g.fillText(tx.text, cx, ty);
     if (tx.win && ABILITY_FX[tx.win.kind]) { const sw = g.measureText(ABILITY_FX[tx.win.kind].short).width; g.fillStyle = ABILITY_FX[tx.win.kind].color; g.fillText(ABILITY_FX[tx.win.kind].short, cx + tx.tw / 2 - sw / 2, ty); }
   }
