@@ -95,10 +95,12 @@ async function offerSummary() {
       el('button', { class: 'act main', type: 'button', onclick: () => { seen(); show('summary', { day: s.day, session: s.session }); } }, 'See the summary'), el('button', { class: 'act ghost', type: 'button', onclick: seen }, 'Not now'));
   } catch { /* asked again in a while */ }
 }
-// Right after a match: the one thing to do differently in the next one, until it is dismissed or stale.
+// Right after a match: the one thing to do differently in the next one, until it is dismissed or 45 minutes have passed.
+let staleTip = 0;
 async function offerTip() {
   try {
-    const { tip } = await get('/api/next-tip'), box = $('#next-tip'); box.hidden = !tip; if (!tip) return;
+    const { tip } = await get('/api/next-tip'), box = $('#next-tip'); box.hidden = !tip; clearTimeout(staleTip); if (!tip) return;
+    staleTip = setTimeout(() => { box.hidden = true; }, 45 * 60000);
     const seen = () => { box.hidden = true; post('/api/settings', { seen_tip: tip.match_id }).catch(() => { /* offered again next time */ }); };
     box.replaceChildren(...[el('span', {}, el('b', {}, 'Next match: '), `${tip.do}. ${tip.why}`, tip.times > 1 ? el('small', {}, ` Same in ${tip.times} of your last ${tip.of}.`) : null),
       tip.at != null ? el('button', { class: 'act main', type: 'button', onclick: () => { seen(); show('match', { id: tip.match_id, t: tip.at }); } }, 'Watch it') : null,

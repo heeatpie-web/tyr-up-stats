@@ -44,7 +44,7 @@ class RulesTest(unittest.TestCase):
 
 class TipTest(unittest.TestCase):
     def tip(self, *per_match, now=datetime(2026, 5, 4, 12, 10)):
-        games = [{"match_id": f"m{i}", "detail": True, "left": False, "started_at": "2026-05-04T12:00:00", "duration_s": 300, "tank": "Slow"} for i in range(len(per_match))]
+        games = [{"match_id": f"m{i}", "detail": True, "left": False, "started_at": "2026-05-04T12:00:00.898000", "duration_s": 300.4, "tank": "Slow"} for i in range(len(per_match))]
         with mock.patch.object(nextmatch.analytics, "all_games", return_value=games), \
                 mock.patch.object(nextmatch, "_of", side_effect=lambda db, me, game: per_match[int(game["match_id"][1:])]):
             return nextmatch.tip(None, "1", now=now)
