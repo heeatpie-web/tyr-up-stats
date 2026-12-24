@@ -1,11 +1,14 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
-  { version: '0.6.1', title: 'How you use your ability', groups: [['New', [
+  { version: '0.6.1', title: 'How you use your ability, and what to fix next', groups: [['New', [
+    'Right after a match is read, one line says what to do differently in the next one, and takes you to the moment. With the window closed it comes with the match notice.',
+    'Energy bars are cut into one piece per cast, like in the game, and the casts you can pay for light up.',
+    'Helio: how many bubbles had an enemy in or beside them, and enemies who sat still and hurt your team while a bubble was ready.',
     'A match\'s Summary shows when your ability was ready, when you cast it, and the fights it sat out. Click one to watch it.',
     'The session summary adds up your casts against what your energy and cooldown allowed.',
     'Insights compares you with others driving the same tank.',
-    'Not available for Phantom, Kestrel, Ikarus, Terrapin, Fuse, Deadeye and Atlas: replays don\'t say clearly when their cooldown starts.',
+    'Not available for Phantom, Kestrel, Ikarus, Terrapin, Fuse and Deadeye, or Atlas with Second Sense: replays don\'t say clearly when their cooldown starts.',
   ]]] },
   { version: '0.6.0', title: 'A new 3D map, and armor that follows the game\'s rule', groups: [
     ['3D replay', [

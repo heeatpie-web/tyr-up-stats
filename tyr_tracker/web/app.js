@@ -95,6 +95,16 @@ async function offerSummary() {
       el('button', { class: 'act main', type: 'button', onclick: () => { seen(); show('summary', { day: s.day, session: s.session }); } }, 'See the summary'), el('button', { class: 'act ghost', type: 'button', onclick: seen }, 'Not now'));
   } catch { /* asked again in a while */ }
 }
+// Right after a match: the one thing to do differently in the next one, until it is dismissed or stale.
+async function offerTip() {
+  try {
+    const { tip } = await get('/api/next-tip'), box = $('#next-tip'); box.hidden = !tip; if (!tip) return;
+    const seen = () => { box.hidden = true; post('/api/settings', { seen_tip: tip.match_id }).catch(() => { /* offered again next time */ }); };
+    box.replaceChildren(...[el('span', {}, el('b', {}, 'Next match: '), `${tip.do}. ${tip.why}`, tip.times > 1 ? el('small', {}, ` Same in ${tip.times} of your last ${tip.of}.`) : null),
+      tip.at != null ? el('button', { class: 'act main', type: 'button', onclick: () => { seen(); show('match', { id: tip.match_id, t: tip.at }); } }, 'Watch it') : null,
+      el('button', { class: 'act ghost', type: 'button', onclick: seen }, 'Got it')].filter(Boolean));
+  } catch { /* the next match brings another */ }
+}
 async function watchStatus() {
   let busy = false;
   try {
@@ -111,7 +121,7 @@ async function watchStatus() {
       const here = document.querySelector('nav [aria-current]')?.dataset.view;
       if (current[0] === here && ['record', 'insights', 'matches', 'deaths', 'people'].includes(here) && !$('#drill').open) show(here);
     }
-    if (lastCount !== s.matches) offerSummary();
+    if (lastCount !== s.matches) { offerSummary(); offerTip(); }
     lastCount = s.matches;
     const t = statusText(s);
     busy = t.state === 'busy' || t.state === 'done';

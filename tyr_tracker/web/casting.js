@@ -1,9 +1,18 @@
 // How you used your ability: against what your energy and cooldown allowed, and against others in the same tank.
-import { el, get, show, clock, pct, plural, games } from './core.js';
+import { el, get, show, clock, num, pct, plural, games } from './core.js';
 import { card, tile, note } from './ui.js';
 
 const HOLDING = 'Holding it for the right moment can be the better call.';
 const room = r => r.could > r.casts ? `, and energy and cooldown allowed up to ${r.could}` : ', as often as energy and cooldown allowed';
+
+// Helio's bubble only pushes: who it reached, and enemies who sat still and hurt your team while one was ready.
+function bubbleRows(b, jump, theirs) {
+  if (!b || !(b.cast || b.chances.length)) return null;
+  const caught = b.cast ? `${b.caught} of ${plural(b.cast, 'bubble')} had an enemy in or right beside ${b.cast === 1 ? 'it' : 'them'}.` : 'No bubbles were cast.';
+  return [el('div', { class: 'eyebrow sub' }, 'Bubbles'), el('p', { class: 'note' }, caught, b.chances.length ? ` ${theirs ? 'A bubble' : 'You'} could have moved these enemies: they held one spot and hurt the team while a bubble was ready.` : ''),
+    b.chances.length ? el('div', { class: 'cast-fights' }, b.chances.map(c => el('button', { class: 'act ghost small', type: 'button', title: c.player, onclick: () => jump(c.start) }, `${c.tank}${c.square ? ` in ${c.square}` : ''}, ${clock(c.start)}–${clock(c.end)} · ${num(c.damage)} damage · ${c.range_m} m`))) : null,
+    b.chances.length ? note('The game doesn\'t publish the bubble\'s reach. 190 m is what most casts in replays stay within, and a replay doesn\'t say whether a wall was in the way.') : null];
+}
 
 // Your row against everybody else's in one tank, in words; null when there is too little to compare.
 export function compareText(row) {
@@ -30,7 +39,7 @@ export function castingCard(c, tank, jump, { theirs, who = 'You' } = {}) {
   el('div', { class: 'cast-key' }, el('span', {}, clock(c.start)), el('span', { class: 'ready' }, 'Ready'), el('span', { class: 'cast' }, 'Cast'), el('span', { class: 'fight' }, 'Fight'), el('span', {}, clock(c.end))),
   missed.length ? [el('div', { class: 'eyebrow sub' }, 'Ready but not used in these fights'),
     el('div', { class: 'cast-fights' }, missed.map(f => el('button', { class: 'act ghost small', type: 'button', onclick: () => jump(f.start) }, `${clock(f.start)}–${clock(f.end)}${f.square ? ` in ${f.square}` : ''} · ready ${Math.round(f.ready_s)} s`)))] : null,
-  usual, note(`Counted from the first shot or hit until ${theirs ? 'they' : 'you'} died or the match ended. ${HOLDING}`));
+  bubbleRows(c.bubbles, jump, theirs), usual, note(`Counted from the first shot or hit until ${theirs ? 'they' : 'you'} died or the match ended. ${HOLDING}`));
 }
 
 // One sitting.

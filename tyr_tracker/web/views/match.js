@@ -6,7 +6,7 @@ import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, 
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { castsHeld, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
@@ -348,6 +348,8 @@ export default async function match(id, navCtx) {
   ].sort((a, b) => a.t - b.t);
   for (const p of P) if (p.me) p.comps = groupComponents(tel.component_events?.[p.name]);
   // What a tank's ability is doing at t, for the team list: a window from the cues, else a cast just now.
+  // What a cast costs right now: Atlas's Second Sense halves it while Atlas is spotted.
+  const costAt = (p, t) => p.en?.cost ? p.en.cost * (p.keystone === 'Second Sense' && p.line && inWindow(p.line.spotted, t) ? .5 : 1) : 0;
   const castTimes = p => { const all = [...(p.en?.casts ?? []), ...(p.line?.abilities ?? []), ...(p.wins ?? []).map(w => w.t0)].sort((a, b) => a - b); return all.filter((t, i) => !i || t - all[i - 1] > 1.2); };
   const abilityNow = (p, t) => {
     const w = windowAt(p.wins, t);
@@ -1158,7 +1160,7 @@ export default async function match(id, navCtx) {
     if (dead) return [chip(`Destroyed at ${clock(p.died)}`, 'bad')];
     for (const q of outAt(p.out, t)) out.push(chip(`${MODULES[q.kind].word} ${q.est ? '~' : ''}${Math.ceil(q.t1 - t)} s`, 'bad', MODULES[q.kind].text));
     if (p.line && inWindow(p.line.spotted, t)) out.push(chip('Spotted', 'warn'));
-    if (ab) out.push(chip(ab.text, 'on')); else if (p.ability && en != null && p.en?.cost) { const ready = en >= p.en.cost / p.en.max; out.push(chip(ready ? `${p.ability} ready` : `${p.ability} ${Math.floor(en / (p.en.cost / p.en.max) * 100)}%`, ready ? 'good' : '')); }
+    if (ab) out.push(chip(ab.text, 'on')); else if (p.ability && en != null && p.en?.cost) { const c = castsHeld(en, p.en.max, costAt(p, t)); out.push(chip(c.now ? `${p.ability} ready${c.now > 1 ? ` ×${c.now}` : ''}` : `${p.ability} ${Math.floor(en / c.step * 100)}%`, c.now ? 'good' : '')); }
     const place = view.layer === 'history' ? placeOf(p, t) : null; if (place) out.push(chip(`Spot used in ${place.wins} of ${hist.data.wins} wins, ${place.losses} of ${hist.data.losses} losses`, verdict(place) === 'win' ? 'good' : '', 'Games with one of your team within 40 m of here, 12 seconds either side of now'));
     if (where(p, t)?.held) out.push(chip('Out of sight', '', 'This is the last place the replay gave'));
     return out;
@@ -1752,9 +1754,9 @@ export default async function match(id, navCtx) {
   // ---------- Side bars: every tank's health now and when it took damage, and from whom ----------
   const eyeIcon = () => svg('svg', { viewBox: '0 0 24 24', class: 'mv-eye-ico', 'aria-hidden': 'true' }, svg('path', { d: 'M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z' }), svg('circle', { cx: 12, cy: 12, r: 3.6 }));
   const rowsFor = list => list.map(p => {
-    // Energy gets its own bar and percentage; the notch marks what one cast costs, and the bar lights up once it is enough.
+    // Energy gets its own bar, cut into one piece per cast; the pieces you can pay for light up.
     const enBar = el('i'), enPct = el('small', { class: 'num mv-enpct' }), cost = p.en?.max && p.en.cost ? p.en.cost / p.en.max : 0;
-    const enRow = p.en?.max ? el('div', { class: 'mv-enrow', title: `Ability energy${cost ? ` (a cast costs about ${Math.round(100 * cost)}%)` : ''}` }, el('div', { class: 'mv-en' }, enBar, cost ? el('b', { class: 'mv-en-cost', style: `left:${(cost * 100).toFixed(1)}%` }) : null), enPct) : null;
+    const enBox = el('div', { class: 'mv-en' }, enBar, cost ? el('b', { class: 'mv-en-marks' }) : null), enRow = p.en?.max ? el('div', { class: 'mv-enrow', title: `Ability energy${cost ? `: each piece is one cast, room for ${castsHeld(1, p.en.max, p.en.cost).most}` : ''}` }, enBox, enPct) : null;
     const abil = el('span', { class: 'mv-abil', hidden: true }), idle = el('span', { class: 'mv-idle' }), mods = el('span', { class: 'mv-mods' });
     const bar = el('i'), hpText = el('small', { class: 'num' }), cursor = el('b', { class: 'mv-cursor' }), strip = el('canvas', { class: 'mv-strip', 'aria-hidden': 'true' });
     const eyeBadge = el('span', { class: 'mv-eye', hidden: true, title: 'Spotted by the other team right now' }, eyeIcon());
@@ -1774,7 +1776,7 @@ export default async function match(id, navCtx) {
     });
     strip.addEventListener('mouseleave', hideTip);
     strip.addEventListener('click', e => { e.stopPropagation(); const box = strip.getBoundingClientRect(); seek((e.clientX - box.left) / box.width * end); });
-    return { p, row, bar, enBar, enRow, enPct, cost, abil, idle, mods, modKey: '', hpText, cursor, strip, eye: eyeBadge };
+    return { p, row, bar, enBar, enBox, enRow, enPct, cost, abil, idle, mods, modKey: '', hpText, cursor, strip, eye: eyeBadge };
   });
   const sideRows = [...rowsFor(P.filter(p => p.side !== 'enemy')), ...rowsFor(P.filter(p => p.side === 'enemy'))];
   const feed = el('ol', { class: 'mv-feed' });
@@ -1837,10 +1839,11 @@ export default async function match(id, navCtx) {
       s.bar.style.width = `${f * 100}%`; s.bar.className = f > .5 ? 'ok' : f > .25 ? 'mid' : 'low';
       s.hpText.textContent = dead ? 'destroyed' : hp == null ? '–' : num(hp); s.row.classList.toggle('dead', dead); s.row.classList.toggle('focus', view.focus === s.p.name);
       s.cursor.style.left = `${end ? t / end * 100 : 0}%`;
-      if (s.enBar && s.enRow) { const e = dead ? null : energyAt(s.p, t), ok = e != null && s.cost > 0 && e >= s.cost; s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBar.className = e != null && e >= .95 ? 'full' : ok ? 'ready' : ''; s.enRow.classList.toggle('ready', ok); s.enPct.textContent = e == null ? '' : `${Math.round(e * 100)}%`; }
+      const e = dead ? null : energyAt(s.p, t), held = castsHeld(e, s.p.en?.max, costAt(s.p, t));
+      if (s.enBar && s.enRow) { s.enBar.style.width = `${(e ?? 0) * 100}%`; s.enBox.style.setProperty('--paid', held && e ? `${(100 * Math.min(1, held.paid / e)).toFixed(1)}%` : '0%'); if (held) s.enBox.style.setProperty('--step', `${(100 * held.step).toFixed(2)}%`); s.enRow.classList.toggle('ready', !!held?.now); s.enPct.textContent = e == null ? '' : `${Math.round(e * 100)}%`; }
       const ab = dead ? null : abilityNow(s.p, t); s.abil.hidden = !ab; if (ab) { s.abil.textContent = ab.text; s.abil.title = ab.title; s.abil.style.setProperty('--c', ab.color); } s.row.classList.toggle('casting', !!ab); s.row.style.setProperty('--ab', ab?.color ?? 'transparent');
       // With nothing running, say whether the ability could be used right now.
-      const e = dead ? null : energyAt(s.p, t), ready = e != null && s.cost > 0 && e >= s.cost, name = s.p.ability ?? 'Ability'; s.idle.hidden = !!ab || dead; s.idle.textContent = e == null || !s.cost ? name : ready ? `${name} ready` : `${name} at ${Math.round(100 * e / s.cost)}%`; s.idle.classList.toggle('ready', ready);
+      const ready = !!held?.now, name = s.p.ability ?? 'Ability'; s.idle.hidden = !!ab || dead; s.idle.textContent = !held ? name : ready ? `${name} ready${held.now > 1 ? ` ×${held.now}` : ''}` : `${name} at ${Math.floor(100 * e / held.step)}%`; s.idle.classList.toggle('ready', ready);
       const broken = dead ? [] : outAt(s.p.out, t), mk = broken.map(q => `${q.kind}${Math.ceil(q.t1 - t)}`).join();
       if (mk !== s.modKey) { s.modKey = mk; s.mods.replaceChildren(...broken.map(q => { const el2 = el('span', { class: 'mv-mod', title: `${MODULES[q.kind].label} knocked out: ${MODULES[q.kind].text}${q.est ? ' (repair time estimated)' : ''}` }, moduleIcon(q.kind), `${MODULES[q.kind].word} ${q.est ? '~' : ''}${Math.ceil(q.t1 - t)}s`); el2.style.setProperty('--c', MODULES[q.kind].color); return el2; })); }
       const seen = !dead && !!inWindow(s.p.line?.spotted, t); s.eye.hidden = !seen; s.row.classList.toggle('spotted', seen);

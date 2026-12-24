@@ -396,7 +396,11 @@ async function watchMatches() {
       const text = l ? `${l.won === true ? 'Win' : l.won === false ? 'Loss' : 'Match'} on ${l.map} with ${l.tank}${l.damage != null ? `: ${l.damage.toLocaleString()} damage, ${l.kills ?? 0} kills` : ''}${l.won == null ? ". Result unknown: click it on Tyr's Battles page and it is recorded" : ''}` : 'A new match was imported';
       chime.play(path.join(app.getPath('userData'), 'sound'), l?.won ?? null, s.sound, s.volume).then(played => { if (!played && s.sound !== 'off') log('sound: Windows could not play the tune'); }).catch(() => {});
       if (window) window.webContents.send('match', text);
-      else tray?.displayBalloon({ title: 'Tyr Up Stats', content: text, iconType: 'info' });
+      else {
+        // The page shows this itself; with the window closed, the notice is the only place to say it.
+        const tip = await api(`${address()}api/next-tip`).then(r => r.ok ? r.json() : null).then(found => found?.tip).catch(() => null);
+        tray?.displayBalloon({ title: 'Tyr Up Stats', content: `${text}${tip ? `\nNext match: ${tip.do}. ${tip.why}` : ''}`.slice(0, 255), iconType: 'info' });
+      }
     }
     knownMatches = status.matches;
   } catch (error) { log(`match watch: ${error.message}`); }

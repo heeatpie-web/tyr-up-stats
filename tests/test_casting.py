@@ -64,6 +64,48 @@ class OnePlayerTest(unittest.TestCase):
         self.assertIsNone(casting.of_player({**match([(0, 50)], []), "telemetry": None}, "Me", "Slow"))
 
 
+class CapstoneTest(unittest.TestCase):
+    def test_atlas_counts_unless_its_capstone_halves_the_cost_while_spotted(self):
+        one = match([(0, 95)], [])
+        self.assertIsNotNone(casting.of_player(one, "Me", "Sonar", "Gameplay.TalentTree.Sonar.Talent027"))
+        self.assertIsNone(casting.of_player(one, "Me", "Sonar", "Gameplay.TalentTree.Sonar.Talent026"))
+        self.assertIsNone(casting.of_player(one, "Me", "Sonar", None), "not knowing the capstone is not knowing the cost")
+
+
+class BubbleTest(unittest.TestCase):
+    """A Pyre holds one spot 100 m away from 40 to 55 s and does 400 damage to your team."""
+
+    def scene(self, foe=lambda t: (10_000, 0), hurt=400, bubbles=(), casts=()):
+        m = match([(0, 95)], casts, health=[(0, 1000), (20, 900)])
+        m["players"][0]["track"] = [[t, 0, 0] for t in range(100)]
+        m["players"].append({"name": "Foe", "team": 1, "tank": "Pyre", "health": [], "track": [[t, *foe(t)] for t in range(40, 56)]})
+        m["review"]["hits"] = [{"t": 45, "source": "Foe", "victim": "Pal", "team": 0, "amount": hurt}]
+        m["telemetry"]["abilities"] = [{"kind": "bubble", "player": "Me", "t": t, "end": t + 15, "x": x, "y": 0} for t, x in bubbles]
+        return m
+
+    def found(self, m):
+        return casting.bubbles(m, "Me", casting.of_player(m, "Me", "Slow"))
+
+    def test_an_enemy_holding_a_spot_and_hurting_your_team_in_reach_is_a_chance(self):
+        got = self.found(self.scene())["chances"]
+        self.assertEqual([(c["start"], c["end"], c["tank"], c["damage"], c["range_m"]) for c in got], [(40, 55, "Pyre", 400, 100)])
+
+    def test_not_when_it_moved_did_little_or_was_out_of_reach(self):
+        self.assertEqual(self.found(self.scene(foe=lambda t: (10_000, t * 500)))["chances"], [])
+        self.assertEqual(self.found(self.scene(hurt=60))["chances"], [])
+        self.assertEqual(self.found(self.scene(foe=lambda t: (25_000, 0)))["chances"], [])
+
+    def test_not_when_it_was_bubbled_or_nothing_was_ready(self):
+        self.assertEqual(self.found(self.scene(bubbles=[(44, 10_500)]))["chances"], [])
+        waiting = self.scene()
+        waiting["telemetry"]["energy"]["Me"]["pts"] = [[0, 10]]
+        self.assertEqual(self.found(waiting)["chances"], [])
+
+    def test_counts_the_bubbles_that_caught_somebody(self):
+        got = self.found(self.scene(bubbles=[(44, 10_500), (50, 0)], casts=[]))
+        self.assertEqual((got["cast"], got["caught"]), (2, 1))
+
+
 class AcrossTest(unittest.TestCase):
     def setUp(self):
         self.store = Store(":memory:")

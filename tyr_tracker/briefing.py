@@ -315,7 +315,8 @@ def session_casting(db, me, session):
         try:
             found = analytics.match(db, me, game["match_id"], shared=True)
             name = next((p["name"] for p in found["players"] if p["me"]), None) if found else None
-            one = casting.of_player(found, name, game["tank"]) if name else None
+            main = db.execute("SELECT main_talent FROM match_players WHERE match_id = ? AND steam_id = ?", (game["match_id"], me)).fetchone()
+            one = casting.of_player(found, name, game["tank"], main and main["main_talent"]) if name else None
         except Exception as error:  # one odd replay must not hide the rest of the day
             print(f"session casting({game['match_id']}): {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             continue

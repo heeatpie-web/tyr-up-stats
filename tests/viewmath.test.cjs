@@ -138,5 +138,11 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.deepEqual([say(4), say(7), say(12), say(25), say(120), say(211)], [['ready', 1], ['taking', 0.2], ['ready', 1], ['taking', 0.5], ['empty', 0.5], ['ready', 1]]);
   assert.deepEqual([say(25, null), say(7, null)], [['taking', 0.5], ['ready', 1]], 'a match read before stays were kept');
   assert.equal(zoneAt({ ...site, x: 9 }, took, stays, 25).state, 'ready', 'another zone');
+  // The energy bar in pieces of one cast: 150 energy at 40 a cast is three pieces and a bit.
+  const { castsHeld } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  const bar = (held, max, cost) => { const c = castsHeld(held, max, cost); return [c.now, c.most, +c.step.toFixed(3), +c.paid.toFixed(3)]; };
+  assert.deepEqual(bar(0.6, 150, 40), [2, 3, 0.267, 0.533]); assert.deepEqual(bar(1, 100, 50), [2, 2, 0.5, 1]); assert.deepEqual(bar(0.2, 100, 50), [0, 2, 0.5, 0]);
+  assert.equal(bar(0.3, 100, 25)[0], 1); assert.equal(bar(0.3, 100, 12.5)[0], 2, 'half the cost, more casts');
+  assert.deepEqual([castsHeld(null, 100, 50), castsHeld(.5, 100, 0)], [null, null]);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

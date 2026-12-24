@@ -5,21 +5,35 @@ Energy, its cost and the cooldown a build really has are in the replay for every
 are the drops in energy. Checked against the game's own cooldown tags (sent for everyone but the
 recorder) and Helio's bubbles: every cast matched on the tanks in CLEAR. The others are left out.
 Phantom, Kestrel, Ikarus, Terrapin, Fuse and Deadeye cool down from when the ability ends, not
-from the cast, and Atlas sometimes casts again before its cooldown is over.
+from the cast. Atlas counts only with a capstone known not to be Second Sense, which halves cost and
+cooldown while it is spotted (measured: those casts cost half).
 """
 import bisect
 import json
+import math
 from collections import defaultdict
 
-from . import tanks
+from . import review, tanks
 from .store import REAL_MATCH
 
 CLEAR = frozenset({"Slow", "Ram", "Blink", "Healer", "Brawler", "Burn", "Bush", "CanOpener", "Ranger", "Recall", "Seeker", "Sentinel", "Wall"})
+ATLAS, SECOND_SENSE = "Sonar", "Talent026"
 STEP = 0.5       # seconds between looks
 SLACK = 0.05     # energy is stored rounded
 BEFORE = 8       # a cast this long before a fight was for that fight
 SAT = 5          # seconds an ability must sit ready in a fight you never used it in to call it missed
 NEAR = 2         # a shot or hit this close to a fight's ends belongs to it
+# Helio's bubble only pushes, so what counts is who it moves. Neither its reach nor its size is published:
+# over 395 of one player's bubbles 90% landed within 194 m, and enemies up to about 18 m from the middle were pushed.
+REACH, CAUGHT, CLOSE = 19_000, 1_800, 3_000
+HELD, HELD_S, HURT, READY_S = 600, 6, 150, 3   # an enemy within 6 m of one spot for 6 s doing 150 damage, with 3 s of a ready bubble
+
+
+def clear(tank, capstone):
+    """Whether this tank's ability can be followed. `capstone` is the main talent's tag, or None if unknown."""
+    if tank == ATLAS:
+        return bool(capstone) and not capstone.endswith(SECOND_SENSE)
+    return tank in CLEAR
 
 
 def _spans(flags, start):
@@ -35,7 +49,7 @@ def _spans(flags, start):
     return out
 
 
-def of_player(match, name, tank):
+def of_player(match, name, tank, capstone=None):
     """One player's use of their ability from their first shot or hit to their death, or None when
     the replay can't tell. `could` is the most casts their recorded energy and cooldown allowed;
     energy lost to a full bar isn't in it, so it is on the low side."""
@@ -43,7 +57,7 @@ def of_player(match, name, tank):
     energy, build = (tel.get("energy") or {}).get(name), (tel.get("build") or {}).get(name) or {}
     cooldown = (build.get("AbilityCooldown") or [None])[0]
     player = next((p for p in match["players"] if p["name"] == name), None)
-    if tank not in CLEAR or not player or not energy or not energy.get("cost") or not energy["pts"] or cooldown is None:
+    if not clear(tank, capstone) or not player or not energy or not energy.get("cost") or not energy["pts"] or cooldown is None:
         return None
     health = player.get("health") or []
     acts = sorted([s["t"] for s in tel.get("shots") or () if s.get("by") == name] + [t for (_, a), (t, b) in zip(health, health[1:]) if b < a])
@@ -78,6 +92,41 @@ def of_player(match, name, tank):
             "spare": could - len(done), "cost": cost, "cooldown": cooldown, "left": held(end), "fights": fights}
 
 
+def bubbles(match, name, use):
+    """What a Helio's bubbles did: {cast, caught, chances}. `use` is its of_player. A chance is an enemy who
+    held one spot and hurt your team while a bubble was ready and in reach. Whether it had cover isn't in a replay."""
+    if not use:
+        return None
+    me = next(p for p in match["players"] if p["name"] == name)
+    tracks, alive = review.Tracks([{**p, "track": p.get("track") or []} for p in match["players"]]), review._alive(match["deaths"])
+    foes = [p for p in match["players"] if p["team"] != me["team"]]
+    every = [b for b in (match.get("telemetry") or {}).get("abilities") or () if b["kind"] == "bubble" and b.get("x") is not None]
+    mine = [b for b in every if b.get("player") == name]
+    near = lambda foe, b, t: alive(foe, t) and (at := tracks.at(foe, t)) and math.dist(at, (b["x"], b["y"])) <= CAUGHT
+    caught = sum(any(near(p["name"], b, b["t"] + s) for p in foes for s in range(4)) for b in mine)
+    chances = []
+    for p in foes:
+        track, i = p.get("track") or [], 0
+        while i < len(track):
+            j = i
+            while j + 1 < len(track) and track[j + 1][0] - track[j][0] <= review.FRESH and math.dist(track[j + 1][1:3], track[i][1:3]) <= HELD:
+                j += 1
+            start, end, spot = track[i][0], track[j][0], track[i][1:3]
+            i = j + 1
+            if end - start < HELD_S:
+                continue
+            hurt = sum(h["amount"] for h in match["review"]["hits"] if h["source"] == p["name"] and h["team"] == me["team"] and start <= h["t"] <= end + 1)
+            free = max(((max(start, a), min(end, b)) for a, b in use["ready"]), key=lambda s: s[1] - s[0], default=(0, 0))
+            here = tracks.at(name, free[0])
+            if hurt < HURT or free[1] - free[0] < READY_S or not here or math.dist(here, spot) > REACH:
+                continue
+            if any(b["t"] <= end and b["end"] >= start and math.dist((b["x"], b["y"]), spot) < CLOSE for b in every):
+                continue
+            chances.append({"start": start, "end": end, "at": round(free[0], 1), "player": p["name"], "tank": p.get("tank"), "damage": hurt,
+                            "range_m": round(math.dist(here, spot) / 100), "x": spot[0], "y": spot[1]})
+    return {"cast": len(mine), "caught": caught, "chances": sorted(chances, key=lambda c: c["start"])}
+
+
 def total(rows):
     casts, could, live = (sum(r[k] for r in rows) for k in ("casts", "could", "live_s"))
     return {"games": len(rows), "casts": casts, "could": could, "share": round(casts / could, 3) if could else None,
@@ -88,13 +137,13 @@ def across(db, me, only=None):
     """{tanks: [{tank, name, you, others}], left_out: [names]}: each tank you drive, yours against everybody
     else in the same tank in your replays. `only` keeps some matches."""
     driven = {r[0] for r in db.execute(f"SELECT DISTINCT p.tank FROM match_players p JOIN matches m USING (match_id) WHERE p.steam_id = ? AND {REAL_MATCH}", (me,))}
-    wanted, rows = driven & CLEAR, defaultdict(list)
+    wanted, rows = driven & (CLEAR | {ATLAS}), defaultdict(list)
     if wanted:
         deaths, players = defaultdict(list), defaultdict(list)
         for d in db.execute("SELECT match_id, victim, t FROM deaths"):
             deaths[d["match_id"]].append({"victim": d["victim"], "t": d["t"]})
         marks = ",".join("?" * len(wanted))
-        for p in db.execute(f"SELECT p.match_id, p.name, p.steam_id, p.tank, t.health FROM match_players p JOIN timelines t USING (match_id, name) WHERE p.tank IN ({marks})", tuple(wanted)):
+        for p in db.execute(f"SELECT p.match_id, p.name, p.steam_id, p.tank, p.main_talent, t.health FROM match_players p JOIN timelines t USING (match_id, name) WHERE p.tank IN ({marks})", tuple(wanted)):
             players[p["match_id"]].append(p)
         for m in db.execute(f"SELECT m.match_id, m.duration_s, e.data FROM matches m JOIN match_extra e USING (match_id) WHERE {REAL_MATCH}"):
             here = players.get(m["match_id"])
@@ -103,10 +152,10 @@ def across(db, me, only=None):
             found = {"duration_s": m["duration_s"], "deaths": deaths[m["match_id"]], "telemetry": json.loads(m["data"]).get("telemetry"),
                      "players": [{"name": p["name"], "health": json.loads(p["health"] or "[]")} for p in here]}
             for p in here:
-                one = of_player(found, p["name"], p["tank"])
+                one = of_player(found, p["name"], p["tank"], p["main_talent"])
                 if one:
                     rows[p["tank"], p["steam_id"] == me].append(one)
     listed = [{"tank": t, "name": tanks.display_name(t), "you": total(rows[t, True]), "others": total(rows[t, False]) if rows[t, False] else None}
               for t in wanted if rows.get((t, True))]
     return {"tanks": sorted(listed, key=lambda r: (-r["you"]["games"], r["name"])),
-            "left_out": sorted(tanks.display_name(t) for t in driven - CLEAR if t)}
+            "left_out": sorted(tanks.display_name(t) for t in driven - CLEAR - {ATLAS} if t) + (["Atlas with Second Sense"] if ATLAS in driven else [])}

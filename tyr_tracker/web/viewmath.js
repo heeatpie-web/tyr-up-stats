@@ -407,3 +407,10 @@ export function zoneAt(site, uses, captures, t) {
   const next = captures ? null : uses.find(u => here(u) && u.t > t && u.t - t <= ZONE_TAKE);
   return next ? { state: 'taking', share: 1 - (next.t - t) / ZONE_TAKE, left: next.t - t } : { state: 'ready', share: 1, left: 0 };
 }
+// The energy bar, cut into one piece per cast as in the game: how many casts are in it now, how many fit, and in shares of
+// the bar, one cast's width and how far the paid-for part reaches. `held` is the bar's share that is filled.
+export function castsHeld(held, max, cost) {
+  if (held == null || !(max > 0) || !(cost > 0)) return null;
+  const now = Math.floor(held * max / cost + 1e-6), most = Math.floor(max / cost + 1e-6);
+  return { now, most, step: cost / max, paid: Math.min(1, now * cost / max) };
+}
