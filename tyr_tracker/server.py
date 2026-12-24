@@ -6,6 +6,7 @@ import re
 import secrets
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -49,6 +50,7 @@ MAP_FIT = {
 THEMES = ("slate", "midnight", "ember", "contrast", "paper")
 SETTINGS = {"theme": "slate", "min_games": analytics.MIN_SUGGEST, "pause_while_playing": "0", "check_every": "10",
             "sound": "chime", "volume": "60", "community": "1"}
+HOME_PORT = 47853
 SOUNDS = ("chime", "soft", "off")
 MAX_BODY = 200_000
 WEB_PART = re.compile(r"/((?:[a-z0-9-]+/)?[a-z0-9-]+\.(js|css))")
@@ -75,6 +77,15 @@ def settings(store):
             "sound": found["sound"] if found["sound"] in SOUNDS else SETTINGS["sound"],
             "volume": _safe_int(found["volume"], SETTINGS["volume"], 0, 100),
             "community": found["community"] != "0"}
+
+
+def whats_new(store):
+    """The version whose news was last seen, "" for somebody who used the app before it kept count, or None when there is
+    nothing to tell: it's this version, or the app is new here."""
+    seen = store.setting("seen_version")
+    if seen == __version__:
+        return None
+    return seen or ("" if store.db.execute("SELECT 1 FROM matches LIMIT 1").fetchone() else None)
 
 
 def answer(store, path, query, saved=None):
@@ -221,7 +232,7 @@ def answer(store, path, query, saved=None):
     if path == "/api/catalog":
         return gamedata.catalog()
     if path == "/api/settings":
-        return {**settings(store), "me": me, "people": store.people(), "version": __version__,
+        return {**settings(store), "me": me, "people": store.people(), "version": __version__, "whats_new": whats_new(store),
                 "game_data": gamedata.catalog()["changelist"]}
     return None
 
@@ -279,6 +290,8 @@ def act(store, path, body):
     """Change something. Raises ValueError with a message that is safe to show."""
     me = store.me()
     if path == "/api/settings":
+        if body.get("seen_version") == __version__:
+            store.set_setting("seen_version", __version__)
         if body.get("theme") in THEMES:
             store.set_setting("theme", body["theme"])
         if type(body.get("min_games")) is int and 1 <= body["min_games"] <= 100:
@@ -690,6 +703,13 @@ def make_server(db_path, port=PORT, saved=None, token=None):
         # Round 4 loads local icons eagerly; Windows resets connections past the default backlog of 5.
         request_queue_size = 64
         daemon_threads = True
+        # On Windows, reusing an address would let two copies of the app answer on one port.
+        allow_reuse_address = os.name != "nt"
+
+        def server_bind(self):
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
 
     server = _Server(("127.0.0.1", port), Handler)
     server.answers = answers
@@ -736,10 +756,24 @@ def exit_with_parent():
     threading.Thread(target=wait, daemon=True).start()
 
 
+def usual_server(db_path, port, saved, token):
+    """A server on `port`, or with none asked for on the same one every time: the page's own settings (what the
+    replay shows, its speed) belong to its address, so another port forgets them. Any free one when it's taken."""
+    if port:
+        return make_server(db_path, port, saved, token)
+    for wait in (0, 0.2, 0.4):   # the last copy may still be letting go of it
+        time.sleep(wait)
+        try:
+            return make_server(db_path, HOME_PORT, saved, token)
+        except OSError:
+            pass
+    return make_server(db_path, 0, saved, token)
+
+
 def serve(data_dir, saved, port=0, watch=True):
     """For the desktop app: print the address as one JSON line, then serve."""
     token = secrets.token_urlsafe(32)
-    server = make_server(data_dir / "tyr.db", port, saved, token)
+    server = usual_server(data_dir / "tyr.db", port, saved, token)
     watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
     print(json.dumps({"port": server.server_port, "token": token, "watching": watcher is not None}), flush=True)
     keep_community_fresh(data_dir / "tyr.db")

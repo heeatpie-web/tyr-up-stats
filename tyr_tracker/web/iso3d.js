@@ -8,6 +8,7 @@
 import { FLAT, MAPS, VERSION, blockMesh } from './relief.js';
 import { ABILITY_FX, BLAST, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
+import { filmLook } from './film.js';
 import { drawBadges, outAt } from './modules.js';
 import { BUSH_BURNS, TRACKED, drawBlast, drawBurn, drawBush, drawGlom, drawShell, drawTrackMarks } from './effects.js';
 
@@ -198,7 +199,7 @@ function litTexture(terrain, zScale, raised) {
 
 // The shadows of rocks and buildings on the ground, painted into its picture once: the sun never moves. A straight block's shadow is its
 // outline swept along the light. Softer and wider first (the sky it hides), then the sun's own.
-function paintShadows(q, side, terrain, zScale) {
+export function paintShadows(q, side, terrain, zScale) {
   const { relief: { blocks, bushes }, size } = terrain, k = side / (size / 100), sun = Math.hypot(LIGHT[0], LIGHT[1]), dx = -LIGHT[0] / sun, dy = -LIGHT[1] / sun, reach = sun / LIGHT[2] * zScale * 0.8 * k;
   const sheet = () => { const c = document.createElement('canvas'); c.width = c.height = side; return [c, c.getContext('2d')]; }, trace = (g, ring, ox = 0, oy = 0) => { ring.forEach(([u, v], i) => i ? g.lineTo(u * side + ox, v * side + oy) : g.moveTo(u * side + ox, v * side + oy)); g.closePath(); };
   const [cast, g] = sheet(), [foot, f] = sheet();
@@ -435,7 +436,7 @@ const WALL_MESH = shapeMesh(face => {
 
 // ---------- One frame ----------
 // interacting: the camera is being dragged, so the ground is drawn at half detail until it settles.
-export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false }) {
+export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilities, colors, pos, orientAt, hpAt, inWindow, view, mark, spotColor, focus, mines = [], missiles = [], burns = [], gloms = [], blasts = [], only = null, interacting = false, silhouettes = null, meshes = null, full = false, film = false }) {
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!terrain) {
     g.clearRect(0, 0, w, h);
@@ -874,6 +875,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     }
   }
 
+  if (film) filmLook(g);
   // ---- Health bars and labels last. Every tank keeps its name: one that would sit on another moves aside with a leader line. ----
   const font = '600 11px system-ui, "Segoe UI", sans-serif';
   g.font = font; g.textAlign = 'left';

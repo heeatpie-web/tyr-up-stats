@@ -2,6 +2,7 @@ import tempfile
 from datetime import datetime, timedelta
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tyr_tracker import analytics, buildcode, builds, gamedata, server
 from tyr_tracker.store import Store
@@ -104,6 +105,32 @@ class Builds(unittest.TestCase):
         reads = [{"at": r["at"], "slots": __import__("json").loads(r["slots"])} for r in self.store.db.execute("SELECT * FROM hud_reads")]
         candidates = [(ids["One"], builds.describe(one)), (ids["Two"], builds.describe(two))]
         self.assertEqual([builds.from_hud(reads, g, candidates) for g in games], [ids["One"], "other", None])
+
+    def test_news_is_told_once_and_not_to_somebody_new(self):
+        news = lambda: server.answer(self.store, "/api/settings", {})["whats_new"]
+        self.assertIsNone(news(), "nothing to tell with no matches yet")
+        with self.store.db as db:
+            db.execute("INSERT INTO replays (sha256, archive_path, extractor_version) VALUES ('r', 'r', 1)")
+            db.execute("INSERT INTO matches (match_id, replay_sha256, status, warnings) VALUES ('old', 'r', 'complete', '[]')")
+        self.assertEqual(news(), "", "used before, never told")
+        server.act(self.store, "/api/settings", {"seen_version": "99"})
+        self.assertEqual(news(), "")
+        server.act(self.store, "/api/settings", {"seen_version": server.__version__})
+        self.assertIsNone(news())
+        self.store.set_setting("seen_version", "0.5.6")
+        self.assertEqual(news(), "0.5.6")
+
+    def test_the_page_keeps_its_address_unless_it_is_taken(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "HOME_PORT", 47999):
+            path = Path(folder) / "tyr.db"
+            one = server.usual_server(path, 0, None, "a")
+            two = server.usual_server(path, 0, None, "b")
+            ports = (one.server_port, two.server_port)
+            one.server_close(), two.server_close()
+            again = server.usual_server(path, 0, None, "c")
+            again.server_close()
+        self.assertEqual((ports[0], again.server_port), (47999, 47999))
+        self.assertNotEqual(ports[1], 47999)
 
     def test_every_action_through_the_server(self):
         self.store.save_log_matches([{"match_id": "m", "started_at": "2099-01-01T00:00:00", "duration_s": 60, "map": "Core",

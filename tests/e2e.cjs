@@ -14,6 +14,7 @@ const python = code => execFileSync('python', ['-c', code], { cwd: ROOT, encodin
 async function main() {
   fs.mkdirSync(data);
   if (fs.existsSync(path.join(ROOT, 'data/tyr.db'))) python(`import sqlite3; sqlite3.connect('data/tyr.db').backup(sqlite3.connect(r'${path.join(data, 'tyr.db')}'))`);
+  if (fs.existsSync(path.join(data, 'tyr.db'))) python(`import sqlite3; d = sqlite3.connect(r'${path.join(data, 'tyr.db')}'); d.execute("DELETE FROM settings WHERE key='seen_version'"); d.commit()`);
   fs.writeFileSync(path.join(home, 'desktop.json'), JSON.stringify({ dataDir: data, autoUpdate: false, trayNoticeShown: true }));
   const codes = python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','E2E build',['VulnBreaker','CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))");
 
@@ -26,6 +27,14 @@ async function main() {
   const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
 
   await page.waitForSelector('main section');
+  const played = await page.evaluate(async () => { const s = await (await fetch('/api/settings')).json(); return s.people.length > 0; });
+  if (played) {   // the news of an update, once
+    await page.waitForSelector('#news[open]'); await shot('news');
+    assert.match(await page.textContent('#news'), new RegExp(require('../package.json').version.replaceAll('.', '\\.')));
+    await page.click('#news button:has-text("Got it")'); await page.reload(); await page.waitForSelector('main section'); await page.waitForTimeout(700);
+    assert.equal(await page.isVisible('#news'), false, 'the news must not come back');
+    step('news of an update is shown once');
+  }
   await shot('record');
   for (const [view, text] of [['deaths', 'Where you die'], ['builds', 'Add builds from codes'], ['people', 'Enemy tanks'], ['matches', 'Matches'], ['settings', 'Active player']]) {
     await open(view, text);

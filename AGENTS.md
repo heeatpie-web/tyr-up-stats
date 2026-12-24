@@ -33,9 +33,14 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - `tyr_tracker/guest.py`, `web/guest.js`: replays from other people. They live in
   `data/guest/` with their own database and never touch your stats
 - `tyr_tracker/web/webm.js`: video export (WebCodecs, exact frame times)
-- `tyr_tracker/web/relief.js`: rocks and buildings in the 3D view, from the map
-  picture and where tanks drove. Heights are guesses, and the page says so. Core and
-  Wind Valley get straight walls with flat tops (`isSteep`), other maps rounded rocks
+- `tyr_tracker/web/relief.js`, `relief-worker.js`: buildings, rocks and bushes in the 3D view,
+  outlined from the map picture in a worker and kept in localStorage. Heights are guesses, and the page says so
+- `tyr_tracker/web/penrule.js`: the armor rule: green goes through, yellow is 50-50, red bounces.
+  Where yellow ends (`EVEN_UP_TO`) was measured from recorded shells, not published
+- `tyr_tracker/web/film.js`: the film look, for exported clips only (too slow to play live)
+- `tyr_tracker/web/changelog.js`: what each version brought, shown once after an update. Write an
+  entry for players whenever the version goes up; `tests/changelog.test.cjs` fails without one
+- `server.HOME_PORT`: the page's settings live in localStorage, which belongs to its port
 - Ranger ramps and Rook walls stay until the replay says they were destroyed; there is
   no limit on how many. A Helio can have two bubbles up at once
 - `armormodel.deployed`: Ikarus as a jet and Arbalest on its legs, read from GameData's

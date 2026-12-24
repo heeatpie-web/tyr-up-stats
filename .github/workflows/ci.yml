@@ -29,3 +29,4 @@ jobs:
           node tests/webm.test.cjs
           node tests/relief.test.cjs
           node tests/history.test.cjs
+          node tests/changelog.test.cjs

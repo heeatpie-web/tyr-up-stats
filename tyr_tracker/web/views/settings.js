@@ -1,4 +1,5 @@
 // Settings, grouped: player, look, sound, community, suggestions, performance, app, importing.
+import { openNews } from '../news.js';
 import { el, get, post, state, show, doing, toast, desktop, num, day, games, plural } from '../core.js';
 import { card, empty, note } from '../ui.js';
 import { replayWarning, replayNote } from './overview.js';
@@ -78,6 +79,7 @@ export default async function settings() {
       card({ eyebrow: 'About', title: 'About', id: 'set-about' },
         el('p', {}, `Tyr Up Stats ${s.version}. Game data version ${s.game_data ?? 'unknown'}.${state.data?.last_check ? ` Last looked for new matches ${day(state.data.last_check)}.` : ''}`),
         el('p', {}, 'Your stats stay on this PC.'),
+        el('div', { class: 'tools' }, el('button', { class: 'act', type: 'button', onclick: () => openNews('0') }, 'What\'s new')),
         el('h3', {}, 'Credits and licences'),
         el('p', {}, 'Tyr, its map pictures, icons and tank models belong to Stoke Games, Inc. They come from Stoke Games\' public GameData files and are used under the Stoke Games Data and Assets License. This is a fan project: Stoke Games doesn\'t make, sponsor or endorse it.'),
         el('ul', { class: 'credits' }, [['Replay decoder', 'tyr-replay-tools by legomaster188, with parts of FortniteReplayDecompressor by Shiqan (MIT)'], ['Win rates and popular builds', 'TyrStats, uploaded by its community'], ['Community averages', '938 matches shared by other players (CC0)'],

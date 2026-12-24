@@ -1,6 +1,7 @@
 // Boot, navigation and the status pill. Each page lives in views/<name>.js.
 import { $, el, svg, get, post, state, nav, desktop, doing, toast, hideTip, readColors, day, ago, num, plural } from './core.js';
 import { disposeCharts } from './charts.js';
+import { openNews } from './news.js';
 import { openDrill } from './views/drill.js';
 import overview from './views/overview.js';
 import matches from './views/matches.js';
@@ -182,10 +183,15 @@ if (desktop?.feedbackPicture) {
   }));
 }
 
+let news = null;
 try {
   const s = await get('/api/settings');
   setTheme(s.theme);
-  state.sound = { sound: s.sound, volume: s.volume };
+  state.sound = { sound: s.sound, volume: s.volume }; news = s;
 } catch { /* fall back to default theme/sound until the backend answers */ }
 await show('record');
 watchStatus();
+if (news) {
+  if (news.whats_new != null) openNews(news.whats_new);
+  post('/api/settings', { seen_version: news.version }).catch(() => { /* told again next time */ });
+}

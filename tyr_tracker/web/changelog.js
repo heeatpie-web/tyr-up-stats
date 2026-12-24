@@ -1,0 +1,46 @@
+// What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
+// (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
+export const CHANGELOG = [
+  { version: '0.6.0', title: 'A new 3D map, and armor that follows the game\'s rule', groups: [
+    ['3D replay', [
+      'All seven maps have real-looking buildings, rocks, bushes and shadows. How tall they are is still a guess.',
+      'Tanks cast shadows and show faintly when they are behind a building.',
+      'Tanks have their gun barrels, Arbalest unfolds into siege mode, Ikarus folds into its plane, and Helio\'s turret turns in place.',
+      'Ikarus flies at its recorded height, without hopping up and down.',
+      'Ramps and Rook\'s walls stay until they are destroyed. Pyre\'s fire burns the ground and the bushes on it. Tanks explode when they die and leave track marks.',
+    ]],
+    ['Watching a match', [
+      'Fights are marked above the timeline with when they happened and how long they lasted. Click one to go there.',
+      '"Skip opening" jumps to just before the first shot. Turn on "Skip the opening" under Layers to always do it.',
+      'When several shells land on one tank, the Action cam numbers them and says who fired each.',
+      'The replay remembers your settings after you close the app.',
+    ]],
+    ['Armor', [
+      'Colors now match the game: green goes through, yellow is 50-50, red bounces.',
+      'Shells that stop beside a tank count as misses. About a quarter of the "bounces" shown before were really misses.',
+      'The Armor page shows each tank\'s crit spots and how often every part gets knocked out.',
+    ]],
+    ['Clips', [
+      'Film look: building shadows, a soft glow and richer color.',
+      'Sound for shots, hits, bounces and explosions. The app makes these; they aren\'t the game\'s own.',
+      'Shells from tanks outside the picture are left out.',
+    ]],
+    ['Faster', ['Matches and the 3D view open in much less time.']],
+  ] },
+  { version: '0.5.9', title: 'Better clips and following a tank', groups: [['New', [
+    'Export video at up to 4K and 60 frames a second, with a camera that follows a tank or its whole fight.',
+    'Double-click a tank in the replay to follow it.',
+    'Wins vs losses: where your team stood in past games on the same map.',
+    'Open somebody else\'s replay. It stays apart from your own stats.',
+  ]]] },
+  { version: '0.5.8', title: 'Fixes', groups: [['Fixed', ['The app no longer reads every old replay again when it starts.', 'Builds you export from Tyr are picked up again.']]] },
+  { version: '0.5.7', title: 'Who hit whom', groups: [['New', [
+    'The replay names who dealt each hit, rams included.',
+    'A Damage page behind the damage tile on the overview.',
+    'Armor stats by period, match, map and result.',
+    'Your record with and against the same player.',
+  ]]] },
+];
+const parts = v => String(v).split('.').map(Number), newer = (a, b) => { const x = parts(a), y = parts(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+// The entries to show somebody who last saw `seen`: everything since, or just the newest when that isn't known.
+export const newsSince = (seen, list = CHANGELOG) => seen ? list.filter(e => newer(e.version, seen)) : list.slice(0, 1);

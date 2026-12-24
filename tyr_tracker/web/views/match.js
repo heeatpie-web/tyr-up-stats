@@ -4,10 +4,11 @@ import { card, segmented, tile, resultChip, note } from '../ui.js';
 import { lineChart, legend, hbars, tableView } from '../charts.js';
 import { loadImage, plot, drawRoutes, drawHeat, drawSquares, dot, cross, hitAt, gifWriter } from '../maps.js';
 import { renderer, warmRenderer } from '../gl3d.js';
-import { buildIsoTerrain, drawIsoFrame, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
+import { buildIsoTerrain, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
 import { impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
 import { videoWriter } from '../webm.js';
+import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
 import { placeSounds, soundtrack } from '../sound.js';
 import { around, placeAt, verdict, shape, middle, tiltLine } from '../history.js';
@@ -1105,10 +1106,10 @@ export default async function match(id, navCtx) {
     g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(v.w - cw - 6, v.h - 22, cw, 16); g.fillStyle = 'rgba(255,255,255,.72)'; g.fillText(credit, v.w - cw, v.h - 10.5);
   }
   // One frame on any canvas: the page's (with zoom/pan or 3D iso), or an export's.
-  function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer, only = null } = {}) {
+  function drawFrame(g, v, t, { hover = false, stamp = false, note = '', layer = view.layer, only = null, film = false } = {}) {
     collecting = hover;
     if (layer === 'iso') {
-      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, only, interacting: isoBusy && !stamp, full: stamp, silhouettes, meshes: isoMeshes });
+      drawIsoFrame({ g, w: v.w, h: v.h, ratio: v.ratio, terrain: ensureIso(), cam: v.isoCam ?? isoCam, t, P: view.hidden.size ? P.filter(p => !view.hidden.has(p.name)) : P, shots, abilities, colors: C, pos: where, orientAt, hpAt, inWindow, view, mark, spotColor: SPOT, focus: view.focus, mines, missiles, burns, gloms, blasts, only, interacting: isoBusy && !stamp, full: stamp, film, silhouettes, meshes: isoMeshes });
       if (stamp) { clipStamp(g, v, t, note); }
       return;
     }
@@ -1125,6 +1126,7 @@ export default async function match(id, navCtx) {
       if (view.abilities) drawAbilities(g, v, t);
       if (view.shots) drawShots(g, v, t, only);
       if (view.crits && critList.length) drawCrits(g, v, t);
+      if (film) filmLook(g);
       drawTanks(g, v, t);
       if (view.abilities) drawGloms(g, v, t);
       for (const b of blasts) if (t >= b.t && t <= b.t + BLAST.seconds) { const [x, y] = v.at(b.x, b.y); drawBlast(g, x, y, Math.max(b.kind === 'death' ? 24 : 14, b.r * v.k), t - b.t, { seed: b.t }); }
@@ -1859,10 +1861,14 @@ export default async function match(id, navCtx) {
   // ---------- Export a clip: WebM through WebCodecs (webm.js), or a small GIF ----------
   const exportBox = exportPanel({ end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getFollow: () => view.follow, players: P.filter(p => p.track.length).sort((a, b) => !!b.me - !!a.me || (a.side === 'enemy') - (b.side === 'enemy')).map(p => [p.name, `${p.me ? YOU : p.name} (${p.tank}${p.side === 'enemy' ? ', enemy' : ''})`]), start: job => { exporting = job; }, done: () => { exporting = null; },
     // camera: 'full' (the whole map), 'now' (what's on screen), or { follow: a player's name }.
-    frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
+    frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, film = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
       const base = makeView(w, h, ratio), lockedLayer = view.layer, iso = lockedLayer === 'iso', name = camera.follow ?? (camera === 'now' ? view.follow : null);
       const zoomed = camera === 'now' || name, iso0 = zoomed ? { ...isoCam } : { ...ISO_DEFAULT, zScale: isoCam.zScale }, share = V ? base.k / V.k : 1;
       if (iso) { ensureIso(); await Promise.all([isoReady, landReady]); }
+      else if (film && ensureIso()) {   // the shadows of buildings and rocks, on the flat map too
+        await landReady; const g = base.base.getContext('2d'), c = el('canvas'), side = c.width = c.height = 2048, [x0, y0] = base.at(isoTerrain.x0, isoTerrain.y0), [x1, y1] = base.at(isoTerrain.x0 + isoTerrain.size, isoTerrain.y0 + isoTerrain.size);
+        if (isoTerrain.relief) { paintShadows(c.getContext('2d'), side, isoTerrain, 2); g.save(); g.setTransform(base.base.width / w, 0, 0, base.base.height / h, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, x0, y0, x1 - x0, y1 - y0); g.restore(); }
+      }
       if (iso && V && zoomed) { const part = Math.min(w, h) / Math.min(V.w, V.h); iso0.panX *= part; iso0.panY *= part; }
       const fit = name && near === 'fight'; if (name) iso0.zoom = +near || followZoom(iso0.zoom);
       const still = !zoomed || cam.z <= 1.001 ? base : camView(base, { z: cam.z, ox: cam.ox * share, oy: cam.oy * share }), z = +near || followZoom(cam.z);
@@ -1911,7 +1917,7 @@ export default async function match(id, navCtx) {
         draw: t => {
           const v = viewAt(t), shown = view.labels, you = view.you;
           view.labels = labels; view.you = me?.name ?? YOU;   // for this drawing only: the clip's own choice, and your name, as other people will watch it
-          try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, only, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
+          try { drawFrame(g, v, t, { stamp: true, layer: lockedLayer, only, film, note: name && !where(PB.get(name), t) ? `${PB.get(name).tank} is out of sight` : '' }); } finally { view.labels = shown; view.you = you; } g.setTransform(ratio, 0, 0, ratio, 0, 0);
           if (action && extras && clip.shot) clipActionCam(g, v, t, clip);
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
@@ -2071,8 +2077,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   // What goes into the clip besides the map. Each box starts the way the viewer is set.
   const box = (key, text, help) => { const input = el('input', { type: 'checkbox', onchange: () => { box.touched = true; refresh(); } }); extra[key] = input; return el('label', { class: 'mv-exp-extra', title: help }, input, el('span', {}, el('b', {}, text), el('small', {}, help))); };
   const extra = {}, extras = el('div', { class: 'mv-export-row mv-exp-extras', role: 'group', 'aria-label': 'Include in the clip' },
-    box('bullet', 'Bullet cam', 'Rushes between shots, slows down on hits'), box('action', 'Action cam', 'The armor model for each shot that lands'), box('tips', 'Tips', 'Coaching notes as they come up'), box('sound', 'Sound', 'Shots, hits, bounces and explosions. Made by this app, not the game\'s own sounds'));
-  extra.sound.checked = true;
+    box('bullet', 'Bullet cam', 'Rushes between shots, slows down on hits'), box('action', 'Action cam', 'The armor model for each shot that lands'), box('tips', 'Tips', 'Coaching notes as they come up'), box('film', 'Film look', 'Building shadows, soft glow, richer color and darker edges'), box('sound', 'Sound', 'Shots, hits, bounces and explosions. Made by this app, not the game\'s own sounds'));
+  extra.sound.checked = extra.film.checked = true;
   const from = el('input', { type: 'text', value: '0:00', size: 5, 'aria-label': 'Clip starts at (m:ss)' });
   const to = el('input', { type: 'text', value: clock(end), size: 5, 'aria-label': 'Clip ends at (m:ss)' });
   const pick = (label, options, value) => el('select', { 'aria-label': label }, options.map(([v, text]) => el('option', { value: v, selected: v === value }, text)));
@@ -2153,7 +2159,7 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     if (format.value === 'gif' && total > 900) return finish(`That is ${total} frames; pick a shorter range, a faster speed or fewer fps (900 at most).`);
     const size = likely(total / rate); if (format.value !== 'gif' && size > 1000) return finish(`That could reach ${(size / 1000).toFixed(1)} GB. Pick a shorter range, a faster speed, a smaller size or lower quality (1 GB at most).`);
     status.textContent = 'Getting ready…';
-    let made; try { made = await frame(cssW, LAYOUT, ratio, camera, { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif', labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: first, to: last, fps: rate }); } catch (err) { return finish(`Could not draw the clip: ${err.message}`); }
+    let made; try { made = await frame(cssW, LAYOUT, ratio, camera, { action: extra.action.checked, tips: extra.tips.checked, gif: format.value === 'gif', film: extra.film.checked, labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: first, to: last, fps: rate }); } catch (err) { return finish(`Could not draw the clip: ${err.message}`); }
     const { off, draw, prepare, sounds } = made;
     if (format.value === 'gif') {
       const gif = gifWriter(off.width, off.height, 1000 / rate), g = off.getContext('2d', { willReadFrequently: true });
@@ -2202,8 +2208,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
         presetBtn('Last 30 s', () => setRange(end - 30, end)),
         ...fightPresets),
       extras,
-      el('div', { class: 'mv-export-row' }, area, near, names, speed),
-      el('div', { class: 'mv-export-row' }, format, scale, shape, fps, quality),
+      el('div', { class: 'mv-exp-picks' }, ...[['Camera', area, 'wide'], ['Distance', near], ['Names', names], ['Speed', speed], ['Format', format], ['Resolution', scale], ['Shape', shape], ['Frames', fps], ['Quality', quality]]
+        .map(([text, pick, wide]) => el('div', { class: `mv-exp-pick${wide ? ' wide' : ''}` }, el('small', { 'aria-hidden': 'true' }, text), pick))),
       el('div', { class: 'mv-export-row' }, go, sizeNote),
       status,
       el('p', { class: 'note' }, 'Pick a time slice above or click a fight. Follow stays with one tank: Whole fight keeps the enemies near it in frame too, the other distances keep the tank in the middle. GIFs are 720p at most and 900 frames.')));
