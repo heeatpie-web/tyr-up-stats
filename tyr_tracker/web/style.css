@@ -853,3 +853,20 @@ body.dropping::after { content: "Drop a .replay file to watch it"; position: fix
   border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--ground), transparent 18%); color: var(--ink); font-size: 22px; font-weight: 600; }
 .credits { margin: 8px 0 12px; padding: 0; list-style: none; display: grid; gap: 4px; } .credits b { color: var(--ink); }
 .notices pre { max-height: 380px; overflow: auto; margin-top: 8px; padding: 12px; border: 1px solid var(--hair); border-radius: 8px; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; }
+
+/* The one-page session summary and its offer */
+.sum-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
+.sum-match { display: grid; gap: 4px; text-align: left; font: inherit; color: var(--ink); background: color-mix(in srgb, var(--raise), transparent 40%); border: 1px solid var(--hair); border-radius: 11px; padding: 12px 14px; cursor: pointer; }
+.sum-match:hover { border-color: var(--soft); }
+.sum-match small, .sum-moment small { color: var(--dim); }
+.tiles.four { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-top: 12px; }
+.sum-moments { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+.sum-moment { display: flex; align-items: center; gap: 12px; border: 1px solid var(--hair); border-radius: 11px; padding: 10px 14px; }
+.sum-moment.best { border-color: color-mix(in srgb, #fbbf24, transparent 45%); }
+.sum-moment > div { flex: 1; display: grid; gap: 1px; min-width: 0; }
+.sum-make { margin-top: 14px; }
+.sum-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.sum-list small { color: var(--dim); font-family: var(--mono); font-size: 11px; }
+#session-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 16px 32px 0; padding: 12px 16px; border-radius: 10px; background: color-mix(in srgb, var(--ally), var(--surface) 86%); border: 1px solid color-mix(in srgb, var(--ally), transparent 55%); }
+#session-ready[hidden] { display: none; }
+#session-ready span { flex: 1; min-width: 200px; }

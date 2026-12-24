@@ -21,7 +21,7 @@ from pathlib import Path
 # plus the page lists they sit beside. The status, health and settings answers are never kept.
 CACHED = frozenset({
     "/api/overview", "/api/cockpit", "/api/my-builds", "/api/replay-builds", "/api/build-bests", "/api/builds",
-    "/api/briefing", "/api/tips", "/api/session", "/api/insights", "/api/cross", "/api/activations",
+    "/api/briefing", "/api/tips", "/api/session", "/api/highlights", "/api/insights", "/api/cross", "/api/activations",
     "/api/shots-analytics", "/api/armor", "/api/damage", "/api/ability-impact", "/api/heat-maps", "/api/death-summary",
     "/api/heat-results", "/api/deaths", "/api/positions", "/api/team-map", "/api/match-compare", "/api/map-elevation",
 })

@@ -4,10 +4,17 @@ export const CHANGELOG = [
   { version: '0.6.0', title: 'A new 3D map, and armor that follows the game\'s rule', groups: [
     ['3D replay', [
       'All seven maps have real-looking buildings, rocks, bushes and shadows. How tall they are is still a guess.',
+      'Fields has its raised spine with both tunnels, and Expanse its bridge. Tanks drive over and under them.',
+      'Energy, health and ammo pads show how far a capture is.',
       'Tanks cast shadows and show faintly when they are behind a building.',
       'Tanks have their gun barrels, Arbalest unfolds into siege mode, Ikarus folds into its plane, and Helio\'s turret turns in place.',
       'Ikarus flies at its recorded height, without hopping up and down.',
       'Ramps and Rook\'s walls stay until they are destroyed. Pyre\'s fire burns the ground and the bushes on it. Tanks explode when they die and leave track marks.',
+    ]],
+    ['After you play', [
+      'A one-page summary is offered when a session ends: your record, damage against your usual, best match and what to work on.',
+      'Your best moments of a session, and one button that turns them into a highlight reel.',
+      'Meta shows everyone\'s stats first, and can compare yours with them. Deaths on the heatmap are smaller and clearer.',
     ]],
     ['Watching a match', [
       'Fights are marked above the timeline with when they happened and how long they lasted. Click one to go there.',

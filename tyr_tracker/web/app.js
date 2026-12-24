@@ -8,6 +8,7 @@ import matches from './views/matches.js';
 import match from './views/match.js';
 import deaths from './views/heatmaps.js';
 import briefing from './views/briefing.js';
+import summary from './views/summary.js';
 import { builds, edit } from './views/builds.js';
 import people from './views/people.js';
 import damage from './views/damage.js';
@@ -17,8 +18,8 @@ import armor from './views/armor.js';
 import { acceptDrops } from './guest.js';
 import settings, { updateText } from './views/settings.js';
 
-const views = { record: overview, matches, match, deaths, briefing, builds, edit, people, meta, insights, armor, settings, damage };
-const parent = { match: 'matches', edit: 'builds', damage: 'record' };
+const views = { record: overview, matches, match, deaths, briefing, summary, builds, edit, people, meta, insights, armor, settings, damage };
+const parent = { match: 'matches', edit: 'builds', damage: 'record', summary: 'briefing' };
 const view = $('#view');
 
 export const setTheme = name => { document.documentElement.dataset.theme = name; readColors(); };
@@ -85,6 +86,15 @@ export function statusText(s, now = Date.now()) {
   if (a) return { state: 'idle', main: 'Checking for new matches…', sub: null };
   return { state: 'idle', main: s.last_check ? 'Up to date' : 'Starting…', sub: s.last_check ? `Checked ${ago(s.last_check)}` : null };
 }
+// Once a sitting is over, its summary is offered on whatever page you're on, one time.
+async function offerSummary() {
+  try {
+    const { session: s } = await get('/api/last-session'), box = $('#session-ready'); box.hidden = !s; if (!s) return;
+    const seen = () => { box.hidden = true; post('/api/settings', { seen_session: s.key }).catch(() => { /* offered again next time */ }); };
+    box.replaceChildren(el('span', {}, el('b', {}, 'Session over. '), `${plural(s.games, 'match', 'matches')}: ${s.wins} won, ${s.losses} lost${s.unknown ? `, ${s.unknown} with no result` : ''}.`),
+      el('button', { class: 'act main', type: 'button', onclick: () => { seen(); show('summary', { day: s.day, session: s.session }); } }, 'See the summary'), el('button', { class: 'act ghost', type: 'button', onclick: seen }, 'Not now'));
+  } catch { /* asked again in a while */ }
+}
 async function watchStatus() {
   let busy = false;
   try {
@@ -101,6 +111,7 @@ async function watchStatus() {
       const here = document.querySelector('nav [aria-current]')?.dataset.view;
       if (current[0] === here && ['record', 'insights', 'matches', 'deaths', 'people'].includes(here) && !$('#drill').open) show(here);
     }
+    if (lastCount !== s.matches) offerSummary();
     lastCount = s.matches;
     const t = statusText(s);
     busy = t.state === 'busy' || t.state === 'done';
@@ -191,6 +202,7 @@ try {
 } catch { /* fall back to default theme/sound until the backend answers */ }
 await show('record');
 watchStatus();
+setInterval(offerSummary, 120000);
 if (news) {
   if (news.whats_new != null) openNews(news.whats_new);
   post('/api/settings', { seen_version: news.version }).catch(() => { /* told again next time */ });

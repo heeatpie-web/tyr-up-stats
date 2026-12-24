@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import coach, history
-from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, guest, importer, insights, narrative, shots, tanks, tips
+from . import __version__, abilities, analytics, armormodel, backup, battles_ocr, briefing, buildcode, builds, cache, coaching, cockpit, community, deepdive, gamedata, guest, highlights, importer, insights, narrative, shots, tanks, tips
 from .store import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -152,6 +152,11 @@ def answer(store, path, query, saved=None):
     if path == "/api/session":  # a day's sittings, and one of them in full
         number = first("session")
         return briefing.day_sessions(store.db, me, MAP_FIT, first("day") or None, int(number) if number.isdigit() else None) if me else None
+    if path == "/api/highlights":  # your best moments of one sitting, for the summary and the reel
+        number = first("session")
+        return highlights.of_day(store.db, me, first("day"), int(number) if number.isdigit() else 0) if me else None
+    if path == "/api/last-session":  # a sitting that just ended and hasn't been shown yet
+        return {"session": highlights.finished(store, me) if me else None}
     if path == "/api/status":
         return status(store, me, saved)
     if path == "/api/meta-local":
@@ -294,6 +299,8 @@ def act(store, path, body):
     if path == "/api/settings":
         if body.get("seen_version") == __version__:
             store.set_setting("seen_version", __version__)
+        if isinstance(body.get("seen_session"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", body["seen_session"]):
+            store.set_setting("seen_session", body["seen_session"])
         if body.get("theme") in THEMES:
             store.set_setting("theme", body["theme"])
         if type(body.get("min_games")) is int and 1 <= body["min_games"] <= 100:

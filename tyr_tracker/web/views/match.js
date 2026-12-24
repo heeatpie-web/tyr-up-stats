@@ -41,6 +41,7 @@ const BUBBLE_R = 1400;   // cm. Neither the replay nor GameData says how big a R
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export default async function match(id, navCtx) {
+  let startAt = null; if (id && typeof id === 'object') ({ id, t: startAt } = id);   // opened at one moment
   const [m, catalog, silhouettes, notes] = await Promise.all([get('/api/match', { id }), getCatalog().catch(() => null), getSilhouettes(), get('/api/coach-match', { id }).catch(() => null)]);
   if (navCtx?.isStale?.()) return [];
   const r = m.review, me = m.players.find(p => p.me), you = r.me, C = state.colors;
@@ -1668,7 +1669,8 @@ export default async function match(id, navCtx) {
     else if (e.key === '0') view.layer === 'iso' ? resetIso() : resetZoom();
   });
   let exporting = null;
-  nav.cleanup = () => { stop(); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
+  const cleanup = () => { stop(); clearTimeout(isoSettle); cancelAnimationFrame(acamRaf); document.removeEventListener('keydown', onDocKey); document.removeEventListener('click', onDocClick); document.removeEventListener('fullscreenchange', syncFsBtn); window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp); exporting?.cancel(); };
+  if (navCtx?.own) navCtx.own(cleanup); else nav.cleanup = cleanup;
 
   const set = key => value => { view[key] = value; remember(); heatKey = null; if (key === 'layer') { if (value !== 'replay' && value !== 'iso' && now === 0) now = end; closePopup(); updateZoomUI(); redrawControls(); } render(); };
   const layers = [['replay', 'Tanks'], ['iso', '3D view'], ['damage', 'Damage'], ['contact', 'Where teams met'], ['fights', 'Fights'], ...(theirs || !me ? [] : [['history', 'Wins vs losses']])];
@@ -1860,7 +1862,7 @@ export default async function match(id, navCtx) {
     el('div', { class: 'mv-feedbox' }, el('div', { class: 'eyebrow' }, 'Last 12 seconds'), feed));
 
   // ---------- Export a clip: WebM through WebCodecs (webm.js), or a small GIF ----------
-  const exportBox = exportPanel({ end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getFollow: () => view.follow, players: P.filter(p => p.track.length).sort((a, b) => !!b.me - !!a.me || (a.side === 'enemy') - (b.side === 'enemy')).map(p => [p.name, `${p.me ? YOU : p.name} (${p.tank}${p.side === 'enemy' ? ', enemy' : ''})`]), start: job => { exporting = job; }, done: () => { exporting = null; },
+  const clipTools = { end, map: m.map, fights: r.fights, getNow: () => now, seek: t => seek(t), getFollow: () => view.follow, players: P.filter(p => p.track.length).sort((a, b) => !!b.me - !!a.me || (a.side === 'enemy') - (b.side === 'enemy')).map(p => [p.name, `${p.me ? YOU : p.name} (${p.tank}${p.side === 'enemy' ? ', enemy' : ''})`]), start: job => { exporting = job; }, done: () => { exporting = null; },
     // camera: 'full' (the whole map), 'now' (what's on screen), or { follow: a player's name }.
     frame: async (w, h, ratio, camera, { action = false, tips = false, gif = false, film = false, labels = view.labels, near = 0, from = 0, to = end, fps = 30 } = {}) => {
       const base = makeView(w, h, ratio), lockedLayer = view.layer, iso = lockedLayer === 'iso', name = camera.follow ?? (camera === 'now' ? view.follow : null);
@@ -1923,7 +1925,7 @@ export default async function match(id, navCtx) {
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
     },
-    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] });
+    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] }, exportBox = exportPanel(clipTools);
   // The Action Cam and the tips as they look on the page, painted into a clip's frame.
   function panelBox(g, x, y, w, h, edge) { g.globalAlpha = .93; g.fillStyle = '#0d1418'; g.beginPath(); g.roundRect(x, y, w, h, 9); g.fill(); g.globalAlpha = 1; g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1; g.stroke(); if (edge) { g.fillStyle = edge; g.beginPath(); g.roundRect(x, y, 4, h, [9, 0, 0, 9]); g.fill(); } }
   function wrapText(g, text, width, most) {
@@ -2068,9 +2070,12 @@ export default async function match(id, navCtx) {
     rebuild(); drawStrips(); drawSpotStrip(); sideKey = -1; heatKey = null; render();
   };
   // Start where the tanks first move, not on an empty map.
-  now = clamp(r.phase_start ?? Math.min(...P.filter(p => p.T.length).map(p => p.T[0]), end), 0, end);
+  now = clamp(startAt ?? r.phase_start ?? Math.min(...P.filter(p => p.T.length).map(p => p.T[0]), end), 0, end);
   drawBar(); redrawControls(); updateZoomUI(); renderMomentTicks();
-  return [head, tabBar, el('div', { class: 'mv-panels' }, ...TABS.map(([k]) => panels[k])), () => redraw()];
+  const parts = [head, tabBar, el('div', { class: 'mv-panels' }, ...TABS.map(([k]) => panels[k])), () => redraw()];
+  // For the highlight reel: draws this match without the page being open.
+  parts.clip = { me: me?.name ?? null, end, frame: (layer, ...args) => { view.layer = layer; return clipTools.frame(...args); } };
+  return parts;
 }
 
 // The export panel: choose any portion of the match (time slice + optional zoomed view), presets, format and quality.

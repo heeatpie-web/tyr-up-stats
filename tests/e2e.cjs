@@ -42,6 +42,11 @@ async function main() {
     await shot(view);
   }
   step('every page opens');
+  if (played) {   // the one-page summary, from the Briefing's session card
+    await page.click('nav [data-view=briefing]'); await page.click('.session-card button:has-text("One-page summary")');
+    await page.waitForSelector('.sum-head h1'); await page.waitForFunction(() => !document.querySelector('main [aria-busy]')); await shot('summary');
+    step('the session summary opens');
+  }
 
   const all = +(await page.evaluate(async () => (await (await fetch('/api/overview')).json()).every));
   if (all) {

@@ -46,6 +46,7 @@ function layout(data, change) {
   const label = all ? 'that day' : data.day === data.today && data.sessions.length === data.number ? 'this session' : 'that session';
   return card({ eyebrow: data.day === data.today ? 'Today' : 'Session', title: all ? `${name}, ${data.sessions.length === 2 ? 'both' : `all ${data.sessions.length}`} sessions` : data.sessions.length > 1 ? `${name}, session ${data.number} of ${data.sessions.length}` : name,
     summary: `${plural(s.matches.length, 'match', 'matches')} from ${hour(s.start)} to ${hour(s.end)}. Results come from the replay, the Battles page or Tyr's log; where some are missing the record is a range, never a guess from who was left alive.`, cls: 'session-card' },
+  el('div', { class: 'tools' }, el('button', { class: 'act main', type: 'button', onclick: () => show('summary', { day: data.day, session: data.number }) }, 'One-page summary and highlight reel')),
   controls, takeaways(s), tiles(s), el('h3', { class: 'sub-head' }, 'Match by match'), matchTable(s),
   el('h3', { class: 'sub-head' }, 'Where you\'re getting penetrated', el('span', { class: 'est-tag', title: s.pens.estimated }, 'estimated')), penetrations(s.pens, label),
   el('h3', { class: 'sub-head' }, 'Deaths'), deaths(s),

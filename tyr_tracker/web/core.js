@@ -41,7 +41,7 @@ export const svg = (tag, props, ...kids) => add(document.createElementNS(SVG, ta
 // opening asks the overview first, so what is kept is dropped before a page reads it.
 // Never kept: status, health, settings and the overview, which carry what the importer is doing.
 const KEEP = new Set(['/api/cockpit', '/api/my-builds', '/api/replay-builds', '/api/build-bests', '/api/builds', '/api/briefing', '/api/tips',
-  '/api/session', '/api/insights', '/api/cross', '/api/activations', '/api/shots-analytics', '/api/armor', '/api/damage', '/api/ability-impact', '/api/heat-maps',
+  '/api/session', '/api/highlights', '/api/insights', '/api/cross', '/api/activations', '/api/shots-analytics', '/api/armor', '/api/damage', '/api/ability-impact', '/api/heat-maps',
   '/api/death-summary', '/api/heat-results', '/api/deaths', '/api/positions', '/api/team-map', '/api/match-compare', '/api/map-elevation']);
 let kept = new Map(), keptVersion = null;
 export const forgetAnswers = () => { kept = new Map(); keptVersion = null; };

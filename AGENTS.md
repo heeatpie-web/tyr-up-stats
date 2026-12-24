@@ -32,6 +32,8 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
   Positions didn't predict results (107 games), so the view must never call one right or wrong
 - `tyr_tracker/guest.py`, `web/guest.js`: replays from other people. They live in
   `data/guest/` with their own database and never touch your stats
+- `tyr_tracker/highlights.py`, `web/reel.js`, `web/views/summary.js`: your best moments of a sitting, the reel made
+  from them, and the one-page summary offered once a sitting is over
 - `tyr_tracker/web/webm.js`: video export (WebCodecs, exact frame times)
 - `tyr_tracker/web/relief.js`, `relief-worker.js`: buildings, rocks and bushes in the 3D view,
   outlined from the map picture in a worker and kept in localStorage. Heights are guesses, and the page says so
