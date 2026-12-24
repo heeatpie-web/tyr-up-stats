@@ -34,7 +34,7 @@ export const CHANGELOG = [
     ]],
     ['Good to know', [
       'Matches and the 3D view open faster.',
-      'Burned ground, burned bushes, stuck missiles, Terrapin\'s blocks and whole Ikarus flights show in matches read from now on. Older matches keep what was read before.',
+      'Pad captures, burned ground, burned bushes, stuck missiles, Terrapin\'s blocks and whole Ikarus flights show in matches read from now on. Older matches keep what was read before.',
     ]],
   ] },
   { version: '0.5.9', title: 'Better clips and following a tank', groups: [['New', [
