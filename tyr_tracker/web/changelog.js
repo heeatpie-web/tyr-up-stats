@@ -1,6 +1,10 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.6.3', title: 'Bubbles measured in the game itself', groups: [['Better', [
+    'Helio\'s bubbles are drawn at the size they have in the game: a quick pop at the start, then up to 13.3 m after 15 seconds, or 18 m with Repulsor Magnification. 0.6.2 drew them about 2 m too big.',
+    'Bubbles on the map pulse once a second, like the real ones.',
+  ]]] },
   { version: '0.6.2', title: 'Bubbles at their real size, and talents that were missing', groups: [['Better', [
     'Helio\'s bubbles grow on the map at the pace they were measured at in replays, and the count of bubbles with an enemy in their way uses the same size.',
     'Arbalest: each siege shot shows its bonus, which grows with every hit if you have Siege Amplification.',
