@@ -417,6 +417,6 @@ export function castsHeld(held, max, cost) {
   const now = Math.floor(held * max / cost + 1e-6), most = Math.floor(max / cost + 1e-6);
   return { now, most, step: cost / max, paid: Math.min(1, now * cost / max) };
 }
-// How far a Repulsor bubble reaches at some age, in cm. No source gives it; it is measured from where enemies are missing
-// around 600 bubbles: about a metre a second until it is 15 s old. casting.py uses the same numbers.
-export const bubbleRadius = (age, scale = 1) => 105 * scale * Math.max(0, Math.min(age, 15) - 0.5);
+// How far a Repulsor bubble reaches at some age, in cm, measured in the game's sandbox: a fifth of its size within a
+// second, then steadily up to 13.3 m at 15 s, where it stays. casting.py uses the same size.
+export const bubbleRadius = (age, scale = 1) => 1330 * scale * (age < 1 ? 0.2 * Math.max(0, age) : 0.2 + 0.8 * (Math.min(age, 15) - 1) / 14);

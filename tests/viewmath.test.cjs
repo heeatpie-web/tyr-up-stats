@@ -149,8 +149,8 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   assert.deepEqual(bar(0.6, 150, 40), [2, 3, 0.267, 0.533]); assert.deepEqual(bar(1, 100, 50), [2, 2, 0.5, 1]); assert.deepEqual(bar(0.2, 100, 50), [0, 2, 0.5, 0]);
   assert.equal(bar(0.3, 100, 25)[0], 1); assert.equal(bar(0.3, 100, 12.5)[0], 2, 'half the cost, more casts');
   assert.deepEqual([castsHeld(null, 100, 50), castsHeld(.5, 100, 0)], [null, null]);
-  // A Repulsor bubble grows a metre a second for 15 s and then stays; its capstone makes it 35% bigger all along. In cm.
+  // A Repulsor bubble is a fifth of its size after a second, 13.3 m at 15 s and stays that big; its capstone makes it 35% bigger all along. In cm.
   const { bubbleRadius } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
-  assert.deepEqual([0, 5.5, 10.5, 15, 19].map(a => Math.round(bubbleRadius(a))), [0, 525, 1050, 1523, 1523]); assert.equal(Math.round(bubbleRadius(15, 1.35)), 2055);
+  assert.deepEqual([-1, 0, .5, 1, 8, 15, 19].map(a => Math.round(bubbleRadius(a))), [0, 0, 133, 266, 798, 1330, 1330]); assert.equal(Math.round(bubbleRadius(15, 1.35)), 1796);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

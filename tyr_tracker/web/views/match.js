@@ -551,7 +551,7 @@ export default async function match(id, navCtx) {
         const gr = g.createRadialGradient(x, y, r0 * .1, x, y, r0); gr.addColorStop(0, 'rgba(221,214,254,.10)'); gr.addColorStop(.75, 'rgba(150,132,250,.23)'); gr.addColorStop(1, 'rgba(124,98,240,.5)');
         g.globalAlpha = fade; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r0, 0, 7); g.fill(); g.globalAlpha = 1;
         ring(g, x, y, r0, '#b8acfd', 2.4, .95 * fade); ring(g, x, y, r0 + 3, c, 1.4, .8 * fade, [4, 3]);
-        ring(g, x, y, r0 * (.35 + .65 * ((age * .6) % 1)), '#ddd6fe', 1.3, .6 * (1 - ((age * .6) % 1)) * fade);
+        ring(g, x, y, r0 * (age % 1), '#ddd6fe', 1.3, .6 * (1 - age % 1) * fade);   // it pulses once a second
         if (age >= 12) { font(g, Math.max(9.5, Math.min(11, v.w / 88)), 700); g.textAlign = 'center'; const txt = `bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; g.strokeText(txt, x, y - r0 - 5); g.fillStyle = '#ddd6fe'; g.fillText(txt, x, y - r0 - 5); g.textAlign = 'left'; }
         mark({ px: x, py: y, ability: a });
       } else if (a.kind === 'smoke' && t <= (a.end ?? end)) {
@@ -1256,7 +1256,7 @@ export default async function match(id, navCtx) {
       a.owner ? `${a.likely ? 'Likely ' : ''}${a.owner.me ? 'yours' : `${a.owner.name} (${a.owner.tank})`}` : 'Whose isn\'t in the replay',
       durLine,
       a.keystoneNote,
-      a.kind === 'bubble' ? 'Where and when are exact; the size is measured from where enemies are pushed to (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'ramp' ? `Where it stands and which way it launches are exact; its size is an estimate` : a.kind === 'wall' ? 'Where it stands and which way it runs are exact; its size is measured from walls placed side by side' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
+      a.kind === 'bubble' ? 'Where and when are exact; the size was measured in the game\'s sandbox (the replay doesn\'t record it)' : a.kind === 'smoke' ? a.yaw == null ? 'The replay gives where it stands and how long it lasts, not which way it faces' : 'Where it stands, which way it faces and how long it lasts are exact; its length is an estimate' : a.kind === 'ramp' ? `Where it stands and which way it launches are exact; its size is an estimate` : a.kind === 'wall' ? 'Where it stands and which way it runs are exact; its size is measured from walls placed side by side' : a.kind === 'mortar' ? 'Where the bomb was first seen; its flight isn\'t in the replay' : a.kind === 'mines' ? 'Where it was dropped. When it went off isn\'t in the replay, so it shows for up to 90 s (estimated)' : null].filter(Boolean);
   };
   const describeHit = hit => {
     if (hit.tank) return { kind: 'tank', tank: hit.tank };

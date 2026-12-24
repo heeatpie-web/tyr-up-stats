@@ -24,11 +24,11 @@ BEFORE = 8       # a cast this long before a fight was for that fight
 SAT = 5          # seconds an ability must sit ready in a fight you never used it in to call it missed
 NEAR = 2         # a shot or hit this close to a fight's ends belongs to it
 # Helio's bubble only pushes, so what counts is who it moves. Neither its reach nor its size is published:
-# over 395 of one player's bubbles 90% landed within 194 m. Its size is measured from where enemies are
-# missing around 600 bubbles: it grows about 1.05 m a second until it is 15 s old, 35% more with its capstone. The same
-# numbers draw it (bubbleRadius in web/viewmath.js).
+# over 395 of one player's bubbles 90% landed within 194 m. Its size was measured in
+# the game's sandbox: a fifth of it within a second, all of it at 15 s, 35% more with its capstone. The same numbers draw
+# it (bubbleRadius in web/viewmath.js). It touches a tank about 2 m before the tank's middle, which is what a replay gives.
 REACH, CLOSE = 19_000, 3_000
-GROWS, GROWS_FROM, GROWS_TO = 105, 0.5, 15   # cm a second, seconds, seconds
+SIZE, FULL_S, HULL = 1330, 15, 200   # cm, seconds, cm
 MAGNIFICATION, BIGGER = "Talent027", 1.35
 HELD, HELD_S, HURT, READY_S = 600, 6, 150, 3   # an enemy within 6 m of one spot for 6 s doing 150 damage, with 3 s of a ready bubble
 
@@ -103,9 +103,9 @@ def bubbles(match, name, use, capstone=None):
         return None
     me = next(p for p in match["players"] if p["name"] == name)
     tracks, alive = review.Tracks([{**p, "track": p.get("track") or []} for p in match["players"]]), review._alive(match["deaths"])
-    speed = GROWS * (BIGGER if (capstone or "").endswith(MAGNIFICATION) else 1)
+    size = SIZE * (BIGGER if (capstone or "").endswith(MAGNIFICATION) else 1)
     # Who was where it would grow to when it was cast: later on the ones it pushed are outside it.
-    grown = lambda b: speed * (min(b["end"] - b["t"], GROWS_TO) - GROWS_FROM)
+    grown = lambda b: size * (0.2 + 0.8 * (max(1, min(b["end"] - b["t"], FULL_S)) - 1) / (FULL_S - 1)) + HULL
     foes = [p for p in match["players"] if p["team"] != me["team"]]
     every = [b for b in (match.get("telemetry") or {}).get("abilities") or () if b["kind"] == "bubble" and b.get("x") is not None]
     mine = [b for b in every if b.get("player") == name]

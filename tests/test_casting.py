@@ -109,6 +109,10 @@ class BubbleTest(unittest.TestCase):
         got = self.found(self.scene(bubbles=[(44, 10_500), (50, 0)], casts=[]))
         self.assertEqual((got["cast"], got["caught"]), (2, 1))
 
+    def test_a_bubble_touches_a_tank_before_it_reaches_its_middle(self):
+        caught = lambda x: self.found(self.scene(bubbles=[(44, x)]))["caught"]
+        self.assertEqual((caught(11_500), caught(11_560)), (1, 0))   # 15 m and 15.6 m from the enemy; full size is 13.3 m
+
     def test_the_bigger_bubble_capstone_reaches_35_percent_farther_out(self):
         m = self.scene(bubbles=[(44, 11_650)])  # 16.5 m from the enemy
         use = casting.of_player(m, "Me", "Slow")

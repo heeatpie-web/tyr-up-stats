@@ -810,7 +810,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
         g.fillStyle = gr; g.beginPath(); g.arc(cp[0], cp[1], R, Math.PI, TAU); g.ellipse(cp[0], cp[1], R, R * sinT, 0, 0, Math.PI); g.closePath(); g.fill();
         g.strokeStyle = 'rgba(184,172,253,.92)'; g.lineWidth = 1.8; g.stroke();
         g.strokeStyle = 'rgba(237,233,254,.55)'; g.lineWidth = 1; g.beginPath(); g.ellipse(cp[0], cp[1] - R * 0.45, R * 0.87, R * 0.87 * sinT, 0, Math.PI, TAU); g.stroke();   // a latitude line
-        for (let n = 0; n < 2; n++) { const ph = (age * 0.6 + n / 2) % 1; g.strokeStyle = `rgba(212,204,254,${(0.6 * (1 - ph)).toFixed(2)})`; g.lineWidth = 1.2; g.beginPath(); g.ellipse(cp[0], cp[1], R * (0.35 + 0.65 * ph), R * (0.35 + 0.65 * ph) * sinT, 0, 0, TAU); g.stroke(); }
+        { const ph = age % 1; g.strokeStyle = `rgba(212,204,254,${(0.6 * (1 - ph)).toFixed(2)})`; g.lineWidth = 1.2; g.beginPath(); g.ellipse(cp[0], cp[1], R * ph, R * ph * sinT, 0, 0, TAU); g.stroke(); }
         if (a.end != null && age >= 12) { g.font = '700 10px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'center'; const txt = `${a.owner ? (a.owner.me ? 'Your' : a.owner.name) + ' ' : ''}bubble ${Math.max(0, Math.ceil(a.end - t))}s`; g.lineWidth = 3; g.strokeStyle = 'rgba(6,24,38,.85)'; const ty = cp[1] + R * sinT + 12; g.strokeText(txt, cp[0], ty); g.fillStyle = '#ddd6fe'; g.fillText(txt, cp[0], ty); g.textAlign = 'left'; }
         g.restore(); mark({ px: cp[0], py: cp[1] - R * 0.4, ability: a });
       }
