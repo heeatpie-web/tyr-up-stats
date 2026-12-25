@@ -2,7 +2,7 @@
 shots, effective stats, gameplay cues, driving state, turret aim, the match clock and zone
 timers. Everything needs the fixes in decoder_fixes (abilities lookup, handle rows).
 
-How each stream was read (all checked on real replays, see AGENTS.md):
+How each stream was read (all checked on real replays):
 
 - Energy: TyrAttributeSetAbilityResource, property handle 3 (current; 2 is the same value as
   base), handle 1 is the maximum when it differs from GameData. A cast is a drop of at least

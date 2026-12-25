@@ -1,6 +1,6 @@
 """Spotting and assists from one replay's running totals and tag timelines.
 
-What the replay carries (checked on real replays, see AGENTS.md):
+What the replay carries (checked on real replays):
 - Per player, `Gameplay.Vision.Spotted` windows: when the enemy could see that tank. Never
   sent for the recorder's own tank.
 - Per player, running totals from the StatTags RPC: Damage, DamageTaken, Blocked, Destroyed
