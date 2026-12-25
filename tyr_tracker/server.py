@@ -610,7 +610,7 @@ def start_warming(server, db_path, saved=None):
             cached_get(server.answers, store, path, {}, saved)
         finally:
             store.close()
-    return cache.keep_warm(work)
+    return cache.keep_warm(work, busy=lambda: bool(server.answers.busy))
 
 
 def make_server(db_path, port=PORT, saved=None, token=None):

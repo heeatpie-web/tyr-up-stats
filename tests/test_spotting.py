@@ -262,37 +262,88 @@ class ExtendedTelemetry(unittest.TestCase):
         )
         extra = {"telemetry": {"cues": {
             "component_triggers": {"Ann": {"DriftSparker": 4}, "Bo": {"DriftSparker": 6}},
-            "ability_cues": [[10.0, "Ann", "ForcePush.Spawn"], [12.0, "Bo", "Stealth.Cast"], [12.1, "Bo", "Stealth.End"], [13.0, "Bo", "Wall.Cast"]],
-        }, "deployables": {"Bo": {"wall": 3}}}}
+        }}}
         s.db.execute("INSERT INTO match_extra (match_id, data) VALUES ('m1', ?)", (json.dumps(extra),))
         got = analytics.activations(s.db, "me1")
         self.assertEqual(got["matches"], 1)
-        walls = [a["total"] for a in got["abilities"] if a["key"] == "Wall"]
-        self.assertEqual(walls, [3], "the walls are counted, not their cue as well")
-        got["abilities"] = [a for a in got["abilities"] if a["key"] != "Wall"]
         ds, = got["components"]
         self.assertEqual((ds["total"], ds["ally_total"], ds["enemy_total"], ds["equipped"], ds["per_equipped"]), (10, 4, 6, 2, 5.0))
         self.assertEqual((got["passive_distinct"], got["passive_equipped"]), (1, 1))
-        # Multi-phase Stealth.End must not be double-counted alongside Stealth.Cast.
-        self.assertEqual([(a["key"], a["total"]) for a in got["abilities"]], [("ForcePush.Spawn", 1), ("Stealth.Cast", 1)])
 
-    def test_activations_prefers_uncapped_cue_log_for_abilities(self):
+    def test_ability_casts_come_from_energy_and_are_averaged_over_games_in_that_tank(self):
         import json
         from tyr_tracker import analytics, store
         s = store.Store(":memory:")
         self.addCleanup(s.db.close)
         s.db.execute("INSERT INTO replays (sha256, archive_path, imported_at) VALUES ('sha1', 'sha1.replay', '2026-12-18T12:00:00')")
-        s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, warnings) VALUES ('m1', 'sha1', '2026-12-18T12:00:00', 180, 'Scorch', 'complete', '[]')")
-        s.db.executemany("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)",
-                         [("m1", "me1", "Ann", 0, "Slow"), ("m1", "foe1", "Bo", 1, "Stealth")])
-        extra = {"telemetry": {
-            "cues": {"ability_cues": [[10.0, "Ann", "ForcePush.Spawn"]]},
-            "cue_log": {"players": ["Ann", "Bo"], "tags": ["CommanderAbilities.ForcePush.Spawn", "CommanderAbilities.Stealth.Cast"],
-                        "ev": [[10.0, 0, 0], [20.0, 0, 0], [30.0, 1, 1]]},
-        }}
-        s.db.execute("INSERT INTO match_extra (match_id, data) VALUES ('m1', ?)", (json.dumps(extra),))
-        got = analytics.activations(s.db, "me1")
-        self.assertEqual([(a["key"], a["total"]) for a in got["abilities"]], [("ForcePush.Spawn", 2), ("Stealth.Cast", 1)])
+        energy = lambda *casts: {"max": 100, "cost": 30, "pts": [], "casts": list(casts), "spent": 30 * len(casts)}
+        games = {
+            # Sonar.TargetPinged is on the tank that was found, Aiming is only lining the ability up: neither is a cast.
+            "m1": ([("me1", "Ann", 0, "Sonar"), ("foe1", "Bo", 1, "Sonar"), ("foe2", "Cy", 1, "Vtol")],
+                   {"energy": {"Ann": energy(20, 50, 80, 110), "Bo": energy(30, 60), "Cy": energy(90)},
+                    # Ikarus gets a cooldown as the match starts, before any cast.
+                    "player_events": {"Cy": {"abilities": 2}},
+                    "cue_log": {"players": ["Ann", "Cy"], "tags": ["CommanderAbilities.Sonar.TargetPinged", "CommanderAbilities.Aiming"], "ev": [[21, 1, 0], [22, 0, 1]]}}),
+            "m2": ([("me1", "Ann", 0, "Slow"), ("foe1", "Bo", 1, "Vtol"), ("foe2", "Cy", 1, "Slow")],
+                   {"energy": {"Ann": energy(), "Bo": energy(40, 70)}}),   # nothing known about Cy: not a game with 0 casts
+        }
+        for mid, (players, telemetry) in games.items():
+            s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, warnings) VALUES (?, 'sha1', '2026-12-18T12:00:00', 180, 'Scorch', 'complete', '[]')", (mid,))
+            s.db.executemany("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)", [(mid, *p) for p in players])
+            s.db.execute("INSERT INTO match_extra (match_id, data) VALUES (?, ?)", (mid, json.dumps({"telemetry": telemetry})))
+        got = {a["key"]: a for a in analytics.activations(s.db, "me1")["abilities"]}
+        self.assertEqual({k: (a["name"], a["total"], a["games"], a["per_game"]) for k, a in got.items()},
+                         {"Sonar": ("Atlas: Sonar", 6, 2, 3.0), "Vtol": ("Ikarus: VTOL", 3, 2, 1.5), "Slow": ("Helio: Repulsor", 0, 1, 0.0)})
+        self.assertEqual((got["Sonar"]["ally_per_game"], got["Sonar"]["enemy_per_game"], got["Vtol"]["ally_per_game"]), (4.0, 2.0, None))
+
+    def test_ability_high_end_and_your_own_average(self):
+        import json
+        from tyr_tracker import analytics, store
+        s = store.Store(":memory:")
+        self.addCleanup(s.db.close)
+        s.db.execute("INSERT INTO replays (sha256, archive_path, imported_at) VALUES ('sha1', 'sha1.replay', '2026-12-18T12:00:00')")
+        def play(mid, casts):   # you in Helio with one cast, somebody else in Atlas
+            s.db.execute("INSERT INTO matches (match_id, replay_sha256, started_at, duration_s, map, status, warnings) VALUES (?, 'sha1', '2026-12-18T12:00:00', 180, 'Scorch', 'complete', '[]')", (mid,))
+            s.db.executemany("INSERT INTO match_players (match_id, steam_id, name, team, tank) VALUES (?,?,?,?,?)", [(mid, "me1", "Ann", 0, "Slow"), (mid, "foe1", "Bo", 1, "Sonar")])
+            energy = {n: {"max": 100, "cost": 30, "pts": [], "casts": list(range(c)), "spent": 0} for n, c in (("Ann", 1), ("Bo", casts))}
+            s.db.execute("INSERT INTO match_extra (match_id, data) VALUES (?, ?)", (mid, json.dumps({"telemetry": {"energy": energy}})))
+        for i in range(9):
+            play(f"m{i}", i)
+        read = lambda: {a["key"]: a for a in analytics.activations(s.db, "me1")["abilities"]}
+        self.assertIsNone(read()["Sonar"]["high"], "nine games are too few for a high end")
+        play("m9", 40)
+        got = read()
+        self.assertEqual((got["Sonar"]["high"], got["Sonar"]["most"]), (8, 40), "one odd game must not be the high end")
+        self.assertEqual((got["Slow"]["you_per_game"], got["Slow"]["you_games"], got["Sonar"]["you_per_game"], got["Sonar"]["you_games"]), (1.0, 10, None, 0))
+
+    def test_warming_stops_when_the_data_changes_and_gives_way_to_a_page(self):
+        import threading
+        from tyr_tracker import cache
+        done, asked, state = threading.Event(), [], {"version": 1, "busy": 3}
+        def work(path):
+            if path is None:
+                return state["version"]
+            asked.append((state["version"], path))
+            if len(asked) == 2:
+                state["version"] = 2   # a match was imported meanwhile
+            if asked.count((2, cache.WARM[-1])):
+                done.set()
+        def busy():
+            state["busy"] -= 1
+            return state["busy"] >= 0
+        cache.keep_warm(work, every=0.01, busy=busy)
+        self.assertTrue(done.wait(5))
+        self.assertEqual([p for v, p in asked if v == 1], list(cache.WARM[:2]), "answers for old data are not worked out")
+        self.assertEqual([p for v, p in asked if v == 2], list(cache.WARM))
+        self.assertLess(state["busy"], 0)
+
+    def test_reactions_use_the_cast_itself_not_the_later_cooldown(self):
+        from tyr_tracker import insights
+        # Hit at 20 s, cast at 21 s; the cooldown only starts at 40 s, when the ability ends.
+        rows = [(t, 0, 0, 100, 0, 200 if t >= 20 else 0, 0, 0, int(t == 40), None, None, None) for t in range(0, 62, 2)]
+        self.assertEqual(insights.player_metrics(rows)["react_share"], (0, 1))
+        self.assertEqual(insights.player_metrics(rows, casts=[21.0])["react_share"], (1, 1))
+        self.assertIsNone(insights.player_metrics(rows, casts=[])["react_share"])
 
     def test_compositions_class_edge_and_lineups(self):
         from tyr_tracker import analytics, store

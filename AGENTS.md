@@ -134,6 +134,21 @@ there. The related Wildgate app is wing `wildgate-stat-tracker`.
 - Run `python -m unittest`, every `tests/*.test.cjs`, `node tests/notices.cjs` and `node tests/e2e.cjs` before committing. HUD reading (`electron/hudreader.cjs`) matches the game's own icons in five measured HUD boxes; never commit real game screenshots as test data. After a Tyr patch, also import a
   fresh replay and compare it with the in-game scoreboard.
 
+## Before every release
+
+Other people install this from the public page, on PCs that look nothing like this one. Do every step for every version, on the final code. If one fails, fix it and start again. In the report, name any step that was skipped or could not be checked; never call it checked.
+
+1. **Tests.** All of the ones above, and `E2E_FRESH=1 node tests/e2e.cjs`: a new user with no replays, builds or player set. Read the exit code, not only the `ok` lines. A test that fails once and passes the next time has a cause; find it.
+2. **Not only this user's data.** For what changed, check: no replays at all, one match, a few hundred, and a long list of new replays still being read (pages must open meanwhile); a player with no saved builds; a match without a result, without a recorder or from an older extractor version; a tank or map the app doesn't know. Missing values show as "–", never as 0, `null` or `NaN`.
+3. **Not only this PC.** Nothing may need Python, Git, this folder, drive `N:`, a certain Windows user name or an English Windows. Paths can hold spaces and letters such as é; Tyr can be on another drive. Look at changed pages in a small window (1100 x 700) as well as a large one. The 3D view and clip export need a plain message where the graphics card can't do them. Everything but updates and community numbers works offline.
+4. **Updating keeps everything.** Start the new code on a copy of a database from the version before: same matches, builds and settings, and no long re-read unless the changelog says so.
+5. **Clips.** If the map, export, sound or pictures changed: export one, play the file from start to end, and check the length, size, sound, names setting and the Stoke Games credit.
+6. **Nothing private.** Read the whole staged diff. No names or IDs of players, user names, email addresses, absolute paths, tokens, replays, databases or screenshots.
+7. **Words.** The changelog entry says what a player will notice, in plain words, and admits what was wrong before. The three version numbers match (`package.json`, `package-lock.json` twice, `tyr_tracker/__init__.py`).
+8. **Ask the user**, unless they already told you to publish this version. Then push `main`, wait for CI to pass, and only then push the tag.
+9. **The published file, not the local one.** Download `latest.yml` and the installer from the public release, compare the SHA-512, back up `data/tyr.db`, install, and check the version, the number of matches and the changed pages. Then run `node tests/packaged.cjs "<path of the installed exe>"`: a new user and a copy of the real data, without Python or Git. That is what everybody else gets.
+10. **If it is broken for others**, tell the user at once and offer a fixed version with a higher number. Never replace the files of a version that is already out.
+
 ## Personal feedback
 
 When the user asks for feedback on their matches: run `python -m tyr_tracker coach` (it only reads), give the lines to small agents in slices, and have them

@@ -249,6 +249,7 @@ function spottingCard(x) {
 // Separate category: how often components & abilities activate across both teams.
 function activationsCard(a) {
   if (!a || (!a.components?.length && !a.abilities?.length)) return null;
+  const perGame = v => v == null ? '–' : v.toFixed(1);
   const topLabel = list => list?.length ? list.map(([t, n]) => `${t} (${num(n)})`).join(', ') : '–';
   return card({ eyebrow: 'Separate · both teams', title: 'Component & ability activations', cls: 'span-2',
     summary: `Across ${plural(a.matches, 'match', 'matches')} with replay cue data. Tracked separately from clean scoreboard stats, comparing your team and the enemy team.` },
@@ -265,23 +266,23 @@ function activationsCard(a) {
     ], a.components, 'Component activations', { open: true }),
   ] : null,
   a.abilities?.length ? [
-    el('div', { class: 'sub-head', style: 'margin-top:14px' }, el('h3', {}, 'Abilities (one count per cast)')),
-    hbars(a.abilities.slice(0, 10).map(x => ({
-      label: x.name, value: x.total,
-      text: `${num(x.total)} (${x.per_match}/match)`,
-      cls: x.ally_total >= x.enemy_total ? 'ally' : 'enemy',
-      tip: [x.name, `Total ${num(x.total)} across ${plural(x.matches, 'match', 'matches')}`, `Your team: ${num(x.ally_total)} · Enemy team: ${num(x.enemy_total)}`, `Most used on: ${topLabel(x.top_tanks)}`],
+    el('div', { class: 'sub-head', style: 'margin-top:14px' }, el('h3', {}, 'Ability casts per match, for each player in that tank')),
+    hbars(a.abilities.map(x => ({
+      label: x.name, value: x.per_game, text: `${x.per_game.toFixed(1)} a match (${games(x.games)})`, cls: 'ally',
+      tip: [x.name, `${plural(x.total, 'cast')} in ${games(x.games)}`, `Your team: ${perGame(x.ally_per_game)} · Enemy team: ${perGame(x.enemy_per_game)}`, `Most in one match: ${num(x.most)}`],
     }))),
     tableView([
       { head: 'Ability', cell: x => x.name },
-      { head: 'Total', num: true, cell: x => num(x.total) },
-      { head: 'Your team', num: true, cell: x => num(x.ally_total) },
-      { head: 'Enemy team', num: true, cell: x => num(x.enemy_total) },
-      { head: 'Per match', num: true, cell: x => x.per_match.toFixed(1) },
-      { head: 'Most used on', cell: x => topLabel(x.top_tanks) },
+      { head: 'Per match', num: true, cell: x => perGame(x.per_game) },
+      { head: 'Your team', num: true, cell: x => perGame(x.ally_per_game) },
+      { head: 'Enemy team', num: true, cell: x => perGame(x.enemy_per_game) },
+      { head: 'Most in one match', num: true, cell: x => num(x.most) },
+      { head: 'Casts', num: true, cell: x => num(x.total) },
+      { head: 'Games', num: true, cell: x => num(x.games) },
     ], a.abilities, 'Every ability as a table'),
+    note('A cast is counted when a player\'s energy drops by what the ability costs. Everyone\'s games count, also those of players who were destroyed early.'),
   ] : null,
-  note(`${a.passive_distinct ? `${a.passive_distinct} other equipped components (${num(a.passive_equipped)} loadouts) do not emit activation cues in replays — they apply passive stat changes and aren't shown as zero. ` : ''}Counts cover both teams directly from the replay's gameplay cues.`));
+  note(`${a.passive_distinct ? `${a.passive_distinct} other equipped components (${num(a.passive_equipped)} loadouts) do not emit activation cues in replays — they apply passive stat changes and aren't shown as zero. ` : ''}Component counts cover both teams, from the replay's gameplay cues.`));
 }
 
 // Team composition: how Light, Medium and Heavy tank counts affect the result.

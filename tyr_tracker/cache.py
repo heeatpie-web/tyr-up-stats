@@ -112,11 +112,23 @@ def query_key(path, query):
     return (path, tuple(sorted((k, tuple(v)) for k, v in query.items())))
 
 
-def keep_warm(work, every=3.0, calm=2):
+def keep_warm(work, every=3.0, calm=2, busy=lambda: False):
     """Work out the answers in WARM in the background whenever the data has changed and
     then stayed the same for `calm` checks in a row (an import in progress would otherwise
     keep this busy). `work(path)` asks for one answer; it should also see `signature` as
-    changed, so use the same key as a real request. Returns the thread."""
+    changed, so use the same key as a real request. It gives way while `busy()` (somebody is
+    waiting for a page), and stops once the data changes: with many replays to read, answers for
+    data that is already old would only slow the pages down. Returns the thread."""
+    def fill(now):
+        """True when every answer was worked out for the data `now`."""
+        for path in WARM:
+            while busy():
+                time.sleep(min(every, 0.25))
+            if work(None) != now:
+                return False
+            work(path)
+        return True
+
     def loop():
         done = same = None
         seen = 0
@@ -126,9 +138,10 @@ def keep_warm(work, every=3.0, calm=2):
                 seen = seen + 1 if now == same else 1
                 same = now
                 if now != done and seen >= calm:
-                    for path in WARM:
-                        work(path)
-                    done = now
+                    if fill(now):
+                        done = now
+                    else:
+                        seen = 0
             except Exception as error:  # a failed warm-up is only a slower first visit
                 print(f"warm-up: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             time.sleep(every)

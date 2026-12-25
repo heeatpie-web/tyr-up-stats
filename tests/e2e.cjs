@@ -11,6 +11,8 @@ const ROOT = path.join(__dirname, '..'), packaged = process.argv[2];
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tyr-e2e-')), data = path.join(home, 'data'), shots = process.env.E2E_SHOTS;
 const python = code => execFileSync('python', ['-c', code], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } }).trim();
 
+let app;
+
 async function main() {
   fs.mkdirSync(data);
   if (!process.env.E2E_FRESH && fs.existsSync(path.join(ROOT, 'data/tyr.db'))) python(`import sqlite3; sqlite3.connect('data/tyr.db').backup(sqlite3.connect(r'${path.join(data, 'tyr.db')}'))`);
@@ -18,8 +20,10 @@ async function main() {
   fs.writeFileSync(path.join(home, 'desktop.json'), JSON.stringify({ dataDir: data, autoUpdate: false, trayNoticeShown: true }));
   const codes = python("from tyr_tracker import builds, gamedata as g; t=g.catalog()['trees']['Slow']['nodes']; print(builds.make_code('Slow','E2E build',['VulnBreaker','CoreAmp'],['Standard','HighExplosive'],{t[0]['talent']:1}))");
 
-  const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT, env: { ...process.env, TYR_UP_STATS_OFFLINE: '1' } });
-  let app = await launch(), page = await app.firstWindow();
+  // An empty Tyr folder: with the real one, a "new user" got this PC's matches, and imports slowed every page.
+  const tyr = path.join(home, 'local'); fs.mkdirSync(path.join(tyr, 'Tyr', 'Saved', 'Demos'), { recursive: true }); fs.mkdirSync(path.join(tyr, 'Tyr', 'Saved', 'Logs'));
+  const launch = () => _electron.launch({ executablePath: packaged, args: [...(packaged ? [] : [ROOT]), `--user-data-dir=${home}`], cwd: ROOT, env: { ...process.env, TYR_UP_STATS_OFFLINE: '1', LOCALAPPDATA: tyr } });
+  app = await launch(); let page = await app.firstWindow();
   const problems = [], step = text => console.log('ok', text);
   const watch = () => { page.on('pageerror', e => { problems.push(e.message); console.error('page error:', e.message); }); page.on('console', m => { if (m.type() === 'error') { problems.push(m.text()); console.error('console error:', m.text()); } }); page.on('dialog', d => d.accept()); };
   watch();
@@ -239,4 +243,4 @@ async function main() {
   assert.deepEqual(problems, []);
   step('no errors in the page');
 }
-main().then(() => { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }, error => { console.error(error); console.error('left for inspection:', home); process.exitCode = 1; });
+main().then(() => { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }, async error => { console.error(error); await Promise.race([app?.close().catch(() => {}), new Promise(done => setTimeout(done, 5000))]); console.error('left for inspection:', home); process.exit(1); });

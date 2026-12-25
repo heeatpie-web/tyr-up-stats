@@ -696,30 +696,16 @@ def local_meta(db, version=""):
             "matches": count["n"] or 0, "scored_matches": count["full"] or 0, "min_games": MIN_META, "tanks": rows}
 
 
-# Primary ability cues: one cue per cast so multi-phase abilities (AnimStart/Launch/AnimEnd) aren't triple-counted.
-PRIMARY_ABILITY_CUES = {
-    "ForcePush.Spawn": "Repulsor bubble",
-    "BurnDrone.Launch": "Burn mortar",
-    "Drone.Launch": "Scout drone",
-    "Stealth.Cast": "Stealth cloak",
-    "VTOL.Thrust": "VTOL thrust",
-    "HealingShot.Active": "Healing shot",
-    "SiegeMode.ShellBoost": "Siege boost",
-    "Missile.Duration": "Missile",
-    "Aiming": "Precision aiming",
-    "Bush": "Deployed bush",
-    "SmokeWall.Burst": "Smoke wall",
-    "Sonar.TargetPinged": "Sonar ping",
-    "Ram": "Ram charge",
-    "Ramp": "Launch ramp",
-    "Wall": "Rook wall",
-}
+HIGH_END_GAMES = 10   # games in a tank before its high end (top 10%) of ability casts is shown
 
 
 def activations(db, me=None):
     """Separate cross-match summary of how often components and abilities activated across both teams.
     Only components that emit gameplay cues in replays report activation counts; passive components
-    are counted under passive_equipped so nothing is misrepresented as zero."""
+    are counted under passive_equipped so nothing is misrepresented as zero.
+    Ability casts are the drops in a player's energy (replay_state.find_casts), averaged over the games in that
+    tank where energy is known. Not from cues: several tanks have none for a cast, and Sonar.TargetPinged is on the
+    tank that was found. Not from cooldowns: Ikarus and Kestrel get one as the match starts."""
     rows = db.execute(
         f"SELECT m.match_id, e.data FROM matches m JOIN match_extra e USING (match_id) WHERE {REAL_MATCH}"
     ).fetchall()
@@ -729,10 +715,10 @@ def activations(db, me=None):
     players_by_match = {}
     for r in db.execute("SELECT match_id, name, team, tank, steam_id FROM match_players"):
         players_by_match.setdefault(r["match_id"], {})[r["name"]] = (
-            r["team"], tanks.display_name(r["tank"]) or r["tank"] or "Unknown", r["steam_id"])
+            r["team"], tanks.display_name(r["tank"]) or r["tank"] or "Unknown", r["steam_id"], r["tank"])
 
     comp_stats = {}   # key -> dict
-    ab_stats = {}     # key -> dict
+    ab_stats = {}     # tank -> casts in each game, by side
     matches_seen = 0
 
     def ensure(table, key, label_text):
@@ -745,19 +731,19 @@ def activations(db, me=None):
         mid = row["match_id"]
         tel = (json.loads(row["data"]).get("telemetry") or {})
         cues = tel.get("cues") or {}
-        cue_log = tel.get("cue_log") or {}
-        deploy = tel.get("deployables") or {}
-        if not cues and not cue_log and not deploy:
+        cue_log = tel.get("cue_log")
+        energy = tel.get("energy") or {}
+        if not cues and not cue_log and not energy:
             continue
         matches_seen += 1
         pmap = players_by_match.get(mid, {})
-        my_team = next((team for team, _, sid in pmap.values() if me and sid == me), None)
+        my_team = next((team for team, _, sid, _ in pmap.values() if me and sid == me), None)
 
         def bump(table, key, label_text, who, count=1):
             entry = ensure(table, key, label_text)
             entry["total"] += count
             entry["matches"].add(mid)
-            team, tname, _ = pmap.get(who, (None, "Unknown", None))
+            team, tname, *_ = pmap.get(who, (None, "Unknown"))
             if my_team is not None and team is not None:
                 entry["ally_total" if team == my_team else "enemy_total"] += count
             entry["tanks"][tname] = entry["tanks"].get(tname, 0) + count
@@ -768,33 +754,13 @@ def activations(db, me=None):
                     cname = gamedata.part_name(None, "component", comp) or comp
                     bump(comp_stats, comp, cname, who, int(count))
 
-        smoke_cue_seen = False
-        # Prefer cue_log: it isn't capped at 200 entries and includes owner-only cues.
-        cl_players, cl_tags, cl_ev = cue_log.get("players") or (), cue_log.get("tags") or (), cue_log.get("ev") or ()
-        if cl_ev and cl_players and cl_tags:
-            for item in cl_ev:
-                if len(item) >= 3 and 0 <= item[1] < len(cl_players) and 0 <= item[2] < len(cl_tags):
-                    raw_tag = cl_tags[item[2]]
-                    key = raw_tag[len("CommanderAbilities."):] if raw_tag.startswith("CommanderAbilities.") else raw_tag
-                    if key in PRIMARY_ABILITY_CUES:
-                        if key == "SmokeWall.Burst":
-                            smoke_cue_seen = True
-                        bump(ab_stats, key, PRIMARY_ABILITY_CUES[key], cl_players[item[1]], 1)
-        else:
-            for item in (cues.get("ability_cues") or ()):
-                if len(item) >= 3 and item[2] in PRIMARY_ABILITY_CUES:
-                    if item[2] == "SmokeWall.Burst":
-                        smoke_cue_seen = True
-                    bump(ab_stats, item[2], PRIMARY_ABILITY_CUES[item[2]], item[1], 1)
-
-        if not smoke_cue_seen:
-            for who, dmap in deploy.items():
-                if dmap.get("smoke"):
-                    bump(ab_stats, "SmokeWall.Burst", PRIMARY_ABILITY_CUES["SmokeWall.Burst"], who, int(dmap["smoke"]))
-        for who, dmap in deploy.items():   # ramps have no cue and walls only a short-range one, so the things themselves are counted
-            for key in ("Ramp", "Wall"):
-                if dmap.get(key.lower()):
-                    bump(ab_stats, key, PRIMARY_ABILITY_CUES[key], who, int(dmap[key.lower()]))
+        for who, (team, tname, sid, code) in pmap.items():
+            if not code or not energy.get(who):
+                continue
+            a = ab_stats.setdefault(code, {"tank": tname, "ally": [], "enemy": [], "unknown": [], "you": []})
+            if me and sid == me:   # also one of your team's
+                a["you"].append(len(energy[who]["casts"]))
+            a["unknown" if my_team is None or team is None else "ally" if team == my_team else "enemy"].append(len(energy[who]["casts"]))
 
     equipped = {r["part"]: r["c"] for r in db.execute(
         f"SELECT bp.part, COUNT(*) AS c FROM build_parts bp JOIN matches m USING (match_id)"
@@ -817,10 +783,20 @@ def activations(db, me=None):
             })
         return sorted(out, key=lambda x: (-x["total"], x["name"]))
 
+    def ability(item):
+        code, a = item
+        label = (gamedata.catalog()["tanks"].get(code) or {}).get("ability")
+        mean = lambda games: round(sum(games) / len(games), 1) if games else None
+        every = sorted(a["ally"] + a["enemy"] + a["unknown"])
+        # The high end: at least a tenth of the games reached this many. Too few games have no high end.
+        high = every[math.ceil(0.9 * len(every)) - 1] if len(every) >= HIGH_END_GAMES else None
+        return {"key": code, "name": f"{a['tank']}: {label}" if label else a["tank"], "total": sum(every), "games": len(every), "per_game": mean(every),
+                "high": high, "most": every[-1], "you_per_game": mean(a["you"]), "you_games": len(a["you"]), "ally_per_game": mean(a["ally"]), "ally_games": len(a["ally"]), "enemy_per_game": mean(a["enemy"]), "enemy_games": len(a["enemy"])}
+
     return {
         "matches": matches_seen,
         "components": finish(comp_stats, is_comp=True),
-        "abilities": finish(ab_stats, is_comp=False),
+        "abilities": sorted(map(ability, ab_stats.items()), key=lambda x: (-x["per_game"], x["name"])),
         "passive_equipped": sum(passive_parts.values()),
         "passive_distinct": len(passive_parts),
     }

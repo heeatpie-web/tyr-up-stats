@@ -351,14 +351,14 @@ export default async function match(id, navCtx) {
   // What a tank's ability is doing at t, for the team list: a window from the cues, else a cast just now.
   // What a cast costs right now: Atlas's Second Sense halves it while Atlas is spotted.
   const costAt = (p, t) => p.en?.cost ? p.en.cost * (p.keystone === 'Second Sense' && p.line && inWindow(p.line.spotted, t) ? .5 : 1) : 0;
-  const castTimes = p => { const all = [...(p.en?.casts ?? []), ...(p.line?.abilities ?? []), ...(p.wins ?? []).map(w => w.t0)].sort((a, b) => a - b); return all.filter((t, i) => !i || t - all[i - 1] > 1.2); };
+  const castTimes = p => { const all = [...castsOf(p), ...(p.wins ?? []).map(w => w.t0)].sort((a, b) => a - b); return all.filter((t, i) => !i || t - all[i - 1] > 1.2); };
   const abilityNow = (p, t) => {
     const w = windowAt(p.wins, t);
     if (w) {
       const fx = ABILITY_FX[w.kind], left = w.t1 - t, long = w.t1 - w.t0 > 3.5;
       return { kind: w.kind, color: fx.color, text: long ? `${fx.short} ${w.exact || w.kind === 'bubble' || w.kind === 'smoke' ? '' : '~'}${Math.max(1, Math.ceil(left))}s` : fx.short, title: `${fx.label}${long ? `, ${w.exact ? '' : 'about '}${Math.max(1, Math.ceil(left))} s left${w.exact ? '' : ' (estimated)'}` : ''}` };
     }
-    const cast = [...(p.en?.casts ?? []), ...(p.line?.abilities ?? [])].some(c => c <= t && t - c < 2.5);
+    const cast = castsOf(p).some(c => c <= t && t - c < 2.5);
     return cast ? { kind: 'cast', color: '#93c5fd', text: p.ability ?? 'Ability', title: `${p.ability ?? 'Ability'} used just now` } : null;
   };
 
@@ -954,7 +954,7 @@ export default async function match(id, navCtx) {
       g.globalAlpha = here.age > 1.5 ? .45 : cloak ? (t <= cloak.t1 ? .42 : .8) : 1;
       // An amber eye above a tank the other team can see right now (nothing pulses, so a paused frame stays still).
       if (inWindow(p.line?.spotted, t)) drawEye(g, x, y - size - 9, 7, SPOT);
-      for (const at of p.line?.abilities ?? []) if (at <= t && t - at < 1.8) ring(g, x, y, size + 5 + (t - at) * 8, '#bfdbfe', 2, (1 - (t - at) / 1.8) * .8);
+      for (const at of castsOf(p)) if (at <= t && t - at < 1.8) ring(g, x, y, size + 5 + (t - at) * 8, '#bfdbfe', 2, (1 - (t - at) / 1.8) * .8);
       if (view.abilities) for (const w of p.wins ?? []) {
         if (t < w.t0 || t > w.t1 + .3 || w.kind === 'bubble' || w.kind === 'smoke') continue;
         const fx = ABILITY_FX[w.kind], age = t - w.t0, left = clamp((w.t1 + .3 - t) / .4, 0, 1);
@@ -1988,7 +1988,7 @@ export default async function match(id, navCtx) {
         ...abilities.filter(a => PLACED[a.kind] && a.x != null).flatMap(a => heard(PLACED[a.kind][0], a.owner?.name, a.x, a.y, a.t, PLACED[a.kind][1])),
         ...abilities.filter(a => a.kind === 'bush' && a.end != null).flatMap(a => heard('burn', a.owner?.name, a.x, a.y, a.end, .4)),
         ...[...cueEvents].flatMap(([who, list]) => list.filter(([, tag]) => CUES[tag]).flatMap(([t, tag]) => byTank(CUES[tag][0], PB.get(who), t, CUES[tag][1]))),
-        ...P.filter(p => p.code === 'Seeker').flatMap(p => (p.en?.casts ?? p.line?.abilities ?? []).flatMap(t => byTank('missile', p, t, .4, .2))),   // the snitch has no cue of its own, only the cast
+        ...P.filter(p => p.code === 'Seeker').flatMap(p => castsOf(p).flatMap(t => byTank('missile', p, t, .4, .2))),   // the snitch has no cue of its own, only the cast
         ...critList.filter(c => c.kind === 'fire').flatMap(c => byTank('burn', c.p, c.t, .6)),
         ...zoneUses.flatMap(u => heard(u.kind === 'heal' ? 'heal' : 'capture', null, u.x, u.y, u.t, .5)),
       ].filter(e => e.t >= from && e.t <= to && e.gain > .03);
@@ -2432,11 +2432,11 @@ function telemetryCard(tel, allPlayers, me, end) {
       { head: 'Spotted', num: true, cell: p => { const e = events[p.name]; return !e ? '–' : `${clock(e.spotted_s)}${e.alive_s ? ` (${pct(e.spotted_s / e.alive_s)})` : ''}`; } },
       { head: '1st spot', num: true, cell: p => events[p.name]?.first_spotted_s != null ? clock(events[p.name].first_spotted_s) : '–' },
       { head: 'Shots', num: true, cell: p => cueFires.has(p.name) ? num(cueFires.get(p.name)) : events[p.name] ? num(events[p.name].reloads) : '–' },
-      { head: 'Ability', num: true, cell: p => events[p.name] ? num(events[p.name].abilities) : '–' },
+      { head: 'Ability', num: true, cell: p => tel.energy?.[p.name] ? num(tel.energy[p.name].casts.length) : '–' },
       { head: 'Placed / triggers', cell: p => utilText(p.name) },
       { head: 'Modules', cell: p => events[p.name] ? mods(events[p.name]) : '–' },
     ], rows, { mark: p => p.me, dense: true }) : null,
-    note('Ping comes from the replay\'s compressed ping (4 ms steps). Shots count exact firing cues (Vehicle.Fire, including yours) when available, otherwise reloads started. Spotting, ability uses and module breaks come from replicated tag changes; the game doesn\'t send your own the same way. Placed / triggers counts deployed abilities (an Ark bush use plants several) and component cue triggers.'));
+    note('Ping comes from the replay\'s compressed ping (4 ms steps). Shots count exact firing cues (Vehicle.Fire, including yours) when available, otherwise reloads started. Ability uses are the times a tank\'s energy paid for one. Spotting and module breaks come from replicated tag changes; the game doesn\'t send your own the same way. Placed / triggers counts deployed abilities (an Ark bush use plants several) and component cue triggers.'));
 }
 
 // Your build in this match, as the replay shows it.
@@ -2941,6 +2941,10 @@ function abilityImpactCard(ab, me) {
     note('Arbalest Siege shots and Terrapin Armored Shell active-to-cooldown durations come directly from replay cues and tags. Fortis mine hits are estimated by matching unmatched enemy damage within 12 m of an armed mine (replays do not log a separate detonation event).'));
 }
 
+// When a player used their ability: the moments their energy paid for it. Cooldowns only where energy is unknown: some tanks'
+// start when the ability ends, and Ikarus and Kestrel get one as the match starts.
+const castsOf = p => p.en?.casts ?? p.line?.abilities ?? [];
+
 // Component triggers that land at the same moment (one cast can fire several) become one row.
 function groupComponents(events) {
   const out = [];
@@ -2955,12 +2959,6 @@ function groupComponents(events) {
 // Separate per-match category: abilities & components activated across both teams.
 function matchActivationsCard(P, tel, me, jump) {
   const cues = tel?.cues ?? {}, compTrig = cues.component_triggers ?? {};
-  const AB_NAMES = {
-    'ForcePush.Spawn': 'Repulsor bubble', 'BurnDrone.Launch': 'Burn mortar', 'Drone.Launch': 'Scout drone',
-    'Stealth.Cast': 'Stealth cloak', 'VTOL.Thrust': 'VTOL thrust', 'HealingShot.Active': 'Healing shot',
-    'SiegeMode.ShellBoost': 'Siege boost', 'Missile.Duration': 'Missile', 'Aiming': 'Precision aiming',
-    'Bush': 'Deployed bush', 'SmokeWall.Burst': 'Smoke wall', 'Sonar.TargetPinged': 'Sonar ping', 'Ram': 'Ram charge',
-  };
   const byName = new Map(P.map(p => [p.name, p]));
   const rows = new Map(P.map(p => [p.name, { p, abilities: 0, comps: 0, compList: [] }]));
   const compCounts = new Map(), abCounts = new Map();
@@ -2980,12 +2978,11 @@ function matchActivationsCard(P, tel, me, jump) {
       for (let i = 0; i < v; i++) bump(compCounts, k, side);
     }
   }
-  for (const item of cues.ability_cues ?? []) {
-    const name = AB_NAMES[item[2]]; if (!name) continue;
-    const who = item[1], p = byName.get(who), row = rows.get(who);
-    if (row) row.abilities++;
-    if (p?.side === 'enemy') enemyAb++; else allyAb++;
-    bump(abCounts, name, p?.side);
+  for (const p of P) {
+    const row = rows.get(p.name); row.abilities = p.en ? p.en.casts.length : null;
+    if (!row.abilities) continue;
+    if (p.side === 'enemy') enemyAb += row.abilities; else allyAb += row.abilities;
+    for (let i = 0; i < row.abilities; i++) bump(abCounts, `${p.tank}: ${p.ability ?? 'Ability'}`, p.me ? 'me' : p.side);
   }
   if (!allyAb && !enemyAb && !allyComp && !enemyComp && !meComp && !groups.length) return null;
   const activeRows = [...rows.values()].filter(x => x.abilities || x.comps)
@@ -3003,7 +3000,7 @@ function matchActivationsCard(P, tel, me, jump) {
     { head: 'Player', cell: x => el('span', {}, x.p.me ? YOU : x.p.name, el('small', { class: 'few' }, ` ${x.p.tank}`)) },
     { head: 'Team', cell: x => x.p.side === 'enemy' ? 'Enemy' : 'Yours' },
     { head: 'Component source', cell: x => x.p.me ? 'Exact (your tank\'s effects)' : 'Cue or tag only' },
-    { head: 'Ability casts', num: true, cell: x => num(x.abilities) },
+    { head: 'Ability casts', num: true, cell: x => x.abilities == null ? '–' : num(x.abilities) },
     { head: 'Component triggers', num: true, cell: x => num(x.comps) },
     { head: 'Triggered components', cell: x => x.compList.join(', ') || '–' },
   ], activeRows, { mark: x => x.p.me, dense: true }) : null,

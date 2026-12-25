@@ -51,7 +51,8 @@ export default async function briefing({ map, tank } = {}) {
         el('div', { class: 'eyebrow sub' }, 'Killed by'),
         hbars(b.killers.slice(0, 6).map(([t, n], i) => ({ label: t, value: n, text: String(n), cls: `c${(i + 3) % 6}` })), { empty: 'Nobody has killed you here yet.' })),
       b.tank ? card({ eyebrow: 'Tips', title: `Playing ${b.tank_name}`, cls: 'span-2' },
-        replayTips(map, b.tank), b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null),
+        replayTips(map, b.tank), b.tips?.length ? [el('ul', { class: 'lessons' }, b.tips.map(text => el('li', {}, text))), note(b.tips_source)] : empty('No tips for this tank yet.')) : null,
+      abilityUses(b.tank)),
     draw];
 }
 
@@ -67,4 +68,21 @@ function replayTips(map, tank) {
     box.hidden = false;
   }).catch(() => {});
   return box;
+}
+
+// How often each tank's ability is used in a match: the average, the high end and you. Slow the first time, so it fills in later.
+function abilityUses(tank) {
+  const box = el('div', {}, note('Counting ability uses…')), few = x => x.games < 10 ? el('small', { class: 'few' }, ' few games') : null;
+  get('/api/activations').then(a => {
+    const rows = a?.abilities ?? [], mine = rows.find(x => x.key === tank);
+    if (!rows.length) return box.replaceChildren(empty('No ability uses yet.', 'They come from replays.'));
+    box.replaceChildren(
+      mine ? el('p', { class: 'summary' }, `${mine.name}: ${mine.per_game.toFixed(1)} uses a match on average${mine.high == null ? '' : `, and ${mine.high} or more in the top 10% of games`}.${mine.you_games ? ` You average ${mine.you_per_game.toFixed(1)} (${games(mine.you_games)}).` : ''}`) : null,
+      table([{ head: 'Tank and ability', cell: x => el('span', {}, x.name, few(x)) }, { head: 'Average', num: true, cell: x => x.per_game.toFixed(1) },
+        { head: 'High end (top 10%)', num: true, cell: x => x.high == null ? '–' : `${x.high}+` }, { head: 'Most in one match', num: true, cell: x => num(x.most) },
+        { head: 'You', num: true, cell: x => x.you_games ? el('span', {}, x.you_per_game.toFixed(1), el('small', { class: 'few' }, ` ${games(x.you_games)}`)) : '–' },
+        { head: 'Games', num: true, cell: x => num(x.games) }], rows, { mark: x => x.key === tank, dense: true }),
+      note('Every player in your replays, on every map and on both teams. Games that ended early for a player count too, so tanks that die sooner show fewer uses.'));
+  }).catch(() => box.replaceChildren(empty('The ability uses didn\'t load.')));
+  return card({ eyebrow: 'Abilities', title: 'How often abilities get used', cls: 'span-2' }, box);
 }

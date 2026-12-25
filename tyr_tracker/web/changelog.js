@@ -1,6 +1,19 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.3', title: 'Ability counts put right', groups: [
+    ['Fixed', [
+      'Ability uses were counted wrong: Atlas, Fortis, Alecto, Parallax, Ranger, Tempest, Seeker, Terrapin and Rook showed far too few or none. Every use is now counted from the energy it costs, for all 20 tanks and both teams, in matches you already have too.',
+      'Precision aiming is no longer counted as an ability.',
+      'Ikarus and Kestrel no longer get one extra ability use at the start of a match.',
+    ]],
+    ['New', [
+      'The Briefing shows how often each tank\'s ability gets used in a match: the average, the high end (the top 10% of games), the most in one match, and you.',
+    ]],
+    ['Better', [
+      'Pages wait less for work in the background while the app reads a lot of new replays.',
+    ]],
+  ] },
   { version: '0.7.2', title: 'Less memory', groups: [['Better', [
     'The app uses much less memory while it is open. With about 200 matches, the part that works out your stats went from 560 MB to 230 MB, and it no longer grows by 2 MB with every match.',
   ]]] },

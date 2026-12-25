@@ -1,6 +1,7 @@
 """Patterns across your matches: form, streaks, sessions, times, opponents, talents,
 and habits from each match's review. Every figure carries its sample size, and
 nothing is called a pattern below MIN games."""
+import bisect
 import json
 import statistics
 import threading
@@ -342,10 +343,11 @@ def _window(rows, a, b):
     return (60 * (inside[-1][1] - start[1]) / span if span > 0 else None), span
 
 
-def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
+def player_metrics(rows, phase_start=None, died_at=None, full_side=True, casts=None):
     """One player's figures for one match from their samples:
     rows [(t, x, y, hp, dealt, taken, spotted, fired, ability, ally, energy, state)] in time order.
-    Position, spotting and ability figures only when full_side (the recorder's team)."""
+    Position, spotting and ability figures only when full_side (the recorder's team).
+    casts: when they used their ability (energy drops). Without it, the samples' own column: when its cooldown began."""
     if not rows:
         return None
     ps = phase_start or 0
@@ -381,7 +383,13 @@ def player_metrics(rows, phase_start=None, died_at=None, full_side=True):
         out[key] = sum(bool(s & bit) for s in held) / len(held) if len(held) >= 15 else None
     charge = [r[10] for r in rows if len(r) > 10 and r[10] is not None] if full_side else []
     out["energy_mid"] = _spread(charge)["mid"] if len(charge) >= 15 else None
-    uses = [i for i, r in enumerate(rows) if r[8]] if full_side else []
+    if not full_side:
+        uses = []
+    elif casts is None:
+        uses = [i for i, r in enumerate(rows) if r[8]]
+    else:   # the first row at or after each cast
+        times = [r[0] for r in rows]
+        uses = sorted({i for i in (bisect.bisect_left(times, c) for c in casts) if i < len(rows)})
     lookback = int(REACT_S // step)
     reacted = [any((rows[j][5] or 0) > (rows[j - 1][5] or 0) for j in range(max(1, i - lookback), i + 1)) for i in uses]
     out["react_share"] = (sum(reacted), len(reacted)) if reacted else None  # pooled across games
@@ -439,8 +447,15 @@ def cross_rows(db):
                         " json_extract(data, '$.phase_start') AS ps FROM match_extra"):
         if r["sp"]:
             spotting[r["match_id"]] = (json.loads(r["sp"]), r["ps"] or 0)
-    crits = {r["match_id"]: json.loads(r["c"]) for r in db.execute(
-        "SELECT match_id, json_extract(data, '$.telemetry.cue_log.crits') AS c FROM match_extra") if r["c"]}
+    crits, casts = {}, {}   # read together: SQLite then parses each match's data once
+    for r in db.execute(
+            "SELECT match_id, c, (SELECT json_group_object(key, json_extract(value, '$.casts')) FROM json_each(energy)) AS e FROM (SELECT match_id,"
+            " json_extract(data, '$.telemetry.cue_log.crits') AS c, json_extract(data, '$.telemetry.energy') AS energy FROM match_extra)"):
+        if r["c"]:
+            crits[r["match_id"]] = json.loads(r["c"])
+        for name, times in json.loads(r["e"] or "{}").items():
+            if times is not None:
+                casts[r["match_id"], name] = json.loads(times) if isinstance(times, str) else times
     out = []
     for r in db.execute(
             "SELECT k.id, k.match_id, k.name, p.team, p.tank, p.steam_id, p.assist, m.map, m.status, w.winner,"
@@ -450,7 +465,8 @@ def cross_rows(db):
             " LEFT JOIN match_winner w ON w.match_id = k.match_id LEFT JOIN match_extra e ON e.match_id = k.match_id"
             f" WHERE {analytics.REAL_MATCH}"):
         full_side = r["rec_team"] is not None and r["team"] == r["rec_team"]
-        metrics = player_metrics(samples.get(r["id"], []), r["ps"], died.get((r["match_id"], r["name"])), full_side)
+        metrics = player_metrics(samples.get(r["id"], []), r["ps"], died.get((r["match_id"], r["name"])), full_side,
+                                 casts.get((r["match_id"], r["name"])))
         if not metrics:
             continue
         metrics.update(spotting_metrics(*spotting.get(r["match_id"], ({}, 0)), r["name"], r["assist"], metrics["seconds"]))
