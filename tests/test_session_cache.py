@@ -103,6 +103,31 @@ class CacheTest(unittest.TestCase):
         answers.fetch("v2", "k", make)
         self.assertEqual(len(calls), 2)
 
+    def test_answers_survive_a_restart_only_for_the_same_data_and_code(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "answers.json.gz"
+            first = cache.Answers(file=file)
+            self.assertFalse(first.load("a"), "nothing kept yet")
+            for key in (("/api/cross", (), None), ("/api/overview", (), "now"), ("/api/damage", (("tank", ("Slow",)),), None)):
+                first.fetch("a", key, lambda: (200, '{"é":1}'.encode()))
+            self.assertFalse(first.save("b", "b"), "the data changed meanwhile")
+            self.assertTrue(first.save("a", "a"))
+            again = cache.Answers(file=file)
+            self.assertFalse(again.load("b"), "other data")
+            with mock.patch.object(cache, "code_version", return_value="other"):
+                self.assertFalse(again.load("a"), "other code")
+            self.assertEqual(len(again.items), 0)
+            self.assertTrue(again.load("a"))
+            self.assertEqual(list(again.items), [("/api/cross", (), None)])
+            self.assertEqual(again.fetch("a", ("/api/cross", (), None), lambda: self.fail("worked out again"))[1].decode(), '{"é":1}')
+            again.changed()
+            self.assertFalse(file.exists(), "something was changed in the app")
+            file.write_bytes(b"damaged")
+            self.assertFalse(cache.Answers(file=file).load("a"))
+
     def test_failures_are_not_kept(self):
         answers, calls = cache.Answers(), []
         make = lambda: calls.append(1) or (500, b"x")

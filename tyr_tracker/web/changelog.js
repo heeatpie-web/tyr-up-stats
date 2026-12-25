@@ -1,6 +1,10 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.4', title: 'Insights opens much sooner', groups: [['Better', [
+    'Insights shows its first cards within seconds and fills in the others as they are ready. With hundreds of matches the page could stay empty for close to a minute after starting the app.',
+    'The app remembers what it worked out, so after a restart the slow pages are there at once if nothing is new. The first start of each day, of a new version or after new matches still works them out again.',
+  ]]] },
   { version: '0.7.3', title: 'Ability counts put right', groups: [
     ['Fixed', [
       'Ability uses were counted wrong: Atlas, Fortis, Alecto, Parallax, Ranger, Tempest, Seeker, Terrapin and Rook showed far too few or none. Every use is now counted from the energy it costs, for all 20 tanks and both teams, in matches you already have too.',

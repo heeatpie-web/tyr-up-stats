@@ -52,7 +52,7 @@ async function look(kind, port) {
     await browser?.close().catch(() => {});
     try { execFileSync('taskkill', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already closed */ }
     await pause(1500);
-    if (passed) fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); else console.error('left for inspection:', home);
+    if (passed) fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); else console.error('left for inspection:', home);
   }
 }
 

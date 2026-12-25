@@ -13,7 +13,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta
 
 from . import armormodel, gamedata, tanks
-from .store import REAL_MATCH
+from .store import REAL_MATCH, SIZE
 
 GAP = 3.0            # seconds between track/orientation points before treating as a gap
 HIT_3D_CM = 1800.0   # 18 m sphere for matching a shell end point to a damage hit
@@ -792,7 +792,7 @@ _armor_lock = threading.Lock()
 
 def _collected(db, me):
     key = (db.execute("PRAGMA database_list").fetchone()["file"] or id(db), me, *db.execute(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM match_extra").fetchone(),
+        f"SELECT COUNT(*), COALESCE(SUM({SIZE}(data)), 0) FROM match_extra").fetchone(),
         *db.execute("SELECT COUNT(winner), COALESCE(SUM(winner), 0) FROM match_winner").fetchone())
     with _armor_lock:
         if key not in _armor_shots:

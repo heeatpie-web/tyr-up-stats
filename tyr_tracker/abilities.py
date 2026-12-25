@@ -346,6 +346,11 @@ def cross_summary(db, me=None):
     mines_tot = {"matches": 0, "player_games": 0, "casts": 0, "deployed": 0, "est_hits": 0, "track_breaks": 0, "est_damage": 0}
     ter_tot = {"matches": 0, "player_games": 0, "casts": 0, "total_active_s": 0.0, "broken_early": 0, "full_timer": 0, "damage_taken_active": 0, "hits_taken_active": 0, "durs": []}
 
+    # The Armor page traces every shell too, and keeps them: tracing them here again was half the work.
+    traced = defaultdict(list)
+    for shot in shots._collected(db, me)[0]:
+        traced[shot["game"]["match_id"]].append(shot)
+
     for r in rows:
         tel = (json.loads(r["data"]).get("telemetry") or {})
         m = {
@@ -354,7 +359,7 @@ def cross_summary(db, me=None):
             "deaths": deaths_by_match.get(r["match_id"], []),
             "telemetry": tel, "review": {},
         }
-        sm = summarize_match(m)
+        sm = summarize_match(m, traced.get(r["match_id"], []))
         if not sm:
             continue
         if sm["siege"]:

@@ -80,8 +80,14 @@ def seen(tank, name, telemetry, end, catalog=None):
     return out
 
 
+_trees = {}   # tank -> (the catalog it was read from, _talents): asked for every player of every match
+
+
 def _talents(tank, catalog):
-    """{stat: [(talent key, name, how, [value at 1 point, 2, ...])]} for one tank's tree."""
+    """{stat: [(talent key, name, how, [value at 1 point, 2, ...])]} for one tank's tree. Don't change what it returns."""
+    known = _trees.get(tank)
+    if known and known[0] is catalog:
+        return known[1]
     out = {}
     for node in (catalog["trees"].get(tank) or {}).get("nodes", ()):
         talent = catalog["talents"].get(node["talent"]) or {}
@@ -90,6 +96,7 @@ def _talents(tank, catalog):
         for stat, pattern, how in TALENTS:
             if re.match(pattern, talent.get("text") or ""):
                 out.setdefault(stat, []).append((node["talent"], talent["name"], how, talent["point_values"][:node["max"]]))
+    _trees[tank] = (catalog, out)
     return out
 
 

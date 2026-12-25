@@ -19,13 +19,23 @@ function coachCard(c) {
     coachNotes(c.notes));
 }
 
-export default async function insights() {
-  const [o, c, community, cross, acts, comps, shotStats, abilityStats, notes, casts] = await Promise.all([
-    state.data?.every === 0 ? null : get('/api/insights'), get('/api/cockpit').catch(() => null), getCommunity(),
-    get('/api/cross').catch(() => null), get('/api/activations').catch(() => null),
-    get('/api/compositions').catch(() => null), get('/api/shots-analytics').catch(() => null),
-    get('/api/ability-impact').catch(() => null), get('/api/coach').catch(() => null), get('/api/casting').catch(() => null),
-  ]);
+export default async function insights(arg, { isStale = () => false } = {}) {
+  // The slow answers come one after another once the page is there: asked for together they hold each other up, and the page with them.
+  const asked = new Map();
+  let last = Promise.resolve();
+  const answer = path => {
+    if (!asked.has(path)) asked.set(path, last = last.then(() => isStale() ? null : get(path)).catch(() => null));
+    return asked.get(path);
+  };
+  const later = (path, make) => {
+    const spot = el('p', { class: 'note later', role: 'status' }, 'Working this out…');
+    answer(path).then(found => {
+      const made = found && !isStale() ? make(found) : null;
+      spot.replaceWith(...[made].flat().filter(Boolean));
+    }).catch(() => spot.remove());
+    return spot;
+  };
+  const [o, community] = await Promise.all([state.data?.every === 0 ? null : get('/api/insights'), getCommunity()]);
   if (!o || !o.games) return [card({ eyebrow: 'Insights', title: 'Insights' }, empty('Play a few matches with replays on, and patterns show up here.'))];
   const s = o.streaks, p = o.periods, h = o.habits, t = o.tilt, base = honest(p.all)?.mid;
   const rows = list => list.map(([label, r, sub]) => ({ label, r, sub }));
@@ -45,7 +55,7 @@ export default async function insights() {
       tile('Longest losing run', String(s.longest_loss || '–'), upToSub(s.longest_loss, s.longest_loss_max, 'losses')),
       tile('Last 10', rateText(p.last_ten), sampleText(honest(p.last_ten).n)), tile('This week', rateText(p.this_week), sampleText(honest(p.this_week).n)),
       tile('Week before', rateText(p.last_week), honest(p.last_week).n ? sampleText(honest(p.last_week).n) : 'no games')),
-    c?.streak?.length > 1 ? [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Runs of wins and losses, oldest to newest')), streakChart(c.streak, { height: 120 })] : null);
+    later('/api/cockpit', c => c?.streak?.length > 1 && [el('div', { class: 'sub-head' }, el('div', { class: 'eyebrow' }, 'Runs of wins and losses, oldest to newest')), streakChart(c.streak, { height: 120 })]));
 
   // Weekday × hour, from every match (local time). Unknown results widen each cell's range.
   const grid = {}, hours = new Set();
@@ -99,7 +109,8 @@ export default async function insights() {
       el('div', {}, el('h3', {}, 'Who kills you'), hbars(o.killers.killed_by_player.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'enemy' })))),
       el('div', {}, el('h3', {}, 'What you kill'), hbars(o.killers.you_killed_tank.slice(0, 8).map(([x, n]) => ({ label: x, value: n, text: String(n), cls: 'ally' }))))));
 
-  return [el('div', { class: 'grid' }, coachCard(notes), findings, armorLinkCard(shotStats), castingTable(casts), abilityImpactCard(abilityStats), crossCard(cross), compositionsCard(comps), spottingCard(cross), statesCard(cross), activationsCard(acts), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
+  return [el('div', { class: 'grid' }, later('/api/coach', coachCard), findings, later('/api/shots-analytics', armorLinkCard), later('/api/casting', castingTable), later('/api/ability-impact', abilityImpactCard),
+    later('/api/cross', crossCard), later('/api/compositions', compositionsCard), later('/api/cross', spottingCard), later('/api/cross', statesCard), later('/api/activations', activationsCard), form, versus(community), when, tilt, lengths, sessions, fight, keystones, kills)];
 }
 
 function abilityImpactCard(ab) {

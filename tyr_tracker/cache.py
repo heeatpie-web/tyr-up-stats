@@ -8,8 +8,13 @@ the age of the community file. The importer is another process, so the key is re
 the database itself instead of being bumped in memory; the importer's own bookkeeping
 (`last_check`, `activity`) is left out, so it doesn't empty the cache every few seconds.
 Anything that changes your data here (a POST) also starts a new generation.
+The answers in WARM are also written to `answers.json.gz` beside the database, so a restart
+with the same data and the same app version doesn't work them all out again.
 """
+import gzip
 import hashlib
+import json
+import os
 import sys
 import threading
 import time
@@ -66,20 +71,71 @@ def signature(db, data_dir=None, generation=0, today=None):
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 
+def code_version():
+    """Changes when the code that works out the answers may have: the app's version, and run from source also its newest file."""
+    from . import __version__
+    if getattr(sys, "frozen", False):
+        return __version__
+    return f"{__version__}/{max(p.stat().st_mtime_ns for p in Path(__file__).parent.glob('*.py'))}"
+
+
 class Answers:
     """A small least-recently-used store of finished answers. Two requests for the same
     thing at once work it out once: the second waits for the first."""
 
-    def __init__(self, most=MOST):
+    def __init__(self, most=MOST, file=None):
+        self.file = file   # where the slow answers are kept between runs, or None
         self.most, self.items, self.busy = most, OrderedDict(), {}
         self.generation, self.version = 0, None
         self.lock = threading.Lock()
+        self.wanted = 0.0   # when a page last asked for or got one of these
+
+    def in_use(self, calm=2.0):
+        """Somebody is waiting for a page, or was a moment ago: a page asks for its slow parts one by one."""
+        return bool(self.busy) or time.monotonic() - self.wanted < calm
 
     def changed(self):
         """Something was changed through the app: forget everything."""
         with self.lock:
             self.generation += 1
+            self.version = None   # an answer still being worked out is for the data before the change
             self.items.clear()
+            if self.file:
+                try:
+                    self.file.unlink(missing_ok=True)
+                except OSError:   # left behind it could be read as still right: `save` replaces it soon
+                    pass
+
+    def save(self, version, signed):
+        """Write the answers for the data `version` to `file`. `signed` is the same data's signature
+        with generation 0, as the next run will work it out."""
+        with self.lock:
+            if not self.file or version != self.version:
+                return False
+            # Only a page's own first request. The overview is quick and changes by itself.
+            kept = {path: body.decode() for (path, query, _), (_, body) in self.items.items() if path in WARM and path != "/api/overview" and not query}
+            part = self.file.with_suffix(".part")
+            try:
+                part.write_bytes(gzip.compress(json.dumps({"code": code_version(), "data": signed, "answers": kept}).encode(), compresslevel=3))
+                os.replace(part, self.file)
+            except OSError as error:   # a full or read-only disk: the next start is only slower
+                print(f"answers not kept: {error}", file=sys.stderr, flush=True)
+                return False
+            return True
+
+    def load(self, version):
+        """Take back what the last run kept, if it is for this data and this code."""
+        try:
+            kept = json.loads(gzip.decompress(self.file.read_bytes()))
+            if kept["code"] != code_version() or kept["data"] != version:
+                return False
+            items = {(path, (), None): (200, body.encode()) for path, body in kept["answers"].items()}
+        except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError):   # none yet, or a damaged file
+            return False
+        with self.lock:
+            self.version = version
+            self.items.update(items)
+        return True
 
     def fetch(self, version, key, make):
         """The (status, body) for `key` under the data `version`, from `make()` the first
@@ -112,13 +168,13 @@ def query_key(path, query):
     return (path, tuple(sorted((k, tuple(v)) for k, v in query.items())))
 
 
-def keep_warm(work, every=3.0, calm=2, busy=lambda: False):
+def keep_warm(work, every=3.0, calm=2, busy=lambda: False, filled=lambda version: None):
     """Work out the answers in WARM in the background whenever the data has changed and
     then stayed the same for `calm` checks in a row (an import in progress would otherwise
     keep this busy). `work(path)` asks for one answer; it should also see `signature` as
     changed, so use the same key as a real request. It gives way while `busy()` (somebody is
     waiting for a page), and stops once the data changes: with many replays to read, answers for
-    data that is already old would only slow the pages down. Returns the thread."""
+    data that is already old would only slow the pages down. `filled(version)` runs once all are there. Returns the thread."""
     def fill(now):
         """True when every answer was worked out for the data `now`."""
         for path in WARM:
@@ -140,6 +196,7 @@ def keep_warm(work, every=3.0, calm=2, busy=lambda: False):
                 if now != done and seen >= calm:
                     if fill(now):
                         done = now
+                        filled(now)
                     else:
                         seen = 0
             except Exception as error:  # a failed warm-up is only a slower first visit

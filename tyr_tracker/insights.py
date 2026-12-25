@@ -8,6 +8,7 @@ import threading
 from datetime import datetime, timedelta
 
 from . import analytics, review, tanks
+from .store import SIZE
 
 MIN = 5             # fewest games behind any finding
 SESSION_GAP = 45    # minutes between games that start a new session
@@ -424,7 +425,7 @@ def crit_metrics(crits, name, seconds):
 def _version(db):
     db_file = db.execute("PRAGMA database_list").fetchone()["file"]
     winners = tuple((r[0], r[1]) for r in db.execute("SELECT match_id, winner FROM match_winner ORDER BY match_id"))
-    extra = tuple(db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM match_extra").fetchone())
+    extra = tuple(db.execute(f"SELECT COUNT(*), COALESCE(SUM({SIZE}(data)), 0) FROM match_extra").fetchone())
     return (db_file or id(db),) + tuple(
         db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM sample_keys").fetchone()) + extra + (winners,)
 

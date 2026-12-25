@@ -243,4 +243,4 @@ async function main() {
   assert.deepEqual(problems, []);
   step('no errors in the page');
 }
-main().then(() => { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }, async error => { console.error(error); await Promise.race([app?.close().catch(() => {}), new Promise(done => setTimeout(done, 5000))]); console.error('left for inspection:', home); process.exit(1); });
+main().then(() => { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); }, async error => { console.error(error); await Promise.race([app?.close().catch(() => {}), new Promise(done => setTimeout(done, 5000))]); console.error('left for inspection:', home); process.exit(1); });

@@ -610,7 +610,25 @@ def start_warming(server, db_path, saved=None):
             cached_get(server.answers, store, path, {}, saved)
         finally:
             store.close()
-    return cache.keep_warm(work, busy=lambda: bool(server.answers.busy))
+
+    def keep(version):
+        store = Store(db_path, init=False)
+        try:
+            signed = cache.signature(store.db, cache.data_dir_of(store.db), 0)
+            if data_version(store, server.answers) == version:   # else a match came in meanwhile, and `signed` is for that
+                server.answers.save(version, signed)
+        finally:
+            store.close()
+    return cache.keep_warm(work, busy=server.answers.in_use, filled=keep)
+
+
+def take_back(server, db_path):
+    """Before the first request: the slow answers the last run kept, when nothing has changed since."""
+    store = Store(db_path, init=False)
+    try:
+        return server.answers.load(data_version(store, server.answers))
+    finally:
+        store.close()
 
 
 def make_server(db_path, port=PORT, saved=None, token=None):
@@ -618,7 +636,7 @@ def make_server(db_path, port=PORT, saved=None, token=None):
     X-Tyr-Token header), so other programs on this PC can't read or change your data."""
     # Run schema setup, WAL mode and stub cleanup once at startup instead of on every request.
     Store(db_path).close()
-    answers = cache.Answers()
+    answers = cache.Answers(file=Path(db_path).parent / "answers.json.gz")
     opened = guest.Jobs(Path(db_path).parent)
 
     class Handler(BaseHTTPRequestHandler):
@@ -707,7 +725,12 @@ def make_server(db_path, port=PORT, saved=None, token=None):
             version = None
             try:
                 if get:
+                    slow = get[0] in cache.CACHED
+                    if slow:
+                        answers.wanted = time.monotonic()
                     status, body, version = cached_get(answers, store, get[0], get[1], saved)
+                    if slow:
+                        answers.wanted = time.monotonic()
                 else:
                     status, body = _render(work, store, self.path)
                     if post and status < 400 and urlsplit(self.path).path not in ("/api/refresh", "/api/backup"):
@@ -814,6 +837,10 @@ def serve(data_dir, saved, port=0, watch=True):
     """For the desktop app: print the address as one JSON line, then serve."""
     token = secrets.token_urlsafe(32)
     server = usual_server(data_dir / "tyr.db", port, saved, token)
+    try:
+        take_back(server, data_dir / "tyr.db")
+    except Exception as error:   # only a slower start
+        print(f"kept answers: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     watcher = start_watcher(data_dir, saved) if watch else None  # kept so its stdin stays open
     print(json.dumps({"port": server.server_port, "token": token, "watching": watcher is not None}), flush=True)
     keep_community_fresh(data_dir / "tyr.db")

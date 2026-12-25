@@ -92,6 +92,8 @@ EXTRA = ("loadout", "my_stats", "team_alive", "phase_start", "telemetry", "recor
 
 
 # Matches that count as played: the same rule as analytics.my_games.
+# How big a text is without reading it: LENGTH counts its characters, so it reads all of it. New in SQLite 3.43.
+SIZE = "OCTET_LENGTH" if sqlite3.sqlite_version_info >= (3, 43) else "LENGTH"
 REAL_MATCH = "m.status != 'sandbox' AND COALESCE(m.mode, '') != 'Custom' AND m.duration_s > 0"
 BATTLE_WINDOW = 150  # seconds; the Battles page only shows minutes
 
