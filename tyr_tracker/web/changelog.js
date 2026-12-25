@@ -1,6 +1,19 @@
 // What each version brought, newest first, in words a player would use. The first entry must be the version in package.json
 // (tests/changelog.test.cjs checks). It is shown once after an update and from Settings > About.
 export const CHANGELOG = [
+  { version: '0.7.5', title: 'Sharp clips, and MP4', groups: [
+    ['Fixed', [
+      'Exported videos no longer turn blurry for a moment every two seconds. It happened when a clip had to fit under a largest file size, even at 1080p and best quality.',
+      'Clips that follow a tank up close on the flat map no longer have a pale cross over them. It was two lines of the map\'s squares, blown up.',
+    ]],
+    ['New', [
+      'Clips and highlight reels are saved as MP4, which plays on phones and in most apps. The files are about half the size of the WebM ones for the same picture. It needs a graphics card that can make them; without one you get a WebM as before.',
+    ]],
+    ['Better', [
+      'The export panel tries out short pieces of your clip to tell how large the file will be. Before, it could be off by half.',
+      'The circles around tanks using an ability only show when names are off. With names on, the ability is already written beside the tank.',
+    ]],
+  ] },
   { version: '0.7.4', title: 'Insights opens much sooner', groups: [['Better', [
     'Insights shows its first cards within seconds and fills in the others as they are ready. With hundreds of matches the page could stay empty for close to a minute after starting the app.',
     'The app remembers what it worked out, so after a restart the slow pages are there at once if nothing is new. The first start of each day, of a new version or after new matches still works them out again.',

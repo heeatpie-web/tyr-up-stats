@@ -62,6 +62,47 @@ const num = (b, [, at, size]) => { let v = 0; for (let k = 0; k < size; k++) v =
       assert.ok(Math.abs(rateLeft({ ...at, sent: 450, came: 450, used: 9.5e6 }) / even - 1) < .01, 'on course: as before'); assert.ok(rateLeft({ ...at, sent: 450, came: 450, used: 14e6 }) < even * .6); assert.ok(rateLeft({ ...at, sent: 450, came: 430, used: 5e6 }) > even); assert.ok(rateLeft({ ...at, sent: 880, came: 880, used: 30e6 }) > 0); }
     const far = run(20e6, () => 45000, 41e6); assert.ok(far.used <= 20e6 && far.used > 15e6, `uses the room it has: ${(far.used / 1e6).toFixed(1)} MB`); for (const slope of [12, 24]) { const r = run(20e6, () => 35000, 32e6, 900, slope); assert.ok(r.used <= 20e6, `an encoder that differs: ${(r.used / 1e6).toFixed(1)} MB`); } assert.ok(run(Infinity, () => 9e5).qs.every(q => q === 38)); }
 
+  // Keyframes of a clip with a size limit. The browser's encoder caps a keyframe at about six frames' worth of the bitrate, whatever the picture needs:
+  // one forced every 2 s turned to mush each time, then took a few frames to recover. This stand-in has the same cap.
+  { const { videoWriter } = await load('webm.js'), NEED = 300e3;
+    const make = async ({ limit, total, fps = 60, moving }) => {
+      const keys = []; let used = 0;
+      globalThis.VideoFrame = class { close() {} };
+      globalThis.VideoEncoder = class { static async isConfigSupported() { return { supported: true }; } constructor(on) { this.on = on; this.encodeQueueSize = 0; this.state = 'configured'; } configure(c) { this.c = c; } close() { this.state = 'closed'; } async flush() {} addEventListener() {}
+        encode(_, { keyFrame }) { const each = this.c.bitrate / 8 / this.c.framerate, n = Math.round(keyFrame ? Math.min(NEED, each * 6) : Math.min(moving, each)); used += n; if (keyFrame) keys.push(n); this.on.output({ byteLength: n, type: keyFrame ? 'key' : 'delta', copyTo() {} }, null); } };
+      const w = await videoWriter({ canvas: { width: 1920, height: 1080 }, fps, bitrate: 31e6, quantizer: 24, limit, total, guess: limit * 2.8 }); for (let i = 0; i < total; i++) await w.add(); await w.finish();
+      return { keys, used };
+    };
+    const long = await make({ limit: 90e6, total: 7640, moving: 60e3 }); assert.ok(long.keys.every(n => n === NEED), `every keyframe gets what it needs: ${Math.min(...long.keys)}`); assert.ok(long.used <= 90e6, `fits: ${(long.used / 1e6).toFixed(1)} MB`); assert.ok(long.used > 75e6, `and uses the room: ${(long.used / 1e6).toFixed(1)} MB`);
+    for (const total of [90, 370, 1200]) { const limit = total / 60 * 5.7e6 / 8 / .95, r = await make({ limit, total, moving: 60e3 }); assert.ok(r.used <= limit, `${total} frames: ${(r.used / 1e6).toFixed(2)} of ${(limit / 1e6).toFixed(2)} MB`); }
+    const thirty = await make({ limit: 19e6, total: 900, fps: 30, moving: 90e3 }); assert.ok(thirty.used <= 19e6 && Math.min(...thirty.keys) === NEED); delete globalThis.VideoEncoder; delete globalThis.VideoFrame; }
+
+  // The MP4 writer: read back box by box.
+  { const { writeMp4 } = await load('mp4.js'), avcC = Uint8Array.from([1, 100, 0, 42, 255, 225, 0, 0, 1, 0, 0]), fps = 30;
+    const frames = Array.from({ length: 150 }, (_, i) => ({ key: i % 60 === 0, at: i, data: new Uint8Array(20 + i).fill(i) })), packets = Array.from({ length: 235 }, (_, i) => ({ ms: i * 1024 / 48, data: new Uint8Array(9 + i % 3).fill(i) }));
+    const boxes = (b, from = 0, to = b.length) => { const out = {}; for (let i = from; i < to;) { const size = b.readUInt32BE(i), type = b.toString('latin1', i + 4, i + 8); assert.ok(size >= 8 && i + size <= to, `${type} fits its parent`); (out[type] ??= []).push([i + 8, i + size]); i += size; } return out; };
+    const inside = (b, at, path) => path.split('.').reduce((r, name) => { const [k, n = 0] = name.split(':'); return boxes(b, ...r)[k][n]; }, at);
+    const read = list => { const b = Buffer.concat(list), top = boxes(b), moov = top.moov[0]; assert.ok(moov[0] < top.mdat[0][0], 'the index comes before the pictures');
+      const track = n => { const st = inside(b, moov, `trak:${n}.mdia.minf.stbl`), box = k => boxes(b, ...st)[k]?.[0], count = box('stsz')[0] + 8, sizes = Array.from({ length: b.readUInt32BE(count) }, (_, i) => b.readUInt32BE(count + 4 + i * 4)), stco = box('stco')[0], chunks = Array.from({ length: b.readUInt32BE(stco + 4) }, (_, i) => b.readUInt32BE(stco + 8 + i * 4));
+        const sc = box('stsc')[0], runs = Array.from({ length: b.readUInt32BE(sc + 4) }, (_, i) => [b.readUInt32BE(sc + 8 + i * 12), b.readUInt32BE(sc + 12 + i * 12)]), out = []; let s = 0; chunks.forEach((at, c) => { const per = runs.filter(r => r[0] <= c + 1).at(-1)[1]; for (let k = 0; k < per; k++) { out.push(b.subarray(at, at + sizes[s])); at += sizes[s++]; } }); assert.equal(s, sizes.length); return { out, box }; };
+      return { b, moov, track }; };
+    const m = read(writeMp4({ width: 640, height: 480, fps, avcC, frames, audio: { head: Uint8Array.from([0x11, 0x90]), packets } })), v = m.track(0), a = m.track(1);
+    assert.deepEqual(v.out.map(d => [...d]), frames.map(f => [...f.data]), 'every picture is where the index says'); assert.deepEqual(a.out.map(d => [...d]), packets.map(p => [...p.data]), 'and every bit of sound');
+    const mv = inside(m.b, m.moov, 'mvhd')[0]; assert.equal(m.b.readUInt32BE(mv + 16) / m.b.readUInt32BE(mv + 12), 5, 'five seconds long');
+    const ss = v.box('stss')[0]; assert.deepEqual([0, 1, 2].map(i => m.b.readUInt32BE(ss + 8 + i * 4)), [1, 61, 121], 'the keyframes, for seeking'); assert.equal(v.box('ctts'), undefined);
+    assert.ok(m.b.includes(Buffer.from(avcC))); assert.throws(() => writeMp4({ width: 2, height: 2, fps, avcC, frames: [{ key: false, at: 0, data: new Uint8Array(1) }] }));
+    // An encoder may hand frames over in another order than they are shown in.
+    const order = [0, 2, 1, 3], w = read(writeMp4({ width: 64, height: 64, fps, avcC, frames: order.map((at, i) => ({ key: !i, at, data: new Uint8Array(4).fill(at) })) })), ct = w.track(0).box('ctts')[0], shown = []; for (let i = 0; i < w.b.readUInt32BE(ct + 4); i++) for (let k = 0; k < w.b.readUInt32BE(ct + 8 + i * 8); k++) shown.push(w.b.readInt32BE(ct + 12 + i * 8)); const each = w.b.readUInt32BE(w.track(0).box('stts')[0] + 12); assert.deepEqual(shown.map((o, i) => i + o / each), order); }
+  // H.264's quality scale is steeper: about 4.6 steps halve a frame. The same rules keep it under a limit.
+  { const { pacer, SCALE } = await load('webm.js'), S = SCALE.mp4, run = (limit, size, total = 1800) => { const p = pacer({ base: 18, limit, total, fps: 60, guess: 60e6, step: S.step, worst: S.worst }), late = [], qs = []; let used = 0; const flush = () => { const [i, q] = late.shift(), n = size(i) * (i % 120 ? 1 : 8) * 2 ** ((18 - q) / S.step); used += n; p.took(n, q); };
+      for (let i = 0; i < total; i++) { const q = p.next(); qs.push(q); late.push([i, q]); if (late.length > 6) flush(); } while (late.length) flush(); return { used, qs }; };
+    for (const [name, size] of [['steady', () => 45e3], ['busy at the end', i => (i < 1200 ? 15e3 : 90e3)], ['busy at the start', i => (i < 600 ? 90e3 : 8e3)]]) { const r = run(20e6, size); assert.ok(r.used <= 20e6 && r.used > 10e6, `${name}: ${(r.used / 1e6).toFixed(1)} MB`); assert.ok(r.qs.every(q => Number.isInteger(q) && q >= 18 && q <= S.worst)); } }
+
+  // The size of a clip from samples of it: runs from all over the clip, never outside it.
+  { const { sampleSpots, sizeOf } = await load('webm.js'), runs = sampleSpots(1800); assert.equal(runs.length, 5); assert.ok(runs.every(r => r.length === 8 && r.every((i, k) => !k || i === r[k - 1] + 1))); assert.ok(runs[0][0] > 100 && runs[4][7] < 1700);
+    for (const n of [1, 3, 7, 41]) assert.ok(sampleSpots(n).flat().every(i => i >= 0 && i < n), `a clip of ${n} frames`);
+    assert.equal(sizeOf({ keys: [200, 400], rest: [10, 30], total: 240, fps: 60 }), 2 * 300 + 238 * 20); }
+
   const line = t => (t < 0 || t > 10 ? null : { x: t * 100, y: 5 });
   assert.ok(Math.abs(steadyPoint(line, 5).x - 500) < 1e-9); assert.ok(steadyPoint(line, 0).x > 0); assert.equal(steadyPoint(() => null, 3), null);
   console.log('webm and follow camera: ok');

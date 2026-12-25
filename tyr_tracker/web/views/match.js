@@ -6,8 +6,8 @@ import { SHARP, artBehind, loadImage, plot, drawRoutes, drawHeat, drawSquares, d
 import { renderer, warmRenderer } from '../gl3d.js';
 import { buildIsoTerrain, dropGround, warmOutlines, drawIsoFrame, paintShadows, panTo, placeOn, ISO_DEFAULT } from '../iso3d.js';
 import { armorTank3d, loadArmorModel, shellPen, loadForms, SHAPESHIFTERS } from '../armor3d.js';
-import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, clipBursts, captureLines, captureAt, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
-import { videoWriter } from '../webm.js';
+import { castsHeld, bubbleRadius, impactPanel, depthColor, depthCss, depthRaster, layoutLabels, abilityWindows, windowAt, ABILITY_FX, ringShown, SMOKE_WALL, steadyPoint, groupCamera, shotQueue, clipBursts, captureLines, captureAt, RAMP, WALL, deployForm, curveAt, fightLanes, openingEnds, offTankM, spotOn, turretCut, flightHeight, flightNow, flightShare, fillGaps, flightRows, flightsOf, stands, tankScale, tracerFade, TRACER, BLAST, zoneAt, blocksLeft, trackMarks, shotBursts, clipShots } from '../viewmath.js';
+import { QUANTIZER, canMp4, sampleSize, videoWriter } from '../webm.js';
 import { filmLook } from '../film.js';
 import { coachNotes } from '../coachnotes.js';
 import { castingCard } from '../casting.js';
@@ -459,9 +459,7 @@ export default async function match(id, navCtx) {
   const makeView = (w, h, ratio) => {
     const base = el('canvas'), v = plot(base, allPoints, m.fit, image, { w, h, ratio: Math.max(ratio, Math.min(4, 1600 / Math.min(w, h))) });   // kept big enough that zooming in shows the picture's own detail
     drawRoutes(v, routes); if (v.pictured) drawSquares(v, m.fit, Math.max(10, Math.min(13, w / 70)));
-    // Close up the finer picture itself is drawn, and over it what else is on the base: its squares and routes.
-    let over = null; if (v.pictured && image.sharp) { over = el('canvas'); const o = plot(over, allPoints, m.fit, image, { w, h, ratio: Math.max(ratio, Math.min(2, 1600 / Math.min(w, h))), bare: true }); drawSquares(o, m.fit, Math.max(10, Math.min(13, w / 70))); }
-    return { ...v, base, over, ratio };
+    return { ...v, base, ratio };
   };
   const rebuild = () => {
     const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return;
@@ -961,13 +959,13 @@ export default async function match(id, navCtx) {
         if (w.kind === 'shell') drawShell(g, x, y, size + 7, 1, age, left, blocksLeft(p.blocks, t), fx.color);
         else if (w.kind === 'heal') ring(g, x, y, size + 3 + 14 * ((age * .9) % 1), fx.color, 2, .9 * (1 - ((age * .9) % 1)) * left);
         else if (w.kind === 'sonar') ring(g, x, y, size + 4 + 40 * (age / Math.max(.5, w.t1 - w.t0)), fx.color, 2, .9 * (1 - age / Math.max(.5, w.t1 - w.t0)));
-        else if (w.kind === 'cloak') ring(g, x, y, size + 4 + 3 * Math.sin(t * 7), fx.color, 1.3, .8 * left, [2, 3]);
-        else if (w.kind === 'jet') { if (t < w.tForm) ring(g, x, y, size + 14 - 9 * (age / Math.max(.3, w.tForm - w.t0)), fx.color, 2, .9); }
+        else if (w.kind === 'cloak') { if (ringShown(w.kind, view.labels)) ring(g, x, y, size + 4 + 3 * Math.sin(t * 7), fx.color, 1.3, .8 * left, [2, 3]); }
+        else if (w.kind === 'jet') { if (t < w.tForm && ringShown(w.kind, view.labels)) ring(g, x, y, size + 14 - 9 * (age / Math.max(.3, w.tForm - w.t0)), fx.color, 2, .9); }
         else if (w.kind === 'siege') {   // on its four legs
-          ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, [4, 3]); const out = deployForm([w], t, 'siege', 1), hull = (orientAt(p, t)?.hull ?? 0) * Math.PI / 180, L = Math.max(size * 1.45, 540 * v.k);
+          if (ringShown(w.kind, view.labels)) ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, [4, 3]); const out = deployForm([w], t, 'siege', 1), hull = (orientAt(p, t)?.hull ?? 0) * Math.PI / 180, L = Math.max(size * 1.45, 540 * v.k);
           g.save(); g.translate(x, y); g.rotate(hull); g.globalAlpha = out; g.lineCap = 'round'; for (const [ink, wide] of [['#05080a', 2.4], [fx.color, 0]]) { g.strokeStyle = ink; g.lineWidth = Math.max(2.4, L * .09) + wide; for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) { g.beginPath(); g.moveTo(a * L * .3, b * L * .25); g.lineTo(a * L * (.3 + .48 * out), b * L * (.25 + .39 * out)); g.stroke(); } } g.restore();
         }
-        else ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['raise'].includes(w.kind) ? [4, 3] : undefined);
+        else if (view.labels === 'none') ring(g, x, y, size + 6, fx.color, 1.8, .85 * left, ['raise'].includes(w.kind) ? [4, 3] : undefined);
       }
       if (p.me && (jet || !(shape?.hull?.length >= 3))) ring(g, x, y, size + 6.5, '#fff', 2, .92);   // no outline to draw a line round
       if (p.name === view.focus && !p.me) ring(g, x, y, size + 7, C.ink, 1.6, .88);
@@ -1146,10 +1144,12 @@ export default async function match(id, navCtx) {
     const z = v.z ?? 1, ox = v.ox ?? 0, oy = v.oy ?? 0;
     g.setTransform(v.ratio, 0, 0, v.ratio, 0, 0); g.clearRect(0, 0, v.w, v.h); if (stamp) { g.fillStyle = '#0b1114'; g.fillRect(0, 0, v.w, v.h); }
     const whole = [v.w / 2 - (v.w * z) / 2 + ox, v.h / 2 - (v.h * z) / 2 + oy, v.w * z, v.h * z]; g.imageSmoothingQuality = 'high';
-    if (z > 1.2 && v.over && image.sharp) {
+    if (z > 1.2 && v.pictured && image.sharp) {   // close up the finer picture itself is drawn, with the squares over it
       const f = m.fit, [x, y] = v.at(-f.x * f.size, -f.y * f.size), side = f.size * v.k, q = image.sharp.width / side, l = Math.max(0, x), u = Math.max(0, y), r = Math.min(v.w, x + side), b = Math.min(v.h, y + side);
       if (r > l && b > u) { g.globalAlpha = SHARP; g.drawImage(image.sharp, (l - x) * q, (u - y) * q, (r - l) * q, (b - u) * q, l, u, r - l, b - u); g.globalAlpha = 1; }
-      g.drawImage(v.over, ...whole);
+      if (v.shade) { const [c, x0, y0, sw, sh] = v.shade; g.drawImage(c, whole[0] + x0 * z, whole[1] + y0 * z, sw * z, sh * z); }
+      // The squares' lines stay thin at any zoom. A clip this close goes without: one line each way looks like a stray cross.
+      if (!stamp) { g.save(); drawSquares({ g, k: v.k, at: v.at }, m.fit, Math.max(10, Math.min(13, v.w / 70)), family); g.restore(); }
     } else g.drawImage(v.base, ...whole);
     if (layer === 'replay') {
       if (view.depth) drawDepthMap(g, v);
@@ -1909,7 +1909,7 @@ export default async function match(id, navCtx) {
       if (iso) { ensureIso(); await Promise.all([isoReady, landReady]); }
       else if (film && ensureIso()) {   // the shadows of buildings and rocks, on the flat map too
         await landReady; const g = base.base.getContext('2d'), c = el('canvas'), side = c.width = c.height = 2048, [x0, y0] = base.at(isoTerrain.x0, isoTerrain.y0), [x1, y1] = base.at(isoTerrain.x0 + isoTerrain.size, isoTerrain.y0 + isoTerrain.size);
-        if (isoTerrain.relief) { paintShadows(c.getContext('2d'), side, isoTerrain, 2); for (const at of [g, base.over?.getContext('2d')]) if (at) { at.save(); at.setTransform(at.canvas.width / w, 0, 0, at.canvas.height / h, 0, 0); at.imageSmoothingQuality = 'high'; at.drawImage(c, x0, y0, x1 - x0, y1 - y0); at.restore(); } }
+        if (isoTerrain.relief) { paintShadows(c.getContext('2d'), side, isoTerrain, 2); base.shade = [c, x0, y0, x1 - x0, y1 - y0]; g.save(); g.setTransform(g.canvas.width / w, 0, 0, g.canvas.height / h, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, x0, y0, x1 - x0, y1 - y0); g.restore(); }
       }
       if (iso && V && zoomed) { const part = Math.min(w, h) / Math.min(V.w, V.h); iso0.panX *= part; iso0.panY *= part; }
       const fit = name && near === 'fight'; if (name) iso0.zoom = +near || followZoom(iso0.zoom);
@@ -2013,7 +2013,8 @@ export default async function match(id, navCtx) {
           if (tips && extras) clipTip(g, v, tipAt(t));
         } };
     },
-    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0] }, { button: exportBox, panel: exportSide } = exportPanel(clipTools);
+    can: () => view.layer === 'replay' || view.layer === 'iso', now: () => ({ bullet: bulletCam, action: view.actionCam, tips: view.replayTips }), labels: () => view.labels, pace: t => bulletSpeed(t)[0],
+    scene: camera => (camera === 'full' ? view.layer : [view.layer, ...(view.layer === 'iso' ? [isoCam.zoom, isoCam.yaw, isoCam.tilt] : [cam.z]), ...(camera !== 'now' ? [] : view.layer === 'iso' ? [isoCam.panX, isoCam.panY] : [cam.ox, cam.oy])].map(n => (+n ? n.toFixed(1) : n)).join()) }, { button: exportBox, panel: exportSide } = exportPanel(clipTools);
   // The Action Cam and the tips as they look on the page, painted into a clip's frame.
   function panelBox(g, x, y, w, h, edge) { g.globalAlpha = .93; g.fillStyle = '#0d1418'; g.beginPath(); g.roundRect(x, y, w, h, 9); g.fill(); g.globalAlpha = 1; g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1; g.stroke(); if (edge) { g.fillStyle = edge; g.beginPath(); g.roundRect(x, y, 4, h, [9, 0, 0, 9]); g.fill(); } }
   function wrapText(g, text, width, most) {
@@ -2169,7 +2170,7 @@ export default async function match(id, navCtx) {
 }
 
 // The export panel: choose any portion of the match (time slice + optional zoomed view), presets, format and quality.
-function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, frame, start, done, can, now, labels, pace }) {
+function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, frame, start, done, can, now, labels, pace, scene }) {
   // What goes into the clip besides the map. Each box starts the way the viewer is set.
   const box = (key, text, help) => { const input = el('input', { type: 'checkbox', onchange: () => { box.touched = true; refresh(); } }); extra[key] = input; return el('label', { class: 'mv-exp-extra', title: help }, input, el('span', {}, el('b', {}, text), el('small', {}, help))); };
   const extra = {}, extras = el('div', { class: 'mv-export-row mv-exp-extras', role: 'group', 'aria-label': 'Include in the clip' },
@@ -2183,7 +2184,11 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   const names = pick('Names', [['tank', 'Tank names'], ['player', 'Player names'], ['none', 'No names']], labels());
   names.addEventListener('change', () => { names.touched = true; });
   const near = pick('Distance', [['fight', 'Whole fight'], ['0', 'As on screen'], ['5', 'Close'], ['8', 'Very close'], ['11', 'Right up close']], 'fight');
-  const format = pick('Format', [['webm', 'WebM video'], ['gif', 'GIF']], 'webm');
+  const format = pick('Format', [['mp4', 'MP4 video'], ['webm', 'WebM video'], ['gif', 'GIF']], 'mp4'), able = new Map();
+  // MP4 needs this PC's graphics card, at the size picked: without it the clip is a WebM. Asked once for each size.
+  const mp4At = (h, rate) => { const { w } = dims(h), key = `${w}x${h}@${rate}`; let q = able.get(key); if (!q) { able.set(key, q = { yes: true }); q.ready = canMp4(w, h, rate).then(yes => { q.yes = yes; if (!yes) refresh(); }); } return q; };
+  const settle = () => Promise.all([2160, 1440, 1080, 720, 540].flatMap(h => [mp4At(h, +fps.value).ready, mp4At(h, 30).ready]));
+  const formatFor = (h = +scale.value, rate = +fps.value) => (format.value === 'mp4' && !mp4At(h, rate).yes ? 'webm' : format.value);
   const scale = pick('Resolution', [['720', '720p'], ['1080', '1080p'], ['1440', '1440p'], ['2160', '4K']], '1080');
   const shape = pick('Shape', [['1', 'Square'], [String(16 / 9), 'Wide 16:9']], '1');
   const fps = pick('Frames per second', [['10', '10 fps'], ['15', '15 fps'], ['30', '30 fps'], ['60', '60 fps']], '30');
@@ -2202,9 +2207,10 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   const LAYOUT = 760, even = n => Math.round(n / 2) * 2;
   const dims = (h = +scale.value) => { const w = even(h * +shape.value); return { w, h, cssW: w / h * LAYOUT, ratio: h / LAYOUT }; };
   const bitrate = () => { const { w, h } = dims(); return clamp(w * h * +fps.value * +quality.value, 1e6, 80e6); };
-  // Every frame gets the same picture quality, so the size depends on how much moves. Bits per pixel measured on real 4K clips; smaller pictures need more for each pixel.
-  const QUANT = { '0.05': [50, .032], '0.12': [38, .04], '0.25': [24, .074] };
-  const likely = (secs, height, rate = +fps.value, q = quality.value) => { const { w, h } = dims(height); return secs * w * h * rate * QUANT[q][1] * (8294400 / (w * h)) ** .35 * (area.value === 'full' ? .75 : area.value[0] === '@' && near.value === 'fight' ? 1.8 : 1.1 * Math.sqrt(+speed.value)) / 8e6; };
+  // Every frame gets the same picture quality, so the size depends on how much moves. Bits per pixel at 1080p and 60 fps, measured on real clips; smaller pictures and
+  // fewer frames a second need more for each pixel. That is only a first guess: `real` is how far off it is for this very clip, from samples of it (measure).
+  const BITS = { webm: { '0.05': .096, '0.12': .12, '0.25': .185 }, mp4: { '0.05': .045, '0.12': .075, '0.25': .115 } }; let real = 1;
+  const likely = (secs, height, rate = +fps.value, q = quality.value) => { const { w, h } = dims(height); return real * secs * w * h * rate * (BITS[formatFor(h, rate)] ?? BITS.webm)[q] * (2073600 / (w * h)) ** .4 * (60 / rate) ** .5 * (area.value === 'full' ? .8 : area.value[0] === '@' && near.value === 'fight' ? 1 : .5) * (extra.bullet.checked ? 1 : Number(speed.value) ** .4) / 8e6; };
   // The most the pictures may take, in bytes: the limit less the sound and a little to spare. How far below the quality asked for that is: 1 fits as it is.
   const room = secs => (+limit.value ? Math.max(1e5, +limit.value * 1e6 * .96 - (extra.sound.checked ? secs * 17500 : 0)) : Infinity);
   // What a clip is made at. When the limit is too small for what was picked, quality goes down to Good first, then 60 frames a second to 30, and only then the size: that order keeps the picture sharp longest.
@@ -2214,7 +2220,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     return { h, f, over: over(h, f), tight: over(h, f, floor) > 3 };
   };
   const sizeText = secs => { const { h, f, over, tight } = plan(secs), less = [h < +scale.value ? `${h}p` : null, f < +fps.value ? `${f} fps` : null].filter(Boolean).join(' and ');
-    return `${over <= 1 ? `roughly ${Math.max(1, Math.round(likely(secs, h, f)))} MB` : `kept under ${limit.value} MB`}${less ? `, made at ${less} so it stays sharp` : ''}${tight ? '. That is tight: a shorter clip will look better' : ''}`; };
+    const mb = Math.max(1, Math.round(likely(secs, h, f)));
+    return `${over <= 1 ? `roughly ${mb} MB${measured === clipKey() || !open ? '' : ' (measuring…)'}` : `kept under ${limit.value} MB, so quality is reduced (full quality takes roughly ${mb} MB)`}${less ? `, made at ${less} so it stays sharp` : ''}${tight ? '. That is tight: a shorter clip will look better' : ''}`; };
   const sizeNote = el('small', { class: 'note' });
   const setRange = (t0, t1) => {
     const a = clamp(t0, 0, end), b = clamp(t1, Math.min(end, a + 1), end);
@@ -2224,7 +2231,23 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
   // How far each frame moves the match on: a fixed step, or the Bullet cam's own pace.
   const stepAt = (t, rate) => (extra.bullet.checked ? pace(t) : +speed.value) / rate;
   const framesFor = (a, b, rate = +fps.value) => { let n = 1; for (let t = a; t < b && n < 40000; t += stepAt(t, rate)) n++; return n; };
+  // A second after the last change, short samples of the clip are made the way it will be, to see how large it gets. The size shown until then is a guess.
+  let measured = null, sceneAt = null, open = false, turn = 0, timer = {}, job = null, busy = false;   // busy: Export was pressed and waits for the size
+  const sceneKey = () => [from.value, to.value, area.value, near.value, shape.value, names.value, extra.film.checked, extra.bullet.checked || speed.value, scene(area.value)].join('|'), clipKey = () => [sceneKey(), formatFor(), quality.value, fps.value].join('|');
+  const measure = async () => {
+    const key = clipKey(), mine = ++turn, a = clamp(parseClock(from.value) ?? 0, 0, end), b = clamp(parseClock(to.value) ?? 0, 0, end), rate = +fps.value, kind = formatFor(), h = Math.min(1080, +scale.value), stale = () => mine !== turn || !open;
+    if (kind === 'gif' || !(b > a) || measured === key) return;
+    try {
+      const times = [a], count = framesFor(a, b); while (times.length < count) times.push(Math.min(b, times.at(-1) + stepAt(times.at(-1), rate)));
+      const { w, cssW, ratio } = dims(h), made = await frame(cssW, LAYOUT, ratio, area.value[0] === '@' ? { follow: area.value.slice(1) } : area.value, { film: extra.film.checked, labels: names.value, near: area.value[0] === '@' ? near.value : 0, from: a, to: b, fps: rate });
+      if (stale()) return; made.off.width = w; made.off.height = h;
+      const bytes = await sampleSize({ canvas: made.off, fps: rate, format: kind, quantizer: QUANTIZER[kind][quality.value], total: times.length, draw: i => made.draw(times[i]), stale }); if (stale()) return;
+      if (bytes) real *= bytes / 1e6 / likely(times.length / rate, h, rate);
+    } catch { /* the guess stays */ }
+    if (stale()) return; measured = key; refresh();
+  };
   const refresh = () => {
+    if (open && !job && !busy) { const key = clipKey(), s = sceneKey(); if (s !== sceneAt) { sceneAt = s; real = 1; } if (key !== measured && key !== timer.key) { turn++; clearTimeout(timer.id); timer = { key, id: setTimeout(() => measure().finally(() => { timer = {}; }), 1000) }; } }
     const follow = getFollow();   // locking on a tank picks it here too
     if (follow !== lastFollow) { if (follow) area.value = `@${follow}`; else if (area.value === `@${lastFollow}`) area.value = 'full'; lastFollow = follow; }
     const okay = can(); if (!box.touched) for (const [k, on] of Object.entries(now())) extra[k].checked = on;
@@ -2233,7 +2256,7 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     near.disabled = area.value[0] !== '@'; near.title = near.disabled ? 'For clips that follow a tank' : '';
     speed.disabled = extra.bullet.checked; speed.title = extra.bullet.checked ? 'Bullet cam sets the speed' : '';
     if (format.value === 'gif' && +scale.value > 720) scale.value = '720';
-    const { w, h } = dims(); sizeNote.textContent = `${w} × ${h} px`;
+    const { w, h } = dims(); sizeNote.textContent = `${w} × ${h} px${format.value !== 'gif' && formatFor() !== format.value ? ', as WebM: this PC can\'t make MP4 at this size' : ''}`;
     quality.disabled = limit.disabled = extra.sound.disabled = format.value === 'gif';
     if (format.value === 'gif' && +fps.value > 15) fps.value = '15';
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
@@ -2255,11 +2278,11 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     const url = URL.createObjectURL(blob), a = el('a', { href: url, download: `tyr-${(map ?? 'match').replace(/\W+/g, '-').toLowerCase()}-${clock(a0).replace(':', 'm')}-${clock(b0).replace(':', 'm')}.${ext}` });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
   };
-  let job = null;
   go.addEventListener('click', async () => {
     if (job) return job.cancel();
     const t0 = parseClock(from.value), t1 = parseClock(to.value);
     if (t0 == null || t1 == null || t1 <= t0 || t0 < 0) { status.textContent = 'Use m:ss times, with the end after the start.'; return; }
+    if (format.value !== 'gif') { clearTimeout(timer.id); timer = {}; busy = go.disabled = true; status.textContent = 'Getting ready…'; await settle(); await measure(); busy = go.disabled = false; }
     const bullet = extra.bullet.checked, pick1 = +speed.value, stepOf = t => (bullet ? pace(t) : pick1) / rate, last = Math.min(t1, end), first = clamp(t0, 0, end), made0 = format.value === 'gif' ? { h: +scale.value, f: +fps.value } : plan(framesFor(first, last) / +fps.value), rate = made0.f;
     if (!(last > first)) { status.textContent = 'That range is past the end of the match.'; return; }
     const total = framesFor(first, last, rate), { w: outW, h: outH, cssW, ratio } = dims(made0.h), camera = area.value[0] === '@' ? { follow: area.value.slice(1) } : area.value;
@@ -2281,10 +2304,10 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
       download(gif.done(), 'gif', first, last); return finish('GIF saved.');
     }
     // Every frame is drawn, then encoded with its own exact time. A slow frame makes the export take longer, never the video stutter.
-    const most = +limit.value; let video;
+    const most = +limit.value, kind = formatFor(outH, rate); let video;
     try {
       if (off.width !== outW || off.height !== outH) { off.width = outW; off.height = outH; }
-      video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), quantizer: QUANT[quality.value][0], limit: room(total / rate), total, guess: size * 1e6 });
+      video = await videoWriter({ canvas: off, fps: rate, bitrate: bitrate(), format: kind, quantizer: QUANTIZER[kind][quality.value], limit: room(total / rate), total, guess: size * 1e6 });
       const began = performance.now(), times = []; let shown = began;
       for (let i = 0, t = first; i < total; i++, t = Math.min(last, t + stepOf(t))) {
         if (cancelled) { video.cancel(); return finish('Cancelled.'); }
@@ -2293,8 +2316,8 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
         if (at - shown > 60) { const left = (at - began) / (i + 1) * (total - i - 1) / 1000; shown = at; status.textContent = `Making the video… ${Math.floor((i + 1) / total * 100)}%${at - began > 2000 ? ` · about ${left < 60 ? `${Math.ceil(left)} s` : clock(left)} left` : ''}`; await new Promise(r => setTimeout(r)); }
       }
       status.textContent = 'Finishing…';
-      const audio = extra.sound.checked ? await soundtrack(placeSounds(sounds(), times, rate), times.length / rate).catch(() => null) : null;
-      const file = await video.finish(audio); download(file, 'webm', first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB${most && file.size > most * 1e6 ? `, over the ${most} MB you picked: try a lower resolution or a shorter clip` : ''}${extra.sound.checked && !audio ? ', without sound: this PC can\'t encode it' : ''}.`);
+      const audio = extra.sound.checked ? await soundtrack(placeSounds(sounds(), times, rate), times.length / rate, kind).catch(() => null) : null;
+      const file = await video.finish(audio); download(file, kind, first, last); finish(`Video saved: ${outW} × ${outH}, ${rate} fps, ${(file.size / 1e6).toFixed(1)} MB${most && file.size > most * 1e6 ? `, over the ${most} MB you picked: try a lower resolution or a shorter clip` : ''}${extra.sound.checked && !audio ? ', without sound: this PC can\'t encode it' : ''}.`);
     } catch (err) { video?.cancel(); finish(`Could not make the video: ${err.message}`); }
   });
   const nowBtn = input => el('button', { class: 'act ghost small', type: 'button', title: 'Use the moment on screen', onclick: () => { input.value = clock(getNow()); refresh(); } }, 'Now');
@@ -2313,11 +2336,11 @@ function exportPanel({ end, map, fights = [], getNow, seek, getFollow, players, 
     picks(['Camera', area, 'wide'], ['Distance', near], ['Speed', speed], ['Largest file', limit, 'wide']),
     el('details', { class: 'mv-exp-more' }, el('summary', {}, 'More options'),
       picks(['Resolution', scale], ['Frames', fps], ['Quality', quality], ['Shape', shape], ['Format', format], ['Names', names]), extras,
-      el('p', { class: 'note' }, 'Whole fight keeps the enemies near the tank in frame; the other distances keep the tank in the middle. GIFs are 720p and 900 frames at most, with no sound.')),
+      el('p', { class: 'note' }, 'Whole fight keeps the enemies near the tank in frame; the other distances keep the tank in the middle. MP4 plays on phones and in most apps, and takes about half the space of WebM. GIFs are 720p and 900 frames at most, with no sound.')),
     el('div', { class: 'mv-exp-end' }, clipInfo, el('div', { class: 'mv-export-row' }, go, sizeNote), status));
   const button = el('button', { class: 'act mv-export', type: 'button', 'aria-expanded': 'false', onclick: () => show(panel.hidden) }, 'Export clip');
   const show = on => {
-    panel.hidden = !on; button.setAttribute('aria-expanded', String(on)); panel.parentElement?.classList.toggle('exporting', on); refresh();
+    open = on; if (!on) turn++; panel.hidden = !on; button.setAttribute('aria-expanded', String(on)); panel.parentElement?.classList.toggle('exporting', on); refresh();
     if (on) panel.scrollIntoView({ block: 'nearest' }); else button.focus();
   };
   return { button, panel };

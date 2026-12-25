@@ -69,11 +69,11 @@ export function drawHeat(p, points, size, least = 0) {
 }
 
 // The same squares as the in-game minimap: A to J down, 1 to 0 across.
-export function drawSquares(p, fit, font = 12) {
+export function drawSquares(p, fit, font = 12, family = css('--sans')) {
   const at = (u, v) => p.at((u - fit.x) * fit.size, (v - fit.y) * fit.size), cell = fit.size * p.k / 10;
   p.g.strokeStyle = 'rgba(255,255,255,.16)'; p.g.lineWidth = 1; p.g.beginPath();
   for (let i = 0; i <= 10; i++) { p.g.moveTo(...at(i / 10, 0)); p.g.lineTo(...at(i / 10, 1)); p.g.moveTo(...at(0, i / 10)); p.g.lineTo(...at(1, i / 10)); }
-  p.g.stroke(); p.g.fillStyle = state.colors.soft; p.g.font = `${font}px ${css('--sans')}`;
+  p.g.stroke(); p.g.fillStyle = state.colors.soft; p.g.font = `${font}px ${family}`;
   for (let i = 0; i < 10; i++) { const [x, y] = at(0, i / 10), [u, v] = at(i / 10, 0); p.g.fillText('ABCDEFGHIJ'[i], x - 16, y + cell / 2 + 4); p.g.fillText('1234567890'[i], u + cell / 2 - 3, v + 13); }
 }
 

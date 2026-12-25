@@ -165,5 +165,8 @@ const assert = require('assert'), path = require('path'), { pathToFileURL } = re
   const drawnBars = (...a) => { const out = [], g = { fillStyle: '', fillRect: (x, y, w, h) => out.push([g.fillStyle, +w.toFixed(1), h]) }; drawBars(g, 50, 10, 40, ...a); return Object.fromEntries(out.map(([c, w]) => [c, w])); };
   assert.equal(drawnBars(.6, null, null)['#4ade80'], 24); assert.equal(drawnBars(.6, null, null)['#2563eb'], undefined); assert.equal(drawnBars(.4, null, null)['#fbbf24'], 16); assert.equal(drawnBars(.1, null, null)['#f87171'], 4);
   { const b = drawnBars(1, .75, castsHeld(.75, 100, 50)); assert.equal(b['#2563eb'], 30); assert.equal(b['#7db8fc'], 20); assert.equal(b['#0b1114'], 1); }   // three quarters full: one cast of two paid for
+  // A ring round a tank that only says an ability is on is left out while the name says it too.
+  const { ringShown } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../tyr_tracker/web/viewmath.js')));
+  assert.deepEqual(['missile', 'jet', 'raise'].map(k => ringShown(k, 'tank')), [false, false, false]); assert.equal(ringShown('missile', 'none'), true); assert.deepEqual(['sonar', 'heal', 'shell'].map(k => ringShown(k, 'tank')), [true, true, true]);
   console.log('viewmath ok');
 })().catch(e => { console.error(e); process.exit(1); });

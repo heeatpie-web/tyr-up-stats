@@ -2,7 +2,7 @@
 // viewer, off the page, the same way "Export clip" does it.
 import { el, num, plural } from './core.js';
 import match from './views/match.js';
-import { videoWriter } from './webm.js';
+import { QUANTIZER, canMp4, videoWriter } from './webm.js';
 import { placeSounds, soundtrack } from './sound.js';
 
 const LAYOUT = 760, FADE = 0.35, TITLE = 3.2;   // px high the picture is laid out at; seconds of fade and of title
@@ -21,11 +21,11 @@ function title(g, w, h, m, n, of, into) {
   font(26, 800); g.fillStyle = '#f1f5f4'; g.fillText(head, 42, top + 49); font(17, 600); g.fillStyle = '#c3cfcd'; g.fillText(line, 42, top + 74); g.restore();
 }
 
-// Makes the video. say(text) hears how far it is; stopped() is asked before every frame. Returns { file, sound, skipped } or null when stopped.
+// Makes the video. say(text) hears how far it is; stopped() is asked before every frame. Returns { file, format, sound, skipped } or null when stopped.
 export async function makeReel(moments, { height = 1080, fps = 30, say = () => {}, stopped = () => false } = {}) {
   const width = Math.round(height * 16 / 9 / 2) * 2, out = el('canvas', { width, height }), g = out.getContext('2d', { alpha: false });
   const total = moments.reduce((n, m) => n + Math.max(1, Math.round((m.end - m.start) * fps)), 0), heard = [];
-  const video = await videoWriter({ canvas: out, fps, bitrate: width * height * fps * 0.12, quantizer: 38 });
+  const format = await canMp4(width, height, fps) ? 'mp4' : 'webm', video = await videoWriter({ canvas: out, fps, format, bitrate: width * height * fps * 0.12, quantizer: QUANTIZER[format]['0.12'] });
   let done = 0, made = 0, skipped = 0, shown = 0, open = null; const began = performance.now();
   try {
     for (const [i, m] of moments.entries()) {
@@ -49,7 +49,7 @@ export async function makeReel(moments, { height = 1080, fps = 30, say = () => {
     }
     if (!made) throw new Error('None of these matches could be drawn.');
     say('Finishing…');
-    const audio = await soundtrack(heard, made / fps).catch(() => null);
-    return { file: await video.finish(audio), sound: !!audio, skipped };
+    const audio = await soundtrack(heard, made / fps, format).catch(() => null);
+    return { file: await video.finish(audio), format, sound: !!audio, skipped };
   } catch (error) { video.cancel(); throw error; }
 }

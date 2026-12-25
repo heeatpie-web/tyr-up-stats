@@ -6,7 +6,7 @@
 // puts the ground back over a tank that stands behind a hill.
 
 import { FLAT, MAPS, VERSION, blockMesh, floorAt, spansOf } from './relief.js';
-import { ABILITY_FX, BLAST, bubbleRadius, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
+import { ABILITY_FX, ringShown, BLAST, bubbleRadius, RAMP, SMOKE_WALL, TRACER, WALL, blocksLeft, curveAt, deployForm, flightForm, flightHeight, flightNow, flightShare, turnedBy, layoutLabels, stands, tankScale, tracerFade, trackMarks, turretJoint, wallLevels, windowAt } from './viewmath.js';
 import { renderer } from './gl3d.js';
 import { filmLook } from './film.js';
 import { drawBadges, drawEye, outAt } from './modules.js';
@@ -793,7 +793,7 @@ export function drawIsoFrame({ g, w, h, ratio, terrain, cam, t, P, shots, abilit
     if (view.abilities) {
       const wins = (tk.p.wins ?? []).filter(q => t >= q.t0 && t <= q.t1 + 0.4);
       for (const q of wins) {
-        const fx = ABILITY_FX[q.kind]; if (!fx || q.kind === 'bubble' || q.kind === 'smoke') continue;
+        const fx = ABILITY_FX[q.kind]; if (!fx || q.kind === 'bubble' || q.kind === 'smoke' || !ringShown(q.kind, view.labels)) continue;
         const age = t - q.t0, left = clamp((q.t1 - t) / 0.4, 0, 1), cx = tk.here.x, cy = tk.here.y, r0 = at.reach * 1.25;
         if (q.kind === 'cloak') { for (let n = 0; n < 3; n++) ringG(cx, cy, at.gz, r0 * (0.8 + 0.35 * ((age * 0.8 + n / 3) % 1)), fx.color, 1.2, 0.5 * left); continue; }
         if (q.kind === 'jet') { if (t < q.tForm) ringG(cx, cy, at.gz, r0 * (1.6 - 0.9 * ((t - q.t0) / Math.max(0.3, q.tForm - q.t0))), fx.color, 2, 0.9); continue; }

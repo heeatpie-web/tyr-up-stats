@@ -67,8 +67,8 @@ minimap position say so. Few matches make a weak pattern, and the page says that
 
 Open Replays and press Watch on a match. Matches marked "No replay" come from Tyr's log and can't be played.
 Click a tank for its build and stats; double-click it (or press F) to have the view follow
-it. Export clip saves a WebM video up to 4K, or a GIF, of the whole map, the current view or
-one tank, with the names, distance and Action cam you pick. "Wins vs losses" shows where your team stood in your other games on that map.
+it. Export clip saves an MP4 or WebM video up to 4K, or a GIF, of the whole map, the current
+view or one tank, with the names, distance and Action cam you pick. "Wins vs losses" shows where your team stood in your other games on that map.
 
 **Someone else's replay:** drop a `.replay` file on the window, or use "Open a replay" on the
 Replays page. It stays apart from your own matches and never counts in your stats.

@@ -178,6 +178,11 @@ export const ABILITY_FX = {
   ramp: { label: 'Launch ramp', short: 'Ramp', color: '#fcd34d' },
 };
 
+// Abilities whose ring round the tank only says that they are on. The coloured word after the tank's name says the same, so the ring is drawn
+// only when names are off. A pulse, a flash or the shell's plates show something of their own and always stay.
+const RING_ONLY = new Set(['cloak', 'jet', 'siege', 'raise', 'drone', 'mines', 'missile', 'wall']);
+export const ringShown = (kind, labels) => labels === 'none' || !RING_ONLY.has(kind);
+
 // Which game cues start and end each ability. `end` lists the cues that close it (exact); without one the window
 // is `dur` seconds long (an estimate). `form` is the cue where the body changes shape (the jet).
 const FAMILIES = [

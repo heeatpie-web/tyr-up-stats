@@ -51,7 +51,7 @@ function highlights(box, { moments, estimated }, day, left, onLeave) {
       const made = await makeReel(moments.filter((_, i) => picks[i].checked), { height: +size.value, fps: +fps.value, say: text => { status.textContent = text; }, stopped: () => stop });
       if (!made) status.textContent = 'Cancelled.';
       else {
-        const url = URL.createObjectURL(made.file), a = el('a', { href: url, download: `tyr-highlights-${day}.webm` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+        const url = URL.createObjectURL(made.file), a = el('a', { href: url, download: `tyr-highlights-${day}.${made.format}` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
         status.textContent = `Reel saved: ${(made.file.size / 1e6).toFixed(0)} MB${made.sound ? '' : ', without sound: this PC can\'t encode it'}${made.skipped ? `. ${plural(made.skipped, 'moment')} couldn't be drawn` : ''}.`;
       }
     } catch (error) { status.textContent = `Couldn't make the reel: ${error.message}`; }

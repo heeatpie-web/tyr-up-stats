@@ -299,9 +299,9 @@ export function mixer(placed) {
   };
 }
 
-// Encodes the sound of a clip `seconds` long. Returns { head, packets: [{ data, ms }] } for writeWebm, or null when this PC can't.
-export async function soundtrack(placed, seconds) {
-  const config = { codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: 112000 };
+// Encodes the sound of a clip `seconds` long: Opus for WebM, AAC for MP4. Returns { head, packets: [{ data, ms }] } for writeWebm or writeMp4, or null when this PC can't.
+export async function soundtrack(placed, seconds, format = 'webm') {
+  const config = { sampleRate: RATE, numberOfChannels: 2, ...(format === 'mp4' ? { codec: 'mp4a.40.2', bitrate: 128000 } : { codec: 'opus', bitrate: 112000 }) };
   if (!globalThis.AudioEncoder || !(await AudioEncoder.isConfigSupported(config).catch(() => null))?.supported) return null;
   const packets = []; let head = null, failed = null;
   const encoder = new AudioEncoder({ error: e => { failed = e; }, output: (chunk, meta) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); packets.push({ data, ms: Math.round(chunk.timestamp / 1000) }); const d = meta?.decoderConfig?.description; if (d) head ??= new Uint8Array(ArrayBuffer.isView(d) ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d); } });

@@ -1,4 +1,6 @@
-// Writes a WebM video file from already encoded frames (no dependencies, no page needed, so it is tested in Node).
+import { writeMp4 } from './mp4.js';
+
+// Makes videos: encodes a canvas frame by frame (videoWriter, for WebM and MP4) and writes the WebM file (no dependencies, no page needed, so it is tested in Node).
 //
 // MediaRecorder stamps frames with the clock on the wall: a frame that took half a second to draw became a half-second
 // freeze, and the file had no length or index, so players couldn't seek. Here every frame carries its own exact time, and
@@ -62,67 +64,103 @@ const soundTrack = head => node(0xAE, node(0xD7, uint(2)), node(0x73C5, uint(2))
 
 // Keeps a clip under `limit` bytes. Every frame gets the picture quality asked for (`base`, 0 best to 63 worst) as long as the clip is on
 // course to fit; when it isn't, quality drops just enough, a few steps per frame at most. next() is the quantizer for the
-// following frame, took(bytes, quantizer) reports each finished one. STEP: how many quantizer steps halve a frame's size, roughly; it is
-// corrected all the time by what frames really take.
-export function pacer({ base, limit = Infinity, total, fps, guess = null }) {
-  const STEP = 18, span = Math.max(8, Math.round(fps * 2)), recent = [], inside = []; let used = 0, q = base, sent = 0;   // inside: the quantizers of frames the encoder still holds
+// following frame, took(bytes, quantizer) reports each finished one. step: how many quantizer steps halve a frame's size, roughly; it is
+// corrected all the time by what frames really take. worst: the end of the scale.
+export const SCALE = { webm: { step: 18, worst: 63 }, mp4: { step: 4.6, worst: 48 } };   // VP9, and H.264 as measured on an NVIDIA card
+export function pacer({ base, limit = Infinity, total, fps, guess = null, step: STEP = 18, worst = 63 }) {
+  const fine = STEP / 18, span = Math.max(8, Math.round(fps * 2)), recent = [], inside = []; let used = 0, q = base, sent = 0;   // inside: the quantizers of frames the encoder still holds
   const go = () => { sent++; inside.push(Math.round(q)); return inside.at(-1); };
-  if (guess && limit < Infinity) q = Math.min(63, Math.max(base, base + STEP * Math.log2(guess / limit)));
+  if (guess && limit < Infinity) q = Math.min(worst, Math.max(base, base + STEP * Math.log2(guess / limit)));
   return {
     next() {
       if (limit === Infinity || recent.length < Math.min(span, 12)) return go();
       const mean = list => list.reduce((n, r) => n + r, 0) / list.length, last = recent.slice(-10).sort((a, b) => a - b).slice(0, -1);
       const heavy = Math.max(mean(recent), mean(last));   // the size of a frame at quantizer 0, over two seconds or, when it has just got busy, over the last few frames (without a keyframe)
       const held = inside.reduce((n, at) => n + mean(recent) * 2 ** (-at / STEP), 0), each = Math.max(1, (limit * .95 - used - held) / Math.max(1, total - sent));   // a twentieth is kept back for the end
-      const want = Math.min(63, Math.max(base, STEP * Math.log2(heavy / each))); q += Math.max(-.5, Math.min(want - q > 6 ? 4 : 1.5, want - q)); return go();
+      const want = Math.min(worst, Math.max(base, STEP * Math.log2(heavy / each))); q += Math.max(-.5 * fine, Math.min((want - q > 6 * fine ? 4 : 1.5) * fine, want - q)); return go();
     },
     took(bytes, at) { used += bytes; inside.shift(); recent.push(bytes * 2 ** (at / STEP)); if (recent.length > span) recent.shift(); },
   };
 }
 
 // The bitrate for what is left of a clip that has to stay under `limit` bytes: what is left of the room, over the seconds left. Asked again at
-// every keyframe, so a busy stretch is paid back by the rest. sent: frames given to the encoder, came: frames it has returned, `used` bytes in all.
-export function rateLeft({ limit, total, fps, sent, came, used }) {
-  const even = limit * .95 / total, held = (sent - came) * (came ? used / came : even), each = (limit * .95 - used - held) / Math.max(1, total - sent);
+// few seconds, so a busy stretch is paid back by the rest. sent: frames given to the encoder, came: frames it has returned, `used` bytes in all.
+// keys: how many keyframes are still to come, keySize: what one takes beyond an ordinary frame. That much is kept back for them.
+export function rateLeft({ limit, total, fps, sent, came, used, keys = 0, keySize = 0 }) {
+  const even = limit * .95 / total, held = (sent - came) * (came ? used / came : even), each = (limit * .95 - used - held - keys * keySize) / Math.max(1, total - sent);
   return Math.round(Math.max(even * .25, Math.min(even * 2.5, each)) * fps * 8);
 }
 
+// With a bitrate, the encoder gives a keyframe about six frames' worth of it at most, however much the picture needs. In a clip with little to spare
+// that turned the whole picture to mush for a moment at every keyframe. So the bitrate goes up for that one frame, and keyframes come less often.
+export const bytesOf = d => new Uint8Array(ArrayBuffer.isView(d) ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d);
+const KEY_BOOST = 6, KEY_CAP = 6;
 const CODECS = [['vp09.00.51.08', 'V_VP9'], ['vp8', 'V_VP8']];
+// The settings for one picture quality throughout, in either format.
+const steadyFor = (format, width, height, fps) => (format === 'mp4' ? h264(width, height, fps) : { codec: CODECS[0][0], width, height, framerate: fps, bitrateMode: 'quantizer', latencyMode: 'quality' });
+// MP4 (H.264) plays on phones and in most apps. It is made only by a graphics card that takes a quality for each frame: for the same picture its files are
+// about half the size of the WebM ones, while the browser's own H.264 encoder is worse than its VP9. A bitrate is no use there: changing it midway did nothing.
+const h264 = (width, height, fps) => { const blocks = Math.ceil(width / 16) * Math.ceil(height / 16), level = blocks <= 8704 && blocks * fps <= 522240 ? '2a' : blocks * fps <= 983040 ? '33' : '34';
+  return { codec: `avc1.6400${level}`, width, height, framerate: fps, bitrateMode: 'quantizer', latencyMode: 'quality', hardwareAcceleration: 'prefer-hardware', avc: { format: 'avc' } }; };
+export const canMp4 = async (width, height, fps) => !!(globalThis.VideoEncoder && globalThis.AudioEncoder && (await VideoEncoder.isConfigSupported(h264(width, height, fps)).catch(() => null))?.supported
+  && (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }).catch(() => null))?.supported);
+// The quantizer for each of the export panel's qualities.
+export const QUANTIZER = { webm: { '0.05': 50, '0.12': 38, '0.25': 24 }, mp4: { '0.05': 27, '0.12': 22, '0.25': 18 } };
+
+// How large a clip will be: the same settings make files five times apart, depending on what happens in it. So a few short runs of frames from all over
+// the clip are really encoded. draw(i) puts frame i of `total` on the canvas; stale() is asked before each one. Returns bytes, or null when it can't tell.
+export const sampleSpots = (total, spots = 5, run = 8) => { const n = Math.min(spots, total), long = Math.min(run, Math.floor(total / n)); return Array.from({ length: n }, (_, s) => { const at = Math.round((s + .5) / n * total - long / 2); return Array.from({ length: long }, (_, k) => Math.max(0, Math.min(total - 1, at + k))); }); };
+export const sizeOf = ({ keys, rest, total, fps }) => { const mean = list => list.reduce((n, v) => n + v, 0) / (list.length || 1), count = Math.ceil(total / Math.max(2, Math.round(fps * 2))); return count * mean(keys) + (total - count) * mean(rest); };
+export async function sampleSize({ canvas, fps, format, quantizer, total, draw, stale = () => false }) {
+  const { width, height } = canvas, config = steadyFor(format, width, height, fps); if (!total || !globalThis.VideoEncoder || !(await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported) return null;
+  const keys = [], rest = []; let failed = false, count = 0;
+  const encoder = new VideoEncoder({ output: chunk => { (chunk.type === 'key' ? keys : rest).push(chunk.byteLength); }, error: () => { failed = true; } }); encoder.configure(config);
+  for (const run of sampleSpots(total)) for (const [k, i] of run.entries()) {
+    await new Promise(done => setTimeout(done)); if (failed || stale()) { if (encoder.state !== 'closed') encoder.close(); return null; }
+    await draw(i); const frame = new VideoFrame(canvas, { timestamp: Math.round(count++ * 1e6 / fps), alpha: 'discard' }); encoder.encode(frame, { keyFrame: !k, [format === 'mp4' ? 'avc' : 'vp9']: { quantizer } }); frame.close();
+  }
+  await encoder.flush().catch(() => { failed = true; }); if (encoder.state !== 'closed') encoder.close();
+  return failed || !keys.length ? null : sizeOf({ keys, rest: rest.length ? rest : keys, total, fps });
+}
+
 // Encodes a canvas frame by frame: await add() after each drawing, then finish() for the file.
 // quantizer (0 best, 63 worst) asks for the same picture quality in every frame, so a calm scene makes a small file.
 // But even its worst is close to flawless (Chromium's 63 is 64 on VP9's own scale of 255), so it can't make a small file of a busy clip: 4K at 60 a
 // second took 131 MB for 30 s. A bitrate can, though it gets used up even when little moves. So: the quantizer while the clip fits, else a bitrate.
 // limit: the most bytes the pictures may take, for a clip of `total` frames; guess: how many they would take without one.
-export async function videoWriter({ canvas, fps, bitrate, quantizer, limit = Infinity, total = 0, guess = null }) {
+export async function videoWriter({ canvas, fps, format = 'webm', bitrate, quantizer, limit = Infinity, total = 0, guess = null }) {
   if (!globalThis.VideoEncoder) throw new Error('This browser can\'t make videos. Use the desktop app, or pick GIF.');
-  const { width, height } = canvas; let config, webmCodec;
-  const steady = { codec: CODECS[0][0], width, height, framerate: fps, bitrateMode: 'quantizer', latencyMode: 'quality' };
-  const tight = guess != null && guess > limit * .5;   // the guess can be half of what a busy clip takes
-  if (quantizer != null && !tight && (await VideoEncoder.isConfigSupported(steady).catch(() => null))?.supported) { config = steady; webmCodec = CODECS[0][1]; }
+  const { width, height } = canvas, mp4 = format === 'mp4'; let config, webmCodec;
+  const steady = steadyFor(format, width, height, fps);
+  const tight = guess != null && guess > limit * .7;   // some room for a clip busier than guessed
+  if (mp4) { if (!await canMp4(width, height, fps)) throw new Error(`This PC can't make MP4 at ${width} × ${height}. Pick WebM, or a smaller size.`); config = steady; }
+  else if (quantizer != null && !tight && (await VideoEncoder.isConfigSupported(steady).catch(() => null))?.supported) { config = steady; webmCodec = CODECS[0][1]; }
   else for (const [codec, name] of CODECS) {
     const c = { codec, width, height, framerate: fps, bitrate: limit < Infinity ? Math.min(bitrate, rateLeft({ limit, total, fps, sent: 0, came: 0, used: 0 })) : bitrate, bitrateMode: 'variable', latencyMode: 'quality' };
     if ((await VideoEncoder.isConfigSupported(c).catch(() => null))?.supported) { config = c; webmCodec = name; break; }
   }
   if (!config) throw new Error(`This PC can't encode video at ${width} × ${height}. Pick a smaller size.`);
-  const pace = pacer({ base: quantizer, limit, total, fps, guess }), asked = []; let used = 0;
-  const frames = []; let count = 0, failed = null, color = null;
+  const pace = pacer({ base: quantizer, limit, total, fps, guess, ...SCALE[format] }), asked = []; let used = 0;
+  const frames = []; let count = 0, failed = null, color = null, avcC = null, keySize = KEY_BOOST * KEY_CAP * limit * .95 / Math.max(1, total);   // a guess, until the first one is back
   const encoder = new VideoEncoder({
-    output: (chunk, meta) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); used += data.length; pace.took(data.length, asked[frames.length]); frames.push({ data, key: chunk.type === 'key' }); color ??= meta?.decoderConfig?.colorSpace ?? null; },
+    output: (chunk, meta) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); used += data.length; pace.took(data.length, asked[frames.length]); if (chunk.type === 'key') keySize = frames.length ? Math.max(keySize, data.length) : data.length; frames.push({ data, key: chunk.type === 'key', at: Math.round(chunk.timestamp * fps / 1e6) }); if (mp4 && !avcC && meta?.decoderConfig?.description) avcC = bytesOf(meta.decoderConfig.description); color ??= meta?.decoderConfig?.colorSpace ?? null; },
     error: e => { failed = e; } });
   encoder.configure(config);
-  const every = Math.max(1, Math.round(fps * 2));   // a keyframe every 2 seconds, so seeking lands close
+  const aim = Math.max(2, Math.round(fps * 2)), every = config === steady ? aim : Math.max(2, Math.round(fps * 5));   // a keyframe every 2 seconds, so seeking lands close; every 5 with a bitrate, where they cost the other frames
+  const rateNow = () => limit === Infinity ? bitrate : Math.min(bitrate, rateLeft({ limit, total, fps, sent: count, came: frames.length, used, keys: Math.max(0, Math.ceil(total / every) - Math.ceil(count / every)), keySize }));
   return {
     async add() {
       if (failed) throw failed;
       const frame = new VideoFrame(canvas, { timestamp: Math.round(count * 1e6 / fps), duration: Math.round(1e6 / fps), alpha: 'discard' });
-      if (config !== steady && limit < Infinity && count && count % every === 0) encoder.configure({ ...config, bitrate: Math.min(bitrate, rateLeft({ limit, total, fps, sent: count, came: frames.length, used })) });
+      if (config !== steady && (count % every < 2 || count % aim === 0)) { const rate = rateNow(); encoder.configure({ ...config, bitrate: count % every ? rate : Math.min(rate * KEY_BOOST, Math.max(rate, 2e8)) }); }
       const q = pace.next(); asked.push(q);
-      encoder.encode(frame, { keyFrame: count % every === 0, ...(config === steady ? { vp9: { quantizer: q } } : {}) }); frame.close(); count++;
+      encoder.encode(frame, { keyFrame: count % every === 0, ...(config === steady ? { [mp4 ? 'avc' : 'vp9']: { quantizer: q } } : {}) }); frame.close(); count++;
       while (encoder.encodeQueueSize > 6 && !failed) await new Promise(done => { const t = setTimeout(done, 250); encoder.addEventListener('dequeue', () => { clearTimeout(t); done(); }, { once: true }); });
     },
     async finish(audio = null) {
       await encoder.flush(); encoder.close(); if (failed) throw failed;
       if (frames.length !== count) throw new Error(`The encoder returned ${frames.length} of ${count} frames.`);
+      if (mp4) return new Blob(writeMp4({ width, height, fps, avcC, color, frames, audio }), { type: 'video/mp4' });
       return new Blob(writeWebm({ width, height, fps, codec: webmCodec, color, frames, audio }), { type: 'video/webm' });
     },
     cancel() { if (encoder.state !== 'closed') encoder.close(); },
